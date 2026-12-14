@@ -52,14 +52,28 @@
 		} from '$lib/devdata.svelte.js';
 		import { konzoleProjektu } from '$lib/devtools.svelte.js';
 
+		const REZIMY = [
+			{ id: 'vse', label: 'vše' },
+			{ id: 'zmeny', label: 'se změnami', test: (p) => p.git?.dirty },
+			{ id: 'napred', label: 'neodeslané', test: (p) => (p.git?.ahead ?? 0) > 0 },
+			{ id: 'bezgitu', label: 'bez gitu', test: (p) => !p.git }
+		];
+		const poctyRezimu = $derived(
+			Object.fromEntries(
+				REZIMY.filter((r) => r.test).map((r) => [r.id, (projekty.dto?.projects ?? []).filter(r.test).length])
+			)
+		);
+
 		let skupiny = $derived.by(() => {
 			const f = projekty.filter.trim().toLowerCase();
+			const r = REZIMY.find((x) => x.id === projekty.rezim)?.test;
 			const list = (projekty.dto?.projects ?? []).filter(
 				(p) =>
-					!f ||
-					p.name.toLowerCase().includes(f) ||
-					p.path.toLowerCase().includes(f) ||
-					p.stacks.some((s) => (STACKY[s]?.label ?? s).toLowerCase().includes(f))
+					(!r || r(p)) &&
+					(!f ||
+						p.name.toLowerCase().includes(f) ||
+						p.path.toLowerCase().includes(f) ||
+						p.stacks.some((s) => (STACKY[s]?.label ?? s).toLowerCase().includes(f)))
 			);
 		return [
 			{ id: 'git', label: 'Git repozitáře', items: list.filter((p) => p.git) },
@@ -278,6 +292,20 @@
 {:else}
 	<div class="cols">
 		<ul class="list">
+			<li class="list-filtr">
+				<div class="mini-seg" role="radiogroup" aria-label="Filtr projektů">
+					{#each REZIMY as r (r.id)}
+						<button
+							role="radio"
+							aria-checked={projekty.rezim === r.id}
+							class:on={projekty.rezim === r.id}
+							onclick={() => (projekty.rezim = r.id)}
+						>
+							{r.label}{#if poctyRezimu[r.id]}<i>{poctyRezimu[r.id]}</i>{/if}
+						</button>
+					{/each}
+				</div>
+			</li>
 			{#if projekty.dto?.projects.some((p) => p.git)}
 				<li>
 					<button
@@ -297,6 +325,8 @@
 				<li class="empty-row label-tech">
 					{#if !projekty.dto}
 						hledám projekty v indexu souborů…
+					{:else if projekty.rezim !== 'vse' && projekty.dto.projects.length}
+						filtru „{REZIMY.find((r) => r.id === projekty.rezim)?.label}" nic neodpovídá
 					{:else if projekty.filter.trim() && projekty.dto.projects.length}
 						hledání „{projekty.filter.trim()}" nic nenašlo
 					{:else}

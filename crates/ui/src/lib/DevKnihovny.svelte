@@ -67,16 +67,28 @@
 
 	let f = $derived(knihovny.filter.trim().toLowerCase());
 
+	/// Filtr seznamu: vše, jen správci s novější verzí, nebo jedna skupina.
+	const REZIMY = [
+		{ id: 'vse', label: 'vše' },
+		{ id: 'zastarale', label: 's novější verzí' },
+		{ id: 'pm', label: 'správci' },
+		{ id: 'cache', label: 'mezipaměti' }
+	];
+
 	let skupiny = $derived.by(() => {
+		const r = knihovny.rezim;
 		const m = (knihovny.dto?.managers ?? []).filter(
-			(x) => !f || x.name.toLowerCase().includes(f) || x.packages.some((b) => sedi(b, f))
+			(x) =>
+				(!f || x.name.toLowerCase().includes(f) || x.packages.some((b) => sedi(b, f))) &&
+				(r !== 'zastarale' || x.packages.some((b) => b.outdated))
 		);
-		const g = SKUPINY.map((s) => ({
+		const g = SKUPINY.filter((s) => r === 'vse' || r === 'zastarale' || s.id === r).map((s) => ({
 			...s,
 			items: m.filter((x) => s.kinds.includes(x.kind))
 		}));
 		const zbytek = m.filter((x) => !SKUPINY.some((s) => s.kinds.includes(x.kind)));
-		if (zbytek.length) g.push({ id: 'ost', label: 'Ostatní', kinds: [], items: zbytek });
+		if (zbytek.length && (r === 'vse' || r === 'zastarale'))
+			g.push({ id: 'ost', label: 'Ostatní', kinds: [], items: zbytek });
 		return g.filter((x) => x.items.length);
 	});
 
@@ -142,6 +154,18 @@
 {:else}
 	<div class="cols">
 		<ul class="list">
+			<li class="list-filtr">
+				<div class="mini-seg" role="radiogroup" aria-label="Filtr knihoven">
+					{#each REZIMY as r (r.id)}
+						<button
+							role="radio"
+							aria-checked={knihovny.rezim === r.id}
+							class:on={knihovny.rezim === r.id}
+							onclick={() => (knihovny.rezim = r.id)}>{r.label}</button
+						>
+					{/each}
+				</div>
+			</li>
 			{#if !skupiny.length}
 				<li class="empty-row label-tech">
 					{#if !knihovny.dto}

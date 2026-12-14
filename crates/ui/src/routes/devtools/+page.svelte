@@ -41,8 +41,7 @@
 		nacistKnihovny,
 		nacistVelikosti,
 		systemove,
-		nacistSystemove,
-		fmtVelikost
+		nacistSystemove
 	} from '$lib/devdata.svelte.js';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
@@ -59,6 +58,8 @@
 	let kontroluje = $state(false);
 	let chybaKontroly = $state('');
 	let filter = $state('');
+	/// Filtr seznamu: vse | zastarale | konflikty (víc instalací na PATH)
+	let rezim = $state('vse');
 	let selectedId = $state(null);
 
 	// Výsledky kontroly verzí podle instalace. Nové hledání nástrojů
@@ -133,7 +134,9 @@
 		const tools = (dto?.tools ?? []).filter(
 			(t) =>
 				t.installs?.length &&
-				(!f || t.name.toLowerCase().includes(f) || t.id.toLowerCase().includes(f))
+				(!f || t.name.toLowerCase().includes(f) || t.id.toLowerCase().includes(f)) &&
+				(rezim !== 'zastarale' || zastaraly(t)) &&
+				(rezim !== 'konflikty' || konfliktPath(t))
 		);
 		const kat = [...KATEGORIE];
 		for (const t of tools) {
@@ -175,37 +178,11 @@
 		};
 	}
 
-	// Souhrn nahoře: tři čísla z dat, která už jsou načtená. Nic se kvůli
-	// němu nenačítá — číslo, které ještě není, je „—" a klik vede na
-	// záložku, která ho načte.
-	let projektuSeZmenami = $derived(
-		projekty.dto ? projekty.dto.projects.filter((p) => p.git?.dirty).length : null
-	);
-	let velikostMezipameti = $derived(
-		knihovny.velikosti.size
-			? [...knihovny.velikosti.values()].reduce((s, v) => s + (v.bytes ?? 0), 0)
-			: null
-	);
-
-	/// Souhrn → první nástroj s novější verzí / první projekt se změnami.
-	/// Hledání z jiné záložky (pole je skryté) by cíl ze seznamu vyřadilo,
-	/// proto se nejdřív vymaže.
-	function naZastarale() {
-		stranka.zalozka = 'nastroje';
-		filter = '';
-		const t = skupiny.flatMap((g) => g.items).find(zastaraly);
-		if (t) selectedId = t.id;
-	}
-	function naZmeny() {
-		stranka.zalozka = 'projekty';
-		projekty.filter = '';
-		const p = projekty.dto?.projects.find((x) => x.git?.dirty);
-		if (p) projekty.vybrany = p.id;
-	}
-
 	let kAktualizaci = $derived(
 		(dto?.tools ?? []).reduce((n, t) => n + t.installs.filter((i) => upd(t, i)?.outdated).length, 0)
 	);
+
+	let pocetKonfliktu = $derived((dto?.tools ?? []).filter(konfliktPath).length);
 
 	const kategorie = (id) => KATEGORIE.find((k) => k.id === id)?.label ?? id;
 
@@ -453,26 +430,6 @@
 					</button>
 				{/if}
 			</header>
-			<div class="summary" role="group" aria-label="Souhrn">
-				<button class="sum" class:hot={kAktualizaci} onclick={naZastarale} title="Ukázat nástroje s novější verzí">
-					<b class="mono">{dto ? kAktualizaci : '—'}</b> nástrojů k aktualizaci
-				</button>
-				<button
-					class="sum"
-					class:hot={projektuSeZmenami}
-					onclick={naZmeny}
-					title={projekty.dto ? 'Ukázat projekty s neuloženými změnami' : 'Načte se v záložce Projekty'}
-				>
-					<b class="mono">{projektuSeZmenami ?? '—'}</b> projektů se změnami
-				</button>
-				<button
-					class="sum"
-					onclick={() => (stranka.zalozka = 'knihovny')}
-					title={velikostMezipameti == null ? 'Spočítá se v záložce Knihovny' : 'Mezipaměti správců balíčků na disku'}
-				>
-					<b class="mono">{velikostMezipameti == null ? '—' : fmtVelikost(velikostMezipameti)}</b> v mezipamětech
-				</button>
-			</div>
 	{#if stranka.zalozka === 'projekty'}
 		<DevProjekty />
 	{:else if stranka.zalozka === 'knihovny'}
@@ -489,10 +446,29 @@
 	{:else}
 		<div class="cols">
 			<ul class="list">
+				<li class="list-filtr">
+					<div class="mini-seg" role="radiogroup" aria-label="Filtr nástrojů">
+						<button role="radio" aria-checked={rezim === 'vse'} class:on={rezim === 'vse'} onclick={() => (rezim = 'vse')}>vše</button>
+						<button role="radio" aria-checked={rezim === 'zastarale'} class:on={rezim === 'zastarale'} onclick={() => (rezim = 'zastarale')}>
+							k aktualizaci{#if kAktualizaci}<i>{kAktualizaci}</i>{/if}
+						</button>
+						<button
+							role="radio"
+							aria-checked={rezim === 'konflikty'}
+							class:on={rezim === 'konflikty'}
+							onclick={() => (rezim = 'konflikty')}
+							title="Nástroje s víc instalacemi na PATH"
+						>
+							konflikty PATH{#if pocetKonfliktu}<i>{pocetKonfliktu}</i>{/if}
+						</button>
+					</div>
+				</li>
 				{#if !skupiny.length}
 					<li class="empty-row label-tech">
 						{#if !dto}
 							hledám nástroje…
+						{:else if rezim !== 'vse' && pocetNastroju}
+							{rezim === 'zastarale' ? 'žádný nástroj nemá novější verzi' : 'žádný nástroj nemá víc instalací na PATH'}
 						{:else if filter.trim() && pocetNastroju}
 							hledání „{filter.trim()}" nic nenašlo
 						{:else}
@@ -819,37 +795,51 @@
 		color: var(--text);
 		box-shadow: inset 0 0 0 1px var(--border-strong);
 	}
-	/* Souhrn: tři čísla, každé vede na svou záložku. */
-	.summary {
+	/* Filtr nad seznamem (sdílí i podstránky). */
+	.page :global(.list-filtr) {
+		position: sticky;
+		top: 0;
+		z-index: 2;
+		padding: 6px 8px;
+		background: rgba(22, 23, 28, 0.96);
+		border-bottom: 1px dashed var(--border);
 		display: flex;
-		gap: 8px;
-		flex-wrap: wrap;
-		margin-top: -6px;
-	}
-	.sum {
-		display: inline-flex;
-		align-items: baseline;
 		gap: 6px;
-		background: var(--surface);
-		border: 1px dashed var(--border);
-		border-radius: var(--radius-sm);
+		flex-wrap: wrap;
+	}
+	.page :global(.list-filtr ~ .grp-head) {
+		top: 37px;
+	}
+	.page :global(.mini-seg) {
+		display: flex;
+		gap: 2px;
+		flex-wrap: wrap;
+	}
+	.page :global(.mini-seg button) {
+		background: none;
+		border: 1px solid transparent;
+		border-radius: 999px;
 		color: var(--text-faint);
 		font: inherit;
-		font-size: var(--fs-xs);
-		padding: 3px 10px;
+		font-size: var(--fs-2xs);
+		padding: 2px 9px;
 		cursor: pointer;
+		display: inline-flex;
+		align-items: center;
+		gap: 5px;
 	}
-	.sum b {
-		font-size: var(--fs-md);
-		color: var(--text-dim);
-		font-weight: 500;
+	.page :global(.mini-seg button:hover) {
+		color: var(--text);
 	}
-	.sum.hot b {
-		color: var(--warn);
-	}
-	.sum:hover {
+	.page :global(.mini-seg button.on) {
+		color: var(--text);
 		border-color: var(--border-strong);
-		color: var(--text-dim);
+		background: var(--surface-hover);
+	}
+	.page :global(.mini-seg i) {
+		font-style: normal;
+		font-family: var(--font-mono);
+		color: var(--warn);
 	}
 	.path-warn {
 		color: var(--warn);

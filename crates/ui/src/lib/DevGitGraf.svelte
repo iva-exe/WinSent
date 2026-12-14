@@ -27,8 +27,8 @@
 	const R = 5.5;
 	const MEZERA = 3;
 	const ODSTUP = R + MEZERA;
-	// Kolem HEAD je ještě kroužek — čára končí až před ním.
-	const odstup = (row) => (row?.hash && row.hash === head ? R + 3.5 + 2.5 : ODSTUP);
+	// HEAD nemá kroužek navíc — je jako jediný vyplněný, odstup je stejný.
+	const odstup = () => ODSTUP;
 	// Barvy pruhů: nejdřív ty z tématu (síť, ok, varování), pak pár
 	// dalších stejně syté — v tmavém tématu musí být od sebe poznat.
 	const BARVY = [
@@ -79,9 +79,6 @@
 			{@const cx = x(r.lane)}
 			{@const cy = y(i)}
 			{@const b = barva(r.lane)}
-			{#if r.hash && r.hash === head}
-				<circle class="ring" {cx} {cy} r={R + 3.5} style:stroke={b} />
-			{/if}
 			{#if r.kind === 'worktree'}
 				<circle class="wt" {cx} {cy} r={R} style:stroke={b} />
 			{:else if r.kind === 'merge'}
@@ -97,6 +94,9 @@
 				/>
 			{:else if r.kind === 'tag'}
 				<rect class="uzel" x={cx - R} y={cy - R} width={R * 2} height={R * 2} rx="2" style:fill={b} style:stroke={b} />
+			{:else if r.hash && r.hash === head}
+				<!-- Aktuální commit (HEAD): jako jediný běžný commit vyplněný. -->
+				<circle class="uzel" {cx} {cy} r={R} style:fill={b} style:stroke={b} />
 			{:else}
 				<circle class="dut" {cx} {cy} r={R - 0.8} style:stroke={b} />
 			{/if}
@@ -167,11 +167,6 @@
 		fill: none;
 		stroke-width: 2;
 		stroke-dasharray: 2.6 2;
-	}
-	.ring {
-		fill: none;
-		stroke-width: 1.6;
-		opacity: 0.85;
 	}
 	.g-rows {
 		list-style: none;

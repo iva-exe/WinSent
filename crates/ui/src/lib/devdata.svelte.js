@@ -141,6 +141,9 @@ class Projekty {
 	nacita = $state(false);
 	chyba = $state('');
 	filter = $state('');
+	/// Filtr seznamu: vse | zmeny (neuložené změny) | napred (neodeslané
+	/// commity) | bezgitu
+	rezim = $state('vse');
 	vybrany = $state(null);
 	/// id → detail (git, graf). Raw — mění se jen celé.
 	detaily = $state.raw(new Map());
@@ -414,6 +417,8 @@ class Knihovny {
 	nacita = $state(false);
 	chyba = $state('');
 	filter = $state('');
+	/// Filtr seznamu: vse | zastarale | pm | cache
+	rezim = $state('vse');
 	vybrany = $state(null);
 	/// id mezipaměti → { bytes, files, truncated }
 	velikosti = $state.raw(new Map());
