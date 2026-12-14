@@ -20,14 +20,15 @@
 		CircleArrowUp,
 		FolderGit2,
 		Folder,
-		TriangleAlert
+		TriangleAlert,
+		ListChecks
 	} from 'lucide-svelte';
 	import DevIkona from '$lib/DevIkona.svelte';
 	import DevConsole from '$lib/DevConsole.svelte';
 	import DevProjekty from '$lib/DevProjekty.svelte';
 	import DevKnihovny from '$lib/DevKnihovny.svelte';
 	import DevSystem from '$lib/DevSystem.svelte';
-	import DevProstredi from '$lib/DevProstredi.svelte';
+	import DevSekce from '$lib/DevSekce.svelte';
 	import {
 		ZALOZKY,
 		stranka,
@@ -41,8 +42,6 @@
 		nacistVelikosti,
 		systemove,
 		nacistSystemove,
-		prostredi,
-		nacistProstredi,
 		fmtVelikost
 	} from '$lib/devdata.svelte.js';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
@@ -60,8 +59,6 @@
 	let kontroluje = $state(false);
 	let chybaKontroly = $state('');
 	let filter = $state('');
-	/// Filtr seznamu: vse | zastarale | konflikty (víc instalací na PATH)
-	let rezim = $state('vse');
 	let selectedId = $state(null);
 
 	// Výsledky kontroly verzí podle instalace. Nové hledání nástrojů
@@ -136,9 +133,7 @@
 		const tools = (dto?.tools ?? []).filter(
 			(t) =>
 				t.installs?.length &&
-				(!f || t.name.toLowerCase().includes(f) || t.id.toLowerCase().includes(f)) &&
-				(rezim !== 'zastarale' || zastaraly(t)) &&
-				(rezim !== 'konflikty' || konfliktPath(t))
+				(!f || t.name.toLowerCase().includes(f) || t.id.toLowerCase().includes(f))
 		);
 		const kat = [...KATEGORIE];
 		for (const t of tools) {
@@ -169,29 +164,16 @@
 		t.installs.filter((i) => i.path_pos != null).toSorted((a, b) => a.path_pos - b.path_pos);
 	const konfliktPath = (t) => naPath(t).length > 1;
 
-	/// Vysvětlení konfliktu: kdo vyhraje, proč, a jestli vyhrává starší verze.
+	/// Konflikt na PATH jednou větou: co spustí terminál, co je zastíněné.
 	function konflikt(t) {
 		const p = naPath(t);
 		if (p.length < 2) return null;
-		const vitez = p[0];
-		const novejsi = p
-			.slice(1)
-			.filter((i) => i.version && vitez.version && porovnatVerze(i.version, vitez.version) > 0);
-		return { vitez, zastinene: p.slice(1), novejsi };
+		const v = (i) => i.version ?? '?';
+		return {
+			vitez: `${v(p[0])} (${p[0].path_dir})`,
+			zastinene: p.slice(1).map(v).join(', ')
+		};
 	}
-
-	function porovnatVerze(a, b) {
-		const c = (v) => String(v).split(/[^0-9]+/).filter(Boolean).map(Number);
-		const x = c(a);
-		const y = c(b);
-		for (let i = 0; i < Math.max(x.length, y.length); i++) {
-			const d = (x[i] ?? 0) - (y[i] ?? 0);
-			if (d) return d;
-		}
-		return 0;
-	}
-
-	let pocetKonfliktu = $derived((dto?.tools ?? []).filter(konfliktPath).length);
 
 	// Souhrn nahoře: tři čísla z dat, která už jsou načtená. Nic se kvůli
 	// němu nenačítá — číslo, které ještě není, je „—" a klik vede na
@@ -205,13 +187,20 @@
 			: null
 	);
 
+	/// Souhrn → první nástroj s novější verzí / první projekt se změnami.
+	/// Hledání z jiné záložky (pole je skryté) by cíl ze seznamu vyřadilo,
+	/// proto se nejdřív vymaže.
 	function naZastarale() {
 		stranka.zalozka = 'nastroje';
-		rezim = 'zastarale';
+		filter = '';
+		const t = skupiny.flatMap((g) => g.items).find(zastaraly);
+		if (t) selectedId = t.id;
 	}
 	function naZmeny() {
 		stranka.zalozka = 'projekty';
-		projekty.rezim = 'zmeny';
+		projekty.filter = '';
+		const p = projekty.dto?.projects.find((x) => x.git?.dirty);
+		if (p) projekty.vybrany = p.id;
 	}
 
 	let kAktualizaci = $derived(
@@ -242,15 +231,13 @@
 			await nacistKnihovny(true);
 			nacistVelikosti(true);
 		} else if (z === 'system') await nacistSystemove(true);
-		else if (z === 'prostredi') await nacistProstredi(true);
 	}
 
 	let pocty = $derived({
 		nastroje: dto ? pocetNastroju : null,
 		projekty: projekty.dto?.projects?.length ?? null,
 		knihovny: knihovny.dto?.managers?.length ?? null,
-		system: null,
-		prostredi: null
+		system: null
 	});
 
 	function pocet(n, jeden, dva, pet) {
@@ -301,29 +288,48 @@
 			subtitle: i.version ?? '',
 			hledat: [t.name],
 			items: [
-				akceOtevritUmisteni(i.path),
+				// Aktualizace jen předvyplní konzoli — spustí se až Enterem.
+				upd(t, i)?.outdated &&
+					upd(t, i)?.command && { label: 'Aktualizovat…', icon: 'open', run: () => aktualizovat(t, i) },
+				i.update_all && { label: 'Aktualizovat vše…', icon: 'open', run: () => aktualizovat(t, i, true) },
+				{
+					label: 'Zkontrolovat aktualizace',
+					icon: 'search',
+					disabled: kontroluje,
+					run: () => zkontrolovat(true)
+				},
 				oddelovac,
+				akceOtevritUmisteni(i.path),
 				akceKopirovat(i.path, 'Kopírovat cestu'),
 				akceKopirovat(i.version, 'Kopírovat verzi')
 			]
 		});
 	}
 
-	function aktualizovat(t, i) {
-		otevritKonzoli(t, i);
+	function aktualizovat(t, i, vse = false) {
+		otevritKonzoli(t, i, vse);
 	}
 
-	// Aktualizace v konzoli doběhla: přeskenovat a znovu ověřit verze.
-	// Bez vynucené kontroly by mezipaměť hostitele ještě hodinu tvrdila
-	// „k aktualizaci" u nástroje, který je už aktuální. Sleduje se
-	// příznak z modulu konzole — doběhnout mohla i ve chvíli, kdy tahle
+	// Příkaz v konzoli nástroje doběhl (jakkoli — i chyba nebo přerušení
+	// mohly něco změnit): hostitel zahodí mezipaměť detekce i kontroly
+	// pro ty nástroje, znovu je najde a ověří. Jinak by ještě hodinu
+	// tvrdil „k aktualizaci" u nástroje, který je už aktuální. Sleduje se
+	// seznam z modulu konzole — doběhnout mohl i ve chvíli, kdy tahle
 	// stránka nebyla otevřená.
 	$effect(() => {
-		if (!konzole.obnovit) return;
-		konzole.obnovit = false;
+		const ids = konzole.obnovit;
+		if (!ids.length) return;
+		konzole.obnovit = [];
 		untrack(async () => {
-			await nacist(true);
-			await zkontrolovat(true);
+			const gen = ++generace;
+			skenuje = true;
+			try {
+				prevzit(await invoke('devtool_refresh', { toolIds: ids }), gen);
+				ikonyZnovu();
+			} catch {
+				/* zůstane předchozí stav; Obnovit to zkusí znovu */
+			}
+			skenuje = false;
 		});
 	});
 
@@ -433,22 +439,6 @@
 				>
 					{#if knihovny.nacita}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
 				</button>
-			{:else if stranka.zalozka === 'prostredi'}
-				{#if prostredi.dto}
-					<span class="sub">z registru — jak ho uvidí nový terminál · {fmtCas(prostredi.dto.scanned_ts)}</span>
-				{/if}
-				<div class="filter">
-					<Search size={14} />
-					<input placeholder="hledat složku, proměnnou…" bind:value={prostredi.filter} />
-				</div>
-				<button
-					class="refresh"
-					onclick={obnovitZalozku}
-					disabled={prostredi.nacita}
-					title="Obnovit — znovu přečíst PATH a proměnné z registru"
-				>
-					{#if prostredi.nacita}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
-				</button>
 			{:else}
 			{#if systemove.dto}
 				<span class="sub">systém {systemove.dto.native_arch} · sken {fmtCas(systemove.dto.scanned_ts)}</span>
@@ -489,8 +479,6 @@
 		<DevKnihovny />
 	{:else if stranka.zalozka === 'system'}
 		<DevSystem />
-	{:else if stranka.zalozka === 'prostredi'}
-		<DevProstredi />
 	{:else}
 	{#if chybaKontroly}
 		<p class="check-err">Kontrolu aktualizací nejde dokončit: {chybaKontroly}</p>
@@ -501,29 +489,10 @@
 	{:else}
 		<div class="cols">
 			<ul class="list">
-				<li class="list-filtr">
-					<div class="mini-seg" role="radiogroup" aria-label="Filtr nástrojů">
-						<button role="radio" aria-checked={rezim === 'vse'} class:on={rezim === 'vse'} onclick={() => (rezim = 'vse')}>vše</button>
-						<button role="radio" aria-checked={rezim === 'zastarale'} class:on={rezim === 'zastarale'} onclick={() => (rezim = 'zastarale')}>
-							k aktualizaci{#if kAktualizaci}<i>{kAktualizaci}</i>{/if}
-						</button>
-						<button
-							role="radio"
-							aria-checked={rezim === 'konflikty'}
-							class:on={rezim === 'konflikty'}
-							onclick={() => (rezim = 'konflikty')}
-							title="Nástroje s víc instalacemi na PATH"
-						>
-							konflikty PATH{#if pocetKonfliktu}<i>{pocetKonfliktu}</i>{/if}
-						</button>
-					</div>
-				</li>
 				{#if !skupiny.length}
 					<li class="empty-row label-tech">
 						{#if !dto}
 							hledám nástroje…
-						{:else if rezim !== 'vse' && pocetNastroju}
-							{rezim === 'zastarale' ? 'žádný nástroj nemá novější verzi' : 'žádný nástroj nemá víc instalací na PATH'}
 						{:else if filter.trim() && pocetNastroju}
 							hledání „{filter.trim()}" nic nenašlo
 						{:else}
@@ -593,32 +562,17 @@
 						</div>
 
 						{@const kf = konflikt(selected)}
+						<DevSekce
+							id="nastroje:instalace"
+							title="Instalace"
+							count={selected.installs.length}
+						>
 						{#if kf}
-							<div class="path-box" class:bad={kf.novejsi.length}>
-								<TriangleAlert size={15} />
-								<div>
-									<p>
-										Na PATH {kf.zastinene.length + 1 <= 4 ? 'jsou' : 'je'}
-										{pocet(kf.zastinene.length + 1, 'instalace', 'instalace', 'instalací')}. Terminál spustí
-										<b class="mono">{kf.vitez.version ?? '?'}</b> z <span class="mono">{kf.vitez.path_dir}</span> —
-										jeho složka je v PATH dřív (položka č. {kf.vitez.path_pos}).
-									</p>
-									<ul>
-										{#each kf.zastinene as z (z.key)}
-											<li>
-												zastíněná <b class="mono">{z.version ?? '?'}</b> v <span class="mono">{z.path_dir}</span>
-												(položka č. {z.path_pos})
-											</li>
-										{/each}
-									</ul>
-									{#if kf.novejsi.length}
-										<p class="pb-warn">
-											Terminál spouští starší verzi, než je nainstalovaná. Novější spustíš, když její složku
-											posuneš v PATH výš (nebo starou instalaci odinstaluješ).
-										</p>
-									{/if}
-								</div>
-							</div>
+							<p class="path-line">
+								<TriangleAlert size={13} />
+								Terminál spustí <span class="mono">{kf.vitez}</span>, ostatní na PATH jsou zastíněné
+								(<span class="mono">{kf.zastinene}</span>).
+							</p>
 						{/if}
 						<ul class="inst-list">
 							{#each selected.installs as i (i.key)}
@@ -660,6 +614,17 @@
 												</span>
 											{/if}
 										{/if}
+										{#if i.update_all}
+											<button
+												class="upd-btn vse"
+												title={bezi(selected, i)
+													? 'V konzoli téhle instalace právě běží příkaz — ukázat ji'
+													: `Otevře konzoli s jedním příkazem, který aktualizuje všechno, co ${selected.name} spravuje — spustí se Enterem`}
+												onclick={() => aktualizovat(selected, i, true)}
+											>
+												<ListChecks size={15} /> Aktualizovat vše
+											</button>
+										{/if}
 									</div>
 									<button
 										class="i-path mono m-link"
@@ -679,10 +644,16 @@
 								</li>
 							{/each}
 						</ul>
-						<h3 class="sec-h label-tech">
-							Projekty
-							{#if projektyVybraneho.length}<span class="sec-n">{projektyVybraneho.length}</span>{/if}
-						</h3>
+						<p class="legend">
+							aktivní = verze, kterou spustí nový terminál · aktualizační příkaz je vždy od
+							správce, který instalaci spravuje; v konzoli čeká na řádku a spustí se až Enterem
+						</p>
+						</DevSekce>
+						<DevSekce
+							id="nastroje:projekty"
+							title="Projekty"
+							count={projektyVybraneho.length || null}
+						>
 						{#if !projekty.dto}
 							<p class="pr-empty">
 								{projekty.nacita ? 'hledám projekty v indexu souborů…' : projekty.chyba || ''}
@@ -705,10 +676,7 @@
 								<p class="pr-empty">a dalších {projektyVybraneho.length - 40} — celý seznam je v záložce Projekty</p>
 							{/if}
 						{/if}
-						<p class="legend">
-							aktivní = verze, kterou spustí nový terminál · aktualizační příkaz je vždy od
-							správce, který instalaci spravuje; v konzoli čeká na řádku a spustí se až Enterem
-						</p>
+						</DevSekce>
 					{/if}
 				</div>
 
@@ -883,90 +851,32 @@
 		border-color: var(--border-strong);
 		color: var(--text-dim);
 	}
-	/* Filtr nad seznamem (sdílí i podstránky). */
-	.page :global(.list-filtr) {
-		position: sticky;
-		top: 0;
-		z-index: 2;
-		padding: 6px 8px;
-		background: rgba(22, 23, 28, 0.96);
-		border-bottom: 1px dashed var(--border);
-		display: flex;
-		gap: 6px;
-		flex-wrap: wrap;
-	}
-	.page :global(.list-filtr ~ .grp-head) {
-		top: 37px;
-	}
-	.page :global(.mini-seg) {
-		display: flex;
-		gap: 2px;
-		flex-wrap: wrap;
-	}
-	.page :global(.mini-seg button) {
-		background: none;
-		border: 1px solid transparent;
-		border-radius: 999px;
-		color: var(--text-faint);
-		font: inherit;
-		font-size: var(--fs-2xs);
-		padding: 2px 9px;
-		cursor: pointer;
-		display: inline-flex;
-		align-items: center;
-		gap: 5px;
-	}
-	.page :global(.mini-seg button:hover) {
-		color: var(--text);
-	}
-	.page :global(.mini-seg button.on) {
-		color: var(--text);
-		border-color: var(--border-strong);
-		background: var(--surface-hover);
-	}
-	.page :global(.mini-seg i) {
-		font-style: normal;
-		font-family: var(--font-mono);
-		color: var(--warn);
-	}
 	.path-warn {
 		color: var(--warn);
 		display: inline-grid;
 		flex: none;
 	}
-	.path-box {
+	/* Víc instalací na PATH: jedna věta nad instalacemi. */
+	.path-line {
 		display: flex;
-		gap: 10px;
-		align-items: flex-start;
-		margin: 0 0 10px;
-		padding: 8px 12px;
-		border: 1px solid color-mix(in srgb, var(--warn) 35%, var(--border));
-		border-radius: var(--radius-sm);
-		background: color-mix(in srgb, var(--warn) 6%, transparent);
-		color: var(--text-dim);
+		align-items: baseline;
+		flex-wrap: wrap;
+		gap: 0 5px;
+		margin: 0 0 8px;
 		font-size: var(--fs-sm);
-		line-height: 1.45;
+		color: var(--text-dim);
 	}
-	.path-box > :global(svg) {
+	.path-line > :global(svg) {
 		color: var(--warn);
 		flex: none;
-		margin-top: 2px;
+		align-self: center;
 	}
-	.path-box p {
-		margin: 0;
+	.upd-btn.vse {
+		color: var(--accent);
+		border-color: color-mix(in srgb, var(--accent) 35%, var(--border));
 	}
-	.path-box ul {
-		margin: 4px 0 0;
-		padding-left: 16px;
-		color: var(--text-faint);
-	}
-	.path-box b {
-		color: var(--text);
-		font-weight: 500;
-	}
-	.pb-warn {
-		margin-top: 6px !important;
-		color: var(--warn);
+	.upd-btn.vse:hover:not(:disabled) {
+		border-color: var(--accent);
 	}
 	.check-err {
 		margin: -6px 0 0;
@@ -1236,18 +1146,6 @@
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 		line-height: 1.45;
-	}
-	.sec-h {
-		margin: 16px 0 6px;
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-		font-weight: 500;
-		display: flex;
-		align-items: baseline;
-		gap: 8px;
-	}
-	.sec-n {
-		font-family: var(--font-mono);
 	}
 	.pr-empty {
 		margin: 0;

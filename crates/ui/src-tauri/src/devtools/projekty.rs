@@ -20,8 +20,10 @@
 use super::*;
 
 // Moduly projektu (deklarované závislosti), zdraví a „Ve projektech“.
+pub mod ide;
 pub mod moduly;
 pub mod prehled;
+pub mod procesy;
 
 // ─────────────────────────────── DTO ───────────────────────────────
 
@@ -155,8 +157,8 @@ pub struct StromDto {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UzelStromu {
-    /// Id složky pro rozbalení (jen složky). Vydává ho host, UI ho jen
-    /// vrací — žádná cesta z UI.
+    /// Id složky (rozbalení) nebo souboru (otevření v IDE); odkazy id
+    /// nemají. Vydává ho host, UI ho jen vrací — žádná cesta z UI.
     pub id: Option<String>,
     pub name: String,
     pub dir: bool,
@@ -1107,6 +1109,9 @@ struct Cache {
     /// Projekt → id složky → cesta relativně ke kořeni. Id vydává jen
     /// `strom` (z výpisu složky), takže UI nemůže podstrčit `..`.
     slozky: HashMap<String, HashMap<String, PathBuf>>,
+    /// Totéž pro soubory (klik = otevřít v IDE). Zvlášť, ať id souboru
+    /// nejde poslat jako složku a naopak.
+    soubory: HashMap<String, HashMap<String, PathBuf>>,
 }
 
 static CACHE: Mutex<Option<Cache>> = Mutex::new(None);
@@ -1210,6 +1215,7 @@ fn projekty(force: bool) -> ProjektyDto {
         c.detaily.clear();
         c.stromy.clear();
         c.slozky.clear();
+        c.soubory.clear();
     });
     moduly::vycisti();
     p
@@ -1406,6 +1412,7 @@ fn strom(id: &str, uzel: Option<&str>) -> Result<StromDto, String> {
     let mut nodes = Vec::new();
     let mut hidden = Vec::new();
     let mut nove: Vec<(String, PathBuf)> = Vec::new();
+    let mut nove_soubory: Vec<(String, PathBuf)> = Vec::new();
     let mut truncated = false;
     let rel_klic = rel.to_string_lossy().replace('\\', "/").to_lowercase();
     for e in rd.flatten() {
@@ -1439,9 +1446,14 @@ fn strom(id: &str, uzel: Option<&str>) -> Result<StromDto, String> {
             ),
             None => (None, None),
         };
-        let uzel_id = je_dir.then(|| {
+        // Odkaz id nedostane: mohl by vést ven z projektu.
+        let uzel_id = (!link).then(|| {
             let i = hash(&format!("{id}/{klic}"));
-            nove.push((i.clone(), rel.join(&name)));
+            if je_dir {
+                nove.push((i.clone(), rel.join(&name)));
+            } else {
+                nove_soubory.push((i.clone(), rel.join(&name)));
+            }
             i
         });
         nodes.push(UzelStromu {
@@ -1462,7 +1474,10 @@ fn strom(id: &str, uzel: Option<&str>) -> Result<StromDto, String> {
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     hidden.sort_by_key(|h| h.to_lowercase());
-    s_cache(|c| c.slozky.entry(id.to_string()).or_default().extend(nove));
+    s_cache(|c| {
+        c.slozky.entry(id.to_string()).or_default().extend(nove);
+        c.soubory.entry(id.to_string()).or_default().extend(nove_soubory);
+    });
     Ok(StromDto {
         nodes,
         hidden,

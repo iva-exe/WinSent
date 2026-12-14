@@ -985,6 +985,8 @@ fn open_project_page(id: String) -> Result<(), String> {
         "pawnio" => "https://github.com/namazso/PawnIO",
         // Zdrojový kód a licence přibalených modulů (LGPL-2.1).
         "pawnio-moduly" => "https://github.com/namazso/PawnIO.Modules/tree/0.2.11",
+        // Ikony souborů a jazyků (MIT), přibalené ve static/symboly.
+        "symbols" => "https://github.com/miguelsolorio/vscode-symbols",
         _ => return Err(format!("neznámý projekt: {id}")),
     };
 
@@ -1856,7 +1858,10 @@ fn main() {
             devtools::devtool_stop,
             devtools::query_devtool_icon,
             devtools::devtool_run_text,
-            devtools::prostredi::query_dev_environment,
+            devtools::devtool_refresh,
+            devtools::projekty::ide::dev_project_open_file,
+            devtools::projekty::ide::dev_project_node_action,
+            devtools::projekty::procesy::query_dev_project_processes,
             devtools::projekty::prehled::query_dev_git_overview,
             devtools::projekty::prehled::query_dev_project_actions,
             devtools::projekty::prehled::dev_project_open,

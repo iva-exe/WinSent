@@ -3,14 +3,17 @@
 	// ji vytáhne z PE zdrojů), jinak ikona kategorie z lucide. Monogram
 	// jako u aplikací by tu klamal — „N" u npm i Ninja vypadá stejně.
 	import { ikonyNastroju, chciIkonuNastroje, IKONA_KATEGORIE, KATEGORIE_NASTROJE } from '$lib/devdata.svelte.js';
+	import { symbolSady } from '$lib/symboly.js';
 
-	let { toolId = '', kategorie = '', size = 18 } = $props();
+	// `symbol`: ikona jazyka / frameworku (lib/symboly.js), která má přednost
+	// před ikonou z exe. Bez ní se Symbols bere až místo lucide.
+	let { toolId = '', kategorie = '', size = 18, symbol = null } = $props();
 
 	$effect(() => {
-		if (toolId) chciIkonuNastroje(toolId);
+		if (toolId && !symbol) chciIkonuNastroje(toolId);
 	});
 
-	let src = $derived(toolId ? ikonyNastroju[toolId] : null);
+	let src = $derived(symbol || (toolId ? ikonyNastroju[toolId] : null) || symbolSady(toolId));
 	let Zalozni = $derived(IKONA_KATEGORIE[kategorie || KATEGORIE_NASTROJE[toolId]] ?? IKONA_KATEGORIE.ost);
 </script>
 

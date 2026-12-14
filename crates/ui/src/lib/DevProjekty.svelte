@@ -16,13 +16,20 @@
 		CodeXml,
 		SquareTerminal,
 		ExternalLink,
-		Copy
+		Copy,
+		FolderOpen,
+		ChevronDown,
+		Activity
 	} from 'lucide-svelte';
+	import { goto } from '$app/navigation';
+	import DevSekce from '$lib/DevSekce.svelte';
 	import DevConsole from '$lib/DevConsole.svelte';
 	import DevIkona from '$lib/DevIkona.svelte';
+	import { symbolSady, symbolBalicku, symbolSouboru } from '$lib/symboly.js';
+	import SymIkona from '$lib/SymIkona.svelte';
 	import DevStrom from '$lib/DevStrom.svelte';
 	import DevGitGraf from '$lib/DevGitGraf.svelte';
-	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
 		projekty,
 		nacistProjekty,
@@ -39,32 +46,20 @@
 			nacistGitPrehled,
 			akceProjektu,
 			nacistAkce,
-			otevritProjektV
+			otevritProjektV,
+			procesyProjektu,
+			nacistProcesy
 		} from '$lib/devdata.svelte.js';
 		import { konzoleProjektu } from '$lib/devtools.svelte.js';
 
-		const REZIMY = [
-			{ id: 'vse', label: 'vše' },
-			{ id: 'zmeny', label: 'se změnami', test: (p) => p.git?.dirty },
-			{ id: 'napred', label: 'neodeslané', test: (p) => (p.git?.ahead ?? 0) > 0 },
-			{ id: 'bezgitu', label: 'bez gitu', test: (p) => !p.git }
-		];
-		const poctyRezimu = $derived(
-			Object.fromEntries(
-				REZIMY.filter((r) => r.test).map((r) => [r.id, (projekty.dto?.projects ?? []).filter(r.test).length])
-			)
-		);
-
 		let skupiny = $derived.by(() => {
 			const f = projekty.filter.trim().toLowerCase();
-			const r = REZIMY.find((x) => x.id === projekty.rezim)?.test;
 			const list = (projekty.dto?.projects ?? []).filter(
 				(p) =>
-					(!r || r(p)) &&
-					(!f ||
-						p.name.toLowerCase().includes(f) ||
-						p.path.toLowerCase().includes(f) ||
-						p.stacks.some((s) => (STACKY[s]?.label ?? s).toLowerCase().includes(f)))
+					!f ||
+					p.name.toLowerCase().includes(f) ||
+					p.path.toLowerCase().includes(f) ||
+					p.stacks.some((s) => (STACKY[s]?.label ?? s).toLowerCase().includes(f))
 			);
 		return [
 			{ id: 'git', label: 'Git repozitáře', items: list.filter((p) => p.git) },
@@ -84,22 +79,56 @@
 
 	onMount(() => kdyzViditelne(() => nacistProjekty(false)));
 
-	// Co jde s projektem otevřít (VS Code, terminál, web repozitáře) —
+	// Co jde s projektem otevřít (IDE, terminál, web repozitáře) —
 	// jeden levný dotaz při výběru, nic se nespouští.
 	$effect(() => {
 		const id = vybrany?.id;
 		if (id) untrack(() => nacistAkce(id));
 	});
 	let akce = $derived(vybrany ? (akceProjektu[vybrany.id] ?? null) : null);
-	let chybaAkce = $state('');
-	async function otevritV(co) {
-		chybaAkce = '';
+	// Chyba patří projektu, kterého se akce týkala: ukáže se jen v jeho
+	// detailu. Akce z nabídky jiného než vybraného projektu, která selže,
+	// ten projekt vybere — jinak by chybu nebylo kde vidět.
+	let chyba = $state(null);
+	let chybaAkce = $derived(chyba && chyba.id === vybrany?.id ? chyba.text : '');
+	async function otevritV(co, ide = null, id = vybrany?.id) {
+		chyba = null;
 		try {
-			await otevritProjektV(vybrany.id, co);
+			await otevritProjektV(id, co, ide);
 		} catch (e) {
-			chybaAkce = String(e);
+			chyba = { id, text: String(e) };
+			if (id && id !== projekty.vybrany) projekty.vybrany = id;
 		}
 	}
+	let ideTitulek = $derived(
+		akce?.ide
+			? `Otevřít projekt v ${akce.ide.name}${akce.ide.why ? ` (${akce.ide.why})` : ''}`
+			: 'Otevřít projekt ve výchozí aplikaci pro zdrojové soubory'
+	);
+	/// Ostatní nalezená IDE — na šipku vedle tlačítka IDE.
+	function menuIde(e) {
+		const p = vybrany;
+		openMenu(e, {
+			title: 'Otevřít v…',
+			subtitle: p.name,
+			hledat: [akce?.ide?.name ?? ''],
+			items: [akce?.ide, ...(akce?.ides ?? [])].filter(Boolean).map((i) => ({
+				label: i.name,
+				icon: 'app',
+				hint: i.id === akce?.ide?.id ? 'doporučené' : '',
+				run: () => otevritV('ide', i.id, p.id)
+			}))
+		});
+	}
+
+	// Programy, které z projektu běží: při výběru projektu a na tlačítko.
+	$effect(() => {
+		const id = vybrany?.id;
+		if (id) untrack(() => nacistProcesy(id));
+	});
+	let proc = $derived(vybrany ? (procesyProjektu[vybrany.id] ?? null) : null);
+	const doProcesu = (p) => goto(`/tasks?hl=${encodeURIComponent(p.identity_key)}&pid=${p.pid}`);
+	const DUVOD = { exe: 'program z projektu', cmd: 'spuštěno se souborem projektu' };
 	async function kopirovatCestu() {
 		try {
 			await navigator.clipboard.writeText(vybrany.path);
@@ -147,12 +176,47 @@
 		return g.branch ?? '';
 	}
 
-	function menuProjektu(e, p) {
+	/// Kontextová nabídka projektu (seznam i hlavička detailu). Spouští
+	/// jen hostitel podle id projektu, nic z textu nabídky. Co jde otevřít
+	/// (IDE, web), se u nevybraného projektu nejdřív načte.
+	async function menuProjektu(e, p) {
+		if (!akceProjektu[p.id]) {
+			// Synchronně, dřív než await: jinak vyskočí nabídka WebView.
+			e.preventDefault();
+			e.stopPropagation();
+			await nacistAkce(p.id);
+		}
+		const a = akceProjektu[p.id];
 		openMenu(e, {
 			title: p.name,
 			subtitle: p.path,
 			hledat: [p.name],
-			items: [akceOtevritUmisteni(p.path), oddelovac, akceKopirovat(p.path, 'Kopírovat cestu')]
+			items: [
+				{
+					label: a?.ide ? `IDE (${a.ide.name})` : 'IDE',
+					icon: 'app',
+					run: () => otevritV('ide', a?.ide?.id ?? null, p.id)
+				},
+				{ label: 'Terminál', icon: 'app', run: () => otevritV('terminal', null, p.id) },
+				{ label: 'Složka', icon: 'folder', run: () => otevritV('folder', null, p.id) },
+				a?.remote && { label: 'Web', icon: 'web', hint: a.remote, run: () => otevritV('remote', null, p.id) },
+				oddelovac,
+				akceKopirovat(p.path, 'Kopírovat cestu'),
+				p.git && { label: 'Obnovit git stav', icon: 'info', run: () => nacistDetail(p.id, true) }
+			]
+		});
+	}
+
+	function menuProcesu(e, p) {
+		openMenu(e, {
+			title: p.name,
+			subtitle: `PID ${p.pid}`,
+			hledat: [p.name],
+			items: [
+				{ label: 'Zobrazit v Procesech', icon: 'cpu', run: () => doProcesu(p) },
+				akceKopirovat(p.name),
+				p.detail && akceKopirovat(p.detail, 'Kopírovat cestu v projektu')
+			]
 		});
 	}
 
@@ -214,20 +278,6 @@
 {:else}
 	<div class="cols">
 		<ul class="list">
-			<li class="list-filtr">
-				<div class="mini-seg" role="radiogroup" aria-label="Filtr projektů">
-					{#each REZIMY as r (r.id)}
-						<button
-							role="radio"
-							aria-checked={projekty.rezim === r.id}
-							class:on={projekty.rezim === r.id}
-							onclick={() => (projekty.rezim = r.id)}
-						>
-							{r.label}{#if poctyRezimu[r.id]}<i>{poctyRezimu[r.id]}</i>{/if}
-						</button>
-					{/each}
-				</div>
-			</li>
 			{#if projekty.dto?.projects.some((p) => p.git)}
 				<li>
 					<button
@@ -247,8 +297,6 @@
 				<li class="empty-row label-tech">
 					{#if !projekty.dto}
 						hledám projekty v indexu souborů…
-					{:else if projekty.rezim !== 'vse' && projekty.dto.projects.length}
-						filtru „{REZIMY.find((r) => r.id === projekty.rezim)?.label}" nic neodpovídá
 					{:else if projekty.filter.trim() && projekty.dto.projects.length}
 						hledání „{projekty.filter.trim()}" nic nenašlo
 					{:else}
@@ -276,7 +324,7 @@
 									<span class="p-stacks">
 										{#each p.stacks as s (s)}
 											<span class="stack" title={STACKY[s]?.label ?? s}>
-												<DevIkona toolId={STACKY[s]?.tool ?? ''} size={12} />
+												<DevIkona toolId={STACKY[s]?.tool ?? ''} symbol={symbolSady(s)} size={12} />
 												{STACKY[s]?.label ?? s}
 											</span>
 										{/each}
@@ -332,6 +380,7 @@
 							<span class:hot={prehledSouhrn.zmeny}><b class="mono">{prehledSouhrn.zmeny}</b> s neuloženými změnami</span>
 							<span><b class="mono">{prehledSouhrn.bezUpstreamu}</b> s větví bez upstreamu</span>
 						</div>
+						<DevSekce id="projekty:prehled" title="Repozitáře" count={prehledRepa.length}>
 						<ul class="pg-list">
 							{#each prehledRepa as r (r.id)}
 								<li class="pg-repo">
@@ -364,6 +413,7 @@
 								</li>
 							{/each}
 						</ul>
+						</DevSekce>
 					{/if}
 				{:else if !vybrany}
 					<div class="d-none-sel">
@@ -388,23 +438,31 @@
 							{#if vybrany.git}<FolderGit2 size={28} />{:else}<Folder size={28} />{/if}
 						</span>
 						<div class="d-title">
-							<h2>{vybrany.name}</h2>
+							<h2 oncontextmenu={(e) => menuProjektu(e, vybrany)}>{vybrany.name}</h2>
 							<button class="d-meta m-link mono p-dpath" title="Otevřít v Průzkumníku" onclick={() => otevrit(vybrany.path)}>
 								{vybrany.path}
 							</button>
 						</div>
 							<div class="p-akce">
-								{#if akce?.code}
-									<button class="akce" title="Otevřít složku projektu ve VS Code" onclick={() => otevritV('code')}>
-										<CodeXml size={14} /> VS Code
+								<span class="akce-sk">
+									<button class="akce" class:spojene={akce?.ides?.length} title={ideTitulek} onclick={() => otevritV('ide', akce?.ide?.id ?? null)}>
+										<CodeXml size={14} /> IDE
 									</button>
-								{/if}
+									{#if akce?.ides?.length}
+										<button class="akce sipka" title="Otevřít v jiném IDE" aria-label="Otevřít v jiném IDE" onclick={menuIde}>
+											<ChevronDown size={13} />
+										</button>
+									{/if}
+								</span>
 								<button
 									class="akce"
 									title={akce?.terminal === 'wt' ? 'Otevřít Windows Terminal ve složce projektu' : 'Otevřít příkazový řádek ve složce projektu'}
 									onclick={() => otevritV('terminal')}
 								>
 									<SquareTerminal size={14} /> Terminál
+								</button>
+								<button class="akce" title="Otevřít složku projektu v Průzkumníku" onclick={() => otevritV('folder')}>
+									<FolderOpen size={14} /> Složka
 								</button>
 								{#if akce?.remote}
 									<button class="akce" title="Otevřít {akce.remote} v prohlížeči" onclick={() => otevritV('remote')}>
@@ -433,7 +491,7 @@
 						<div class="p-stacks big">
 							{#each vybrany.stacks as s (s)}
 								<span class="stack">
-									<DevIkona toolId={STACKY[s]?.tool ?? ''} size={14} />
+									<DevIkona toolId={STACKY[s]?.tool ?? ''} symbol={symbolSady(s)} size={14} />
 									{STACKY[s]?.label ?? s}
 								</span>
 							{/each}
@@ -445,7 +503,7 @@
 					{/if}
 
 					{#if vybrany.git}
-						<h3 class="sec-h label-tech">Git</h3>
+						<DevSekce id="projekty:git" title="Git" sub={detail?.git ? vetev(detail.git.status) : ''}>
 						{#if !detail}
 							<p class="p-load">čtu stav repozitáře…</p>
 						{:else if detail.git}
@@ -525,14 +583,48 @@
 								</dl>
 							{/if}
 						{/if}
+						</DevSekce>
 					{/if}
 
-					<!-- Moduly: deklarované závislosti a nainstalované verze. -->
-					<h3 class="sec-h label-tech">
-						Moduly
-						{#if mod?.manifests.length}
-							<span class="sec-sub">{pocet(mod.manifests.length, 'manifest', 'manifesty', 'manifestů')}</span>
+					<!-- Programy, které z projektu právě běží (ze seznamu procesů služby). -->
+					{#snippet akceProcesu()}
+						<button
+							class="refresh mini"
+							disabled={proc?.nacita}
+							title="Znovu projít běžící programy"
+							onclick={() => nacistProcesy(vybrany.id)}
+						>
+							{#if proc?.nacita}<LoaderCircle size={12} class="md-spin" />{:else}<RefreshCw size={12} />{/if}
+						</button>
+					{/snippet}
+					<DevSekce id="projekty:procesy" title="Běží" count={proc?.list?.length ?? null} akce={akceProcesu}>
+						{#if proc?.chyba}
+							<p class="p-warn">{proc.chyba}</p>
+						{:else if !proc?.list}
+							<p class="p-load">procházím běžící programy…</p>
+						{:else if !proc.list.length}
+							<p class="p-load">Z projektu teď nic neběží.</p>
+						{:else}
+							<ul class="pr-list">
+								{#each proc.list as p (p.pid)}
+									<li>
+										<button class="pr-row" title="Ukázat v Procesech" onclick={() => doProcesu(p)} oncontextmenu={(e) => menuProcesu(e, p)}>
+											<Activity size={14} />
+											<span class="pr-name">{p.name}</span>
+											<span class="mono pr-pid">{p.pid}</span>
+											<span class="pr-why" title={p.detail ?? ''}>
+												{DUVOD[p.why] ?? p.why}{#if p.detail}<span class="mono"> · {p.detail}</span>{/if}
+											</span>
+											<span class="mono pr-mem">{fmtVelikost(p.ws_bytes)}</span>
+										</button>
+									</li>
+								{/each}
+							</ul>
 						{/if}
+					</DevSekce>
+
+					<!-- Moduly: deklarované závislosti a nainstalované verze. -->
+					{#snippet akceModulu()}
 						<button
 							class="refresh mini"
 							disabled={modNacita}
@@ -541,7 +633,13 @@
 						>
 							{#if modNacita}<LoaderCircle size={12} class="md-spin" />{:else}<RefreshCw size={12} />{/if}
 						</button>
-					</h3>
+					{/snippet}
+					<DevSekce
+						id="projekty:moduly"
+						title="Moduly"
+						sub={mod?.manifests.length ? pocet(mod.manifests.length, 'manifest', 'manifesty', 'manifestů') : ''}
+						akce={akceModulu}
+					>
 					{#if !mod}
 						<p class={moduly.chyba && !modNacita ? 'p-warn' : 'p-load'}>
 							{modNacita ? 'čtu manifesty projektu…' : moduly.chyba}
@@ -557,7 +655,7 @@
 								{@const n = problemu(m)}
 								<details class="mod" open={mod.manifests.length <= 3}>
 									<summary>
-										<DevIkona toolId={ikonaManifestu(m)} size={14} />
+										<DevIkona toolId={ikonaManifestu(m)} symbol={symbolSady(m.manager ?? m.kind)} size={14} />
 										<span class="mono md-path">{m.path}</span>
 										{#if m.name}<span class="md-name">{m.name}</span>{/if}
 										<span class="md-mgr" title={m.lockfile ? `zámek ${m.lockfile}` : 'bez zámku'}>
@@ -580,7 +678,7 @@
 												{@const st = STAV_MODULU[d.status] ?? STAV_MODULU.unknown}
 												<tr title={d.note ?? ''}>
 													<td class="md-n">
-														{d.name}
+														{#if symbolBalicku(d.name, m.manager ?? m.kind)}<SymIkona src={symbolBalicku(d.name, m.manager ?? m.kind)} size={13} mezera />{/if}{d.name}
 														{#if SEKCE[d.section]}<span class="md-sec">{SEKCE[d.section]}</span>{/if}
 													</td>
 													<td class="mono">{d.wanted ?? '—'}</td>
@@ -599,9 +697,10 @@
 							<p class="legend">velký projekt — prošla se jen část složek (strop počtu složek a manifestů)</p>
 						{/if}
 					{/if}
+					</DevSekce>
 
 					<!-- Zdraví: všechno jen na kliknutí; audit a outdated jdou na internet. -->
-					<h3 class="sec-h label-tech">Zdraví</h3>
+					<DevSekce id="projekty:zdravi" title="Zdraví">
 					<div class="zd-akce">
 						<button
 							class="zd-btn"
@@ -664,7 +763,7 @@
 											{#each b.items.slice(0, 60) as z, j (`${z.package}\u0000${z.id ?? ''}\u0000${j}`)}
 												<tr title={z.id ?? ''}>
 													<td class="md-n">
-														{z.package}{#if z.direct}<span class="md-sec">přímá</span>{/if}
+														{#if symbolBalicku(z.package) ?? symbolSouboru(b.manifest)}<SymIkona src={symbolBalicku(z.package) ?? symbolSouboru(b.manifest)} size={13} mezera />{/if}{z.package}{#if z.direct}<span class="md-sec">přímá</span>{/if}
 													</td>
 													<td><span class="sev {z.severity}">{ZAVAZNOST[z.severity] ?? z.severity}</span></td>
 													<td class="zd-title">{z.title}</td>
@@ -707,7 +806,9 @@
 										<tbody>
 											{#each b.items as z, j (`${z.name}\u0000${j}`)}
 												<tr>
-													<td class="md-n">{z.name}</td>
+													<td class="md-n">
+														{#if symbolBalicku(z.name) ?? symbolSouboru(b.manifest)}<SymIkona src={symbolBalicku(z.name) ?? symbolSouboru(b.manifest)} size={13} mezera />{/if}{z.name}
+													</td>
 													<td class="mono">{z.current ?? '—'}</td>
 													<td class="mono">{z.wanted ?? '—'}</td>
 													<td class="mono md-inst warn">{z.latest ?? '—'}</td>
@@ -757,9 +858,10 @@
 							{/if}
 						</div>
 					{/if}
+					</DevSekce>
 
 					{#if detail || !vybrany.git}
-						<h3 class="sec-h label-tech">Soubory</h3>
+						<DevSekce id="projekty:soubory" title="Soubory" sub="klik na soubor ho otevře v IDE">
 						<div class="box tree-box">
 							{#key `${vybrany.id}:${detail?.loaded_ts ?? 0}`}
 								<DevStrom projektId={vybrany.id} />
@@ -773,14 +875,16 @@
 								<span class="lg">· tečka u složky = změna uvnitř</span>
 							</p>
 						{/if}
+						</DevSekce>
 					{/if}
 
 					{#if detail?.git && !detail.git.status.error}
 						{@const g = detail.git}
-						<h3 class="sec-h label-tech">
-							Historie
-							<span class="sec-sub">posledních {g.graph.filter((r) => r.hash).length} commitů ze všech větví</span>
-						</h3>
+						<DevSekce
+							id="projekty:historie"
+							title="Historie"
+							sub="posledních {g.graph.filter((r) => r.hash).length} commitů ze všech větví"
+						>
 						{#if g.log_error}
 							<p class="p-warn">{g.log_error}</p>
 						{:else if !g.graph.length}
@@ -790,6 +894,7 @@
 								<DevGitGraf rows={g.graph} lanes={g.lanes} head={g.status.oid} zmeny={zmenyText(g.status)} />
 							</div>
 						{/if}
+						</DevSekce>
 					{/if}
 								{/if}
 							</div>
@@ -803,6 +908,63 @@
 				{/if}
 
 				<style>
+					.akce-sk {
+						display: inline-flex;
+					}
+					.akce.spojene {
+						border-top-right-radius: 0;
+						border-bottom-right-radius: 0;
+					}
+					.akce.sipka {
+						border-top-left-radius: 0;
+						border-bottom-left-radius: 0;
+						border-left: none;
+						padding-left: 4px;
+						padding-right: 4px;
+					}
+					.pr-list {
+						list-style: none;
+						margin: 0;
+						padding: 0;
+					}
+					.pr-row {
+						width: 100%;
+						display: flex;
+						align-items: center;
+						gap: 8px;
+						padding: 5px 6px;
+						background: none;
+						border: none;
+						border-radius: var(--radius-sm);
+						color: var(--text-dim);
+						font: inherit;
+						font-size: var(--fs-sm);
+						text-align: left;
+						cursor: pointer;
+					}
+					.pr-row:hover {
+						background: var(--surface-hover);
+						color: var(--text);
+					}
+					.pr-name {
+						color: var(--text);
+						white-space: nowrap;
+					}
+					.pr-pid,
+					.pr-mem {
+						color: var(--text-faint);
+						font-size: var(--fs-xs);
+						flex: none;
+					}
+					.pr-why {
+						flex: 1;
+						min-width: 0;
+						overflow: hidden;
+						text-overflow: ellipsis;
+						white-space: nowrap;
+						color: var(--text-faint);
+						font-size: var(--fs-xs);
+					}
 					.p-akce {
 						display: flex;
 						align-items: center;
@@ -981,20 +1143,6 @@
 		margin: 4px 0 10px;
 		font-size: var(--fs-sm);
 		color: var(--text-faint);
-	}
-	.sec-h {
-		margin: 16px 0 8px;
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-		font-weight: 500;
-		display: flex;
-		align-items: baseline;
-		gap: 8px;
-	}
-	.sec-sub {
-		text-transform: none;
-		letter-spacing: 0;
-		font-family: var(--font-ui);
 	}
 	.facts {
 		display: grid;

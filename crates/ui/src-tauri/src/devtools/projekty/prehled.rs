@@ -1,5 +1,5 @@
 //! Dev tools → Projekty: přehled gitu přes všechny repozitáře a rychlé
-//! akce nad jedním projektem (VS Code, terminál, stránka repozitáře).
+//! akce nad jedním projektem (IDE, terminál, složka, stránka repozitáře).
 //!
 //! Přehled jen čte: `git for-each-ref` nad místními větvemi (bez fetch,
 //! „napřed/pozadu“ je vůči poslednímu fetch, který udělal uživatel sám).
@@ -49,8 +49,10 @@ pub struct VetevPrehled {
 /// Odpověď `query_dev_project_actions`: co jde s projektem otevřít.
 #[derive(Debug, Clone, Serialize)]
 pub struct AkceProjektu {
-    /// Je VS Code (code na PATH a Code.exe vedle něj)?
-    pub code: bool,
+    /// IDE, ve kterém se projekt otevře (viz `ide::vyber`); None = žádné.
+    pub ide: Option<super::ide::IdeDto>,
+    /// Ostatní nalezená IDE (nabídka u tlačítka), naposledy použité první.
+    pub ides: Vec<super::ide::IdeDto>,
     /// "wt" (Windows Terminal) | "cmd"
     pub terminal: &'static str,
     /// Stránka repozitáře v prohlížeči (jen známé hostingy).
@@ -198,15 +200,6 @@ fn remote_projektu(id: &str, root: &Path) -> Option<String> {
         .and_then(|r| web_repozitare(&r.url))
 }
 
-/// VS Code: `code` z PATH nového terminálu (`…\Microsoft VS Code\bin\code.cmd`)
-/// a jeho `Code.exe` o složku výš. Spouští se exe, ne skript přes cmd.
-fn vs_code(env: &Prostredi) -> Option<PathBuf> {
-    env.najdi("code").into_iter().find_map(|(p, _)| {
-        let exe = p.parent()?.parent()?.join("Code.exe");
-        exe.is_file().then_some(exe)
-    })
-}
-
 fn windows_terminal(env: &Prostredi) -> Option<PathBuf> {
     env.najdi("wt").into_iter().map(|(p, _)| p).next()
 }
@@ -214,44 +207,24 @@ fn windows_terminal(env: &Prostredi) -> Option<PathBuf> {
 fn akce_projektu(id: &str) -> Result<AkceProjektu, String> {
     let (root, je_git) = koren_projektu(id)?;
     let env = Prostredi::nacti();
+    let (ide, ides) = super::ide::ide_akce(id);
     Ok(AkceProjektu {
-        code: vs_code(&env).is_some(),
+        ide,
+        ides,
         terminal: if windows_terminal(&env).is_some() { "wt" } else { "cmd" },
         remote: je_git.then(|| remote_projektu(id, &root)).flatten(),
     })
 }
 
 /// Spustí akci. Programy dostanou jen kořen projektu z cache.
-fn otevri(id: &str, akce: &str) -> Result<(), String> {
-    use std::os::windows::process::CommandExt;
+/// `ide` = id IDE z nabídky (jen u akce `ide`); jinak se vybere samo.
+fn otevri(id: &str, akce: &str, ide: Option<&str>) -> Result<(), String> {
     let (root, je_git) = koren_projektu(id)?;
     let env = Prostredi::nacti();
     match akce {
-        "code" => {
-            let exe = vs_code(&env).ok_or("VS Code jsem nenašel (code na PATH)")?;
-            let mut c = Command::new(exe);
-            c.arg(&root).current_dir(&root);
-            env.aplikuj(&mut c);
-            c.spawn().map(|_| ()).map_err(|e| format!("VS Code se nespustil: {e}"))
-        }
-        "terminal" => {
-            let mut c = match windows_terminal(&env) {
-                Some(wt) => {
-                    let mut c = Command::new(wt);
-                    c.arg("-d").arg(&root);
-                    c
-                }
-                None => {
-                    // CREATE_NEW_CONSOLE: vlastní okno konzole, ne zděděné.
-                    let mut c = Command::new(proc_env("SystemRoot").join(r"System32\cmd.exe"));
-                    c.arg("/k").creation_flags(0x0000_0010);
-                    c
-                }
-            };
-            c.current_dir(&root);
-            env.aplikuj(&mut c);
-            c.spawn().map(|_| ()).map_err(|e| format!("Terminál se nespustil: {e}"))
-        }
+        "ide" => super::ide::otevri_projekt(id, ide),
+        "folder" => super::ide::otevri_slozku(&root, &env),
+        "terminal" => otevri_terminal(&root, &env),
         "remote" => {
             if !je_git {
                 return Err("Projekt není git repozitář".into());
@@ -262,6 +235,30 @@ fn otevri(id: &str, akce: &str) -> Result<(), String> {
         }
         _ => Err(format!("Neznámá akce: {akce}")),
     }
+}
+
+/// Terminál ve složce (kořen projektu, nebo složka ze stromu).
+pub(super) fn otevri_terminal(dir: &Path, env: &Prostredi) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    let mut c = match windows_terminal(env) {
+        Some(wt) => {
+            // Cestu do argv ne: wt dělí každý argument na neescapovaném `;`
+            // (i v uvozovkách) a zbytek bere jako další příkaz. Složku nese
+            // current_dir níž, `-d .` = „aktuální adresář“.
+            let mut c = Command::new(wt);
+            c.args(["-d", "."]);
+            c
+        }
+        None => {
+            // CREATE_NEW_CONSOLE: vlastní okno konzole, ne zděděné.
+            let mut c = Command::new(proc_env("SystemRoot").join(r"System32\cmd.exe"));
+            c.arg("/k").creation_flags(0x0000_0010);
+            c
+        }
+    };
+    c.current_dir(dir);
+    env.aplikuj(&mut c);
+    c.spawn().map(|_| ()).map_err(|e| format!("Terminál se nespustil: {e}"))
 }
 
 fn otevri_url(url: &str) -> Result<(), String> {
@@ -288,16 +285,17 @@ pub async fn query_dev_git_overview(force: Option<bool>) -> Result<GitPrehledDto
     crate::v_poolu(move || prehled(force)).await
 }
 
-/// Co jde s projektem otevřít (VS Code, terminál, stránka repozitáře).
+/// Co jde s projektem otevřít (IDE, terminál, stránka repozitáře).
 #[tauri::command]
 pub async fn query_dev_project_actions(id: String) -> Result<AkceProjektu, String> {
     crate::v_poolu(move || akce_projektu(&id)).await?
 }
 
-/// Otevře projekt: `action` = code | terminal | remote. Jen na kliknutí.
+/// Otevře projekt: `action` = ide | terminal | folder | remote. Jen na
+/// kliknutí. `ide` = id IDE z nabídky (jinak nejlepší pro projekt).
 #[tauri::command]
-pub async fn dev_project_open(id: String, action: String) -> Result<(), String> {
-    crate::v_poolu(move || otevri(&id, &action)).await?
+pub async fn dev_project_open(id: String, action: String, ide: Option<String>) -> Result<(), String> {
+    crate::v_poolu(move || otevri(&id, &action, ide.as_deref())).await?
 }
 
 #[cfg(test)]

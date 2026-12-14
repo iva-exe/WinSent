@@ -42,7 +42,6 @@ use win_sys::registry::{self, RegKey, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 // aby se cokoli z tohohle modulu otevíralo zbytku aplikace.
 pub mod knihovny;
 pub mod projekty;
-pub mod prostredi;
 pub mod system;
 
 // ─────────────────────────────── DTO ───────────────────────────────
@@ -89,6 +88,9 @@ pub struct DevInstall {
     pub path_pos: Option<u32>,
     /// Ta složka PATH.
     pub path_dir: Option<String>,
+    /// Nabízí se „Aktualizovat vše“ (správce balíčků / toolchain — jedním
+    /// příkazem všechno, co spravuje). Příkaz sestaví až `prikaz_vse_pro`.
+    pub update_all: bool,
     /// Položka „Aplikace a funkce“, pod kterou instalace leží (jméno,
     /// verze) — kontrola podle ní páruje řádek `winget list`, když ID
     /// z katalogu nesedí.
@@ -1193,6 +1195,25 @@ impl Job {
             .ok()?;
         }
         Some(j)
+    }
+    /// Vypne KILL_ON_JOB_CLOSE: co v jobu ještě běží (démon, okno, které
+    /// příkaz pustil a nechal), zavření jobu přežije.
+    fn pust(&self) {
+        use windows::Win32::System::JobObjects::{
+            JobObjectExtendedLimitInformation, SetInformationJobObject,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_BREAKAWAY_OK,
+        };
+        let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+        info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+        // SAFETY: platný handle jobu, struktura i délka odpovídají třídě.
+        unsafe {
+            let _ = SetInformationJobObject(
+                self.0,
+                JobObjectExtendedLimitInformation,
+                &info as *const _ as *const core::ffi::c_void,
+                std::mem::size_of::<JOBOBJECT_EXTENDED_LIMIT_INFORMATION>() as u32,
+            );
+        }
     }
     /// Kolik procesů v jobu ještě běží (None = nejde zjistit).
     fn aktivnich(&self) -> Option<u32> {
@@ -2606,6 +2627,7 @@ fn detekuj() -> DevToolsDto {
                 update: None,
                 path_pos,
                 path_dir,
+                update_all: false,
                 arp: arp_nalezu(n, &ctx),
                 exe: n.exe.clone(),
                 root: n.root.clone(),
@@ -2787,6 +2809,23 @@ fn parse_rustup_check(text: &str) -> RustupMapa {
         if male.contains("update available") {
             if let Some((a, b)) = za.split_once("->") {
                 let (cur, nova) = (najdi_verzi(a), najdi_verzi(b));
+                // „1.100.1 (20ddd0171 2026-11-25) -> 1.100.1 (20ddd0171
+                // 2026-11-25)“: stejná verze, commit i datum. Toolchain je
+                // nový, rustup jen nezapsal otisk manifestu (update-hashes)
+                // — typicky když `rustup update` skončil chybou až po
+                // instalaci komponent. „update available“ pak hlásí napořád;
+                // aktualizace to není.
+                if cur.is_some() && a.trim() == b.trim() {
+                    out.insert(
+                        jm.trim().to_string(),
+                        RustupRadek {
+                            cur: cur.clone(),
+                            latest: cur,
+                            aktualizace: false,
+                        },
+                    );
+                    continue;
+                }
                 // Nightly/beta mají přes aktualizace stejné číslo
                 // („1.86.0-nightly (a…) -> 1.86.0-nightly (b…)“) — liší
                 // se jen hash a datum, tak ať je v „nejnovější“ vidět.
@@ -3230,35 +3269,46 @@ fn chyba_spusteni(co: &str, v: Option<Vystup>) -> Result<Vystup, String> {
     }
 }
 
-fn zkontroluj(tools: &[DevTool]) -> Mapa {
+/// `jen` = kontrolovat jen tyhle nástroje (obnovení po příkazu v konzoli);
+/// None = všechny. Spustitelné soubory správců se berou z celé detekce.
+fn zkontroluj(tools: &[DevTool], jen: Option<&HashSet<String>>) -> Mapa {
     let env = Prostredi::nacti();
-    let ma = |id: &str| tools.iter().any(|t| t.id == id && !t.installs.is_empty());
+    let chci = |id: &str| jen.is_none_or(|j| j.contains(id));
+    let ma = |id: &str| chci(id) && tools.iter().any(|t| t.id == id && !t.installs.is_empty());
     let zdroj_zacina = |pre: &str| {
         tools
             .iter()
+            .filter(|t| chci(&t.id))
             .flat_map(|t| &t.installs)
             .any(|i| i.source.as_deref().is_some_and(|s| s.starts_with(pre)))
     };
-    let winget = exe_nastroje(tools, "winget");
+    // winget páruje skoro všechno — kromě toho, co spravuje někdo jiný.
+    let winget = exe_nastroje(tools, "winget").filter(|_| {
+        tools
+            .iter()
+            .any(|t| chci(&t.id) && !matches!(t.id.as_str(), "rust" | "cargo" | "pip" | "npm"))
+    });
     let scoop = exe_nastroje(tools, "scoop").filter(|_| zdroj_zacina("scoop"));
     let choco = exe_nastroje(tools, "choco").filter(|_| zdroj_zacina("choco"));
-    let rustup = exe_nastroje(tools, "rustup");
+    let rustup = exe_nastroje(tools, "rustup")
+        .filter(|_| ["rust", "cargo", "rustup"].iter().any(|i| chci(i)));
     let npm = exe_nastroje(tools, "npm");
     let pipy: Vec<(String, PathBuf)> = tools
         .iter()
-        .filter(|t| t.id == "pip")
+        .filter(|t| t.id == "pip" && chci("pip"))
         .flat_map(|t| &t.installs)
         .filter_map(|i| i.exe.clone().map(|e| (i.key.clone(), e)))
         .collect();
-    let git = tools
-        .iter()
-        .filter(|t| t.id == "git")
-        .flat_map(|t| &t.installs)
-        .any(|i| {
-            i.version
-                .as_deref()
-                .is_some_and(|v| v.contains(".windows."))
-        });
+    let git = chci("git")
+        && tools
+            .iter()
+            .filter(|t| t.id == "git")
+            .flat_map(|t| &t.installs)
+            .any(|i| {
+                i.version
+                    .as_deref()
+                    .is_some_and(|v| v.contains(".windows."))
+            });
     let lim = Duration::from_secs;
 
     let mut vys = Vysledky {
@@ -3388,12 +3438,12 @@ fn zkontroluj(tools: &[DevTool]) -> Mapa {
         let h_deno = ma("deno").then(|| s.spawn(|| github_posledni("denoland/deno", "v", lim(15))));
         let h_wsl = tools
             .iter()
-            .filter(|t| t.id == "wsl")
+            .filter(|t| t.id == "wsl" && chci("wsl"))
             .flat_map(|t| &t.installs)
             .any(|i| i.exe.is_some())
             .then(|| s.spawn(|| github_posledni("microsoft/WSL", "", lim(15))));
         // I kvůli npm: index říká, které npm k jaké řadě Node.js patří.
-        let h_node = (ma("node") || ma("npm")).then(|| {
+        let h_node = (ma("node") || ma("npm") || ma("pnpm") || ma("yarn")).then(|| {
             s.spawn(|| {
                 http_get("nodejs.org", "/dist/index.json", lim(15))
                     .map(|b| parse_node_index(&String::from_utf8_lossy(&b)))
@@ -3442,7 +3492,7 @@ fn zkontroluj(tools: &[DevTool]) -> Mapa {
         }
     }
 
-    vyhodnot(tools, &vys)
+    vyhodnot(tools, &vys, jen)
 }
 
 /// Řádky winget → instalace (nástroj, klíč).
@@ -3565,13 +3615,16 @@ fn jmeno_winget_sedi(winget: &str, arp: &str) -> bool {
     }
 }
 
-fn vyhodnot(tools: &[DevTool], v: &Vysledky) -> Mapa {
+fn vyhodnot(tools: &[DevTool], v: &Vysledky, jen: Option<&HashSet<String>>) -> Mapa {
     let winget = match &v.winget {
         Some(Ok(r)) => sparuj_winget(tools, r),
         _ => HashMap::new(),
     };
     let mut mapa = Mapa::new();
     for t in tools {
+        if jen.is_some_and(|j| !j.contains(&t.id)) {
+            continue;
+        }
         for i in &t.installs {
             let cur = i.version.as_deref();
             let zdroj = i.source.as_deref().unwrap_or("");
@@ -3783,16 +3836,20 @@ fn zobraz_prikaz(argv: &[String]) -> String {
 /// Zobrazení jako v terminálu: `winget upgrade --id Git.Git -e`. Krátké
 /// jméno jen tam, kde ho terminál přeloží na tentýž soubor — spustitelný
 /// soubor je aktivní instalace svého nástroje (první na PATH). Jinak plná
-/// cesta, ať je vidět, co se opravdu spustí.
+/// cesta, ať je vidět, co se opravdu spustí. Páruje se `path` (to, co na
+/// PATH našel sken), ne `exe`: u pip je `path` Scripts\pip.exe, ale `exe`
+/// jeho python.exe — `python` na PATH může být jiný interpret.
 fn zobraz_kratce(tools: &[DevTool], argv: &[String]) -> String {
     let Some((exe, zbytek)) = argv.split_first() else {
         return String::new();
     };
     let k = norm(Path::new(exe));
-    let aktivni = tools
-        .iter()
-        .flat_map(|t| &t.installs)
-        .any(|i| i.active && i.path_pos.is_some() && i.exe.as_deref().is_some_and(|e| norm(e) == k));
+    let aktivni = tools.iter().flat_map(|t| &t.installs).any(|i| {
+        i.active
+            && i.path_pos.is_some()
+            && norm(Path::new(&i.path)) == k
+            && i.exe.as_deref().is_some_and(|e| norm(e) == k)
+    });
     let jmeno = Path::new(exe)
         .file_stem()
         .map(|s| s.to_string_lossy().to_string())
@@ -3976,6 +4033,251 @@ fn bez_prikazu(tool: &DevTool, inst: &DevInstall) -> &'static str {
     }
 }
 
+// ─────────────────────── aktualizovat vše ───────────────────────
+
+/// Globální nástroje .NET (`dotnet tool install -g`) — jen když nějaké
+/// jsou a SDK je aspoň 8 (`dotnet tool update --all` starší SDK nezná).
+fn dotnet_ma_nastroje(inst: &DevInstall) -> bool {
+    let sdk = inst.path.to_lowercase().contains(r"\sdk");
+    let v8 = inst.version.as_deref().and_then(hlavni).is_some_and(|m| m >= 8);
+    let slozka = proc_env("USERPROFILE").join(r".dotnet\tools");
+    sdk && v8
+        && std::fs::read_dir(slozka).is_ok_and(|rd| {
+            rd.flatten().any(|e| {
+                e.path()
+                    .extension()
+                    .is_some_and(|x| x.eq_ignore_ascii_case("exe"))
+            })
+        })
+}
+
+/// Nabízí se u instalace „Aktualizovat vše“? Správci celého počítače
+/// (winget, Scoop, rustup…) jen u instalace, kterou spustí terminál;
+/// npm, pnpm a pip mají globální balíčky každá instalace své.
+fn ma_vse(_tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> bool {
+    let zdroj = inst.source.as_deref().unwrap_or("");
+    let hlavni_inst = || {
+        tool.installs
+            .iter()
+            .find(|i| i.active && i.exe.is_some())
+            .or_else(|| tool.installs.iter().find(|i| i.exe.is_some()))
+            .is_some_and(|i| i.key == inst.key)
+    };
+    if inst.exe.is_none() {
+        return false;
+    }
+    match tool.id.as_str() {
+        "npm" | "pip" => true,
+        "pnpm" => zdroj != "corepack",
+        "winget" | "scoop" | "choco" | "rustup" | "cargo" => hlavni_inst(),
+        "bun" | "deno" => zdroj != "npm" && hlavni_inst(),
+        "dotnet" => inst.active && dotnet_ma_nastroje(inst),
+        _ => false,
+    }
+}
+
+/// Co „Aktualizovat vše“ potřebuje vědět mimo detekci.
+#[derive(Default)]
+struct Doplnky {
+    /// Zastaralé balíčky pipu té instalace (`pip list --outdated`); None =
+    /// ještě nezjištěno.
+    pip: Option<Vec<String>>,
+    /// Je nainstalované cargo-update (`cargo install-update`)?
+    cargo_update: bool,
+    /// Programy z `cargo install` z crates.io (ne z gitu ani z cesty).
+    cargo: Vec<String>,
+}
+
+/// Jediné místo, kde vzniká příkaz „Aktualizovat vše“. Stejná pravidla
+/// jako `sestav_prikaz`: pevné šablony, cesty ze skenu, jména balíčků
+/// jen přes `platne_id`.
+fn sestav_prikaz_vse(
+    tools: &[DevTool],
+    tool: &DevTool,
+    inst: &DevInstall,
+    dopl: &Doplnky,
+) -> Result<DevCommand, String> {
+    if !ma_vse(tools, tool, inst) {
+        return Err("Pro tenhle nástroj WinSent „Aktualizovat vše“ nemá".into());
+    }
+    let s = |x: &str| x.to_string();
+    let exe = inst.exe.clone().ok_or("Spustitelný soubor nenalezen")?;
+    let e = exe.to_string_lossy().to_string();
+    let balicky = |b: &[String]| -> Vec<String> { b.iter().filter(|x| platne_id(x)).cloned().collect() };
+    let (argv, note): (Vec<String>, Option<String>) = match tool.id.as_str() {
+        "winget" => (
+            vec![e, s("upgrade"), s("--all")],
+            Some(s("Aktualizuje všechno, co winget aktualizovat umí — i programy mimo vývojářské nástroje. Instalátory se mohou zeptat na práva správce (UAC).")),
+        ),
+        "scoop" => (
+            vec![e, s("update"), s("*")],
+            Some(s("Aktualizuje Scoop a všechny aplikace, které spravuje.")),
+        ),
+        "choco" => (
+            vec![e, s("upgrade"), s("all"), s("-y")],
+            Some(s("Chocolatey potřebuje práva správce — bez nich skončí chybou. -y odsouhlasí všechny balíčky předem.")),
+        ),
+        "npm" => (
+            vec![e, s("update"), s("-g")],
+            je_v_program_files(&exe)
+                .then(|| s("Globální balíčky téhle instalace npm. V Program Files potřebuje práva správce — bez nich skončí chybou EPERM.")),
+        ),
+        "pnpm" => (vec![e, s("update"), s("-g")], None),
+        "pip" => {
+            let b = dopl
+                .pip
+                .as_deref()
+                .ok_or("Zastaralé balíčky pipu ještě nejsou zjištěné")?;
+            let b = balicky(b);
+            if b.is_empty() {
+                return Err("Všechny balíčky tohohle Pythonu jsou aktuální — není co aktualizovat.".into());
+            }
+            let mut a = vec![e, s("-m"), s("pip"), s("install"), s("--upgrade")];
+            a.extend(b);
+            (
+                a,
+                Some(s("Jen balíčky, které pip list --outdated hlásí jako zastaralé. Novější verze může nesedět balíčku, který na staré závisí — pip to na konci vypíše.")),
+            )
+        }
+        "cargo" if dopl.cargo_update => (
+            vec![e, s("install-update"), s("-a")],
+            Some(s("cargo-update aktualizuje všechny programy z cargo install, které mají novější verzi.")),
+        ),
+        "cargo" => {
+            let b = balicky(&dopl.cargo);
+            if b.is_empty() {
+                return Err("Žádný program z cargo install (z crates.io, bez vlastních voleb) tu není.".into());
+            }
+            let mut a = vec![e, s("install")];
+            a.extend(b);
+            (
+                a,
+                Some(s("Jen programy z crates.io nainstalované bez vlastních voleb. Ty s --features, --no-default-features, připnutou verzí, jiným profilem nebo cílem tu nejsou — cargo install by je přeložil s výchozími volbami a ty by se ztratily; zachová je cargo-update (cargo install cargo-update). Program nainstalovaný jen s některými --bin cargo přeloží znovu se všemi.")),
+            )
+        }
+        "rustup" => (
+            vec![e, s("update")],
+            Some(s("Aktualizuje všechny toolchainy (a rustup, pokud to nemá vypnuté).")),
+        ),
+        "bun" | "deno" => (vec![e, s("upgrade")], None),
+        "dotnet" => (
+            vec![e, s("tool"), s("update"), s("-g"), s("--all")],
+            Some(s("Aktualizuje globální nástroje .NET (dotnet tool install -g).")),
+        ),
+        _ => return Err("Pro tenhle nástroj WinSent „Aktualizovat vše“ nemá".into()),
+    };
+    let cwd = if tool.id == "pip" {
+        proc_env("SystemRoot").join("System32")
+    } else {
+        proc_env("USERPROFILE")
+    };
+    Ok(DevCommand {
+        display: zobraz_kratce(tools, &argv),
+        argv,
+        cwd: Some(cwd.to_string_lossy().to_string()).filter(|s| !s.is_empty() && s != "System32"),
+        note,
+    })
+}
+
+/// Zastaralé balíčky pipu podle klíče instalace — zjištěné na kliknutí
+/// „Aktualizovat vše“. Spuštění bere seznam odsud (bez sítě), takže
+/// poběží přesně ten příkaz, který uživatel viděl.
+static PIP_ZASTARALE: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+
+fn pip_zastarale<R>(f: impl FnOnce(&mut HashMap<String, Vec<String>>) -> R) -> R {
+    let mut g = PIP_ZASTARALE.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
+
+/// Doplňky pro příkaz. `zjistit` = smí jít na síť (pip list --outdated,
+/// jen při otevření konzole) a zjišťuje vždy znovu; při spuštění jen
+/// z paměti, ať poběží přesně to, co uživatel viděl.
+fn doplnky(tool: &DevTool, inst: &DevInstall, zjistit: bool) -> Result<Doplnky, String> {
+    let mut d = Doplnky::default();
+    let env = Prostredi::nacti();
+    match tool.id.as_str() {
+        "pip" if !zjistit => {
+            d.pip = pip_zastarale(|m| m.get(&inst.key).cloned());
+        }
+        "pip" => {
+            let py = inst.exe.as_ref().ok_or("Python nenalezen")?;
+            // --exclude-editable: vývojovou instalaci (pip install -e) by
+            // upgrade podle holého jména nahradil cizím balíčkem z PyPI.
+            let v = spust(
+                py,
+                &[
+                    "-m",
+                    "pip",
+                    "list",
+                    "--outdated",
+                    "--exclude-editable",
+                    "--format=json",
+                    "--disable-pip-version-check",
+                    "--no-input",
+                ],
+                Duration::from_secs(120),
+                &env,
+            );
+            let b = v
+                .as_ref()
+                .and_then(|o| knihovny::parse_pip_k_aktualizaci(&o.out))
+                .ok_or("pip list --outdated nevrátil seznam (síť, nebo pip neodpovídá)")?;
+            pip_zastarale(|m| m.insert(inst.key.clone(), b.clone()));
+            d.pip = Some(b);
+        }
+        "cargo" => {
+            let home = env.cargo_home();
+            d.cargo_update = home.join(r"bin\cargo-install-update.exe").is_file();
+            if !d.cargo_update {
+                // Záznam cargo install i s volbami, se kterými se instalovalo
+                // (`cargo install --list` je neukáže).
+                d.cargo = match std::fs::read_to_string(home.join(".crates2.json")) {
+                    Ok(t) => cargo_k_aktualizaci(&t)
+                        .ok_or("Záznam cargo install (.crates2.json) nejde přečíst")?,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+                    Err(_) => return Err("Záznam cargo install (.crates2.json) nejde přečíst".into()),
+                };
+            }
+        }
+        _ => {}
+    }
+    Ok(d)
+}
+
+/// Programy z `%CARGO_HOME%\.crates2.json`, které holé `cargo install
+/// <jméno>` aktualizuje beze ztráty: z crates.io, bez připnuté verze,
+/// bez vlastních features, s profilem release a pro tento počítač. Jiné
+/// volby by cargo bral jako „neaktuální“ a přeložil s výchozími.
+fn cargo_k_aktualizaci(text: &str) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(text).ok()?;
+    let hostitel = format!("{}-pc-windows-msvc", std::env::consts::ARCH);
+    let mut out: Vec<String> = v
+        .get("installs")?
+        .as_object()?
+        .iter()
+        .filter_map(|(klic, info)| {
+            // „ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)“
+            let (hlava, zdroj) = klic.split_once(" (")?;
+            let zdroj = zdroj.strip_suffix(')')?;
+            let z_crates_io = zdroj == "registry+https://github.com/rust-lang/crates.io-index"
+                || zdroj == "sparse+https://index.crates.io/";
+            let jmeno = hlava.split_whitespace().next()?;
+            let bez_voleb = info.get("version_req").is_none_or(|x| x.is_null())
+                && info.get("features")?.as_array()?.is_empty()
+                && !info.get("all_features")?.as_bool()?
+                && !info.get("no_default_features")?.as_bool()?
+                && info.get("profile")?.as_str()? == "release"
+                && info
+                    .get("target")
+                    .is_none_or(|t| t.is_null() || t.as_str() == Some(hostitel.as_str()));
+            (z_crates_io && bez_voleb).then(|| jmeno.to_string())
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
 // ─────────────────────────────── cache ───────────────────────────────
 
 const KONTROLA_PLATI: Duration = Duration::from_secs(3600);
@@ -4027,6 +4329,7 @@ fn sloz(dto: &DevToolsDto, mapa: Option<&Mapa>) -> DevToolsDto {
     for t in out.tools.iter_mut() {
         let tc = t.clone();
         for i in t.installs.iter_mut() {
+            i.update_all = ma_vse(&kopie, &tc, i);
             if i.update.is_none() {
                 continue;
             }
@@ -4075,8 +4378,11 @@ fn kontrola(force: bool) -> DevToolsDto {
                 return sloz(&d, Some(m));
             }
         }
+    } else {
+        // Ruční kontrola: starý seznam zastaralých balíčků pipu neplatí.
+        pip_zastarale(|m| m.clear());
     }
-    let m = zkontroluj(&d.tools);
+    let m = zkontroluj(&d.tools, None);
     let out = sloz(&d, Some(&m));
     stav().kontrola = Some((Instant::now(), m));
     out
@@ -4103,6 +4409,92 @@ fn prikaz_pro(tool_id: &str, install_key: &str) -> Result<Option<DevCommand>, St
     Ok(sestav_prikaz(&d.tools, t, i))
 }
 
+/// „Aktualizovat vše“ pro instalaci z cache. `zjistit` = smí doplnit, co
+/// chybí (pip list --outdated), jen při otevření konzole.
+fn prikaz_vse_pro(tool_id: &str, install_key: &str, zjistit: bool) -> Result<DevCommand, String> {
+    let st = stav();
+    let Some(d) = st.detekce.as_ref() else {
+        return Err("Seznam nástrojů ještě není načtený".into());
+    };
+    let d = sloz(d, st.kontrola.as_ref().map(|(_, m)| m));
+    drop(st);
+    let t = d
+        .tools
+        .iter()
+        .find(|t| t.id == tool_id)
+        .ok_or("Neznámý nástroj")?;
+    let i = t
+        .installs
+        .iter()
+        .find(|i| i.key == install_key)
+        .ok_or("Neznámá instalace")?;
+    if !ma_vse(&d.tools, t, i) {
+        return Err("Pro tenhle nástroj WinSent „Aktualizovat vše“ nemá".into());
+    }
+    let dopl = doplnky(t, i, zjistit)?;
+    sestav_prikaz_vse(&d.tools, t, i, &dopl)
+}
+
+/// Nástroje, kterých se příkaz v konzoli nástroje mohl dotknout: on sám,
+/// co k němu patří (npm ↔ Node.js, rustup ↔ Rust ↔ Cargo) a co spravuje
+/// (Scoop → aplikace ze Scoopu). winget sahá kamkoli → všechno.
+fn souvisejici(tools: &[DevTool], ids: &[String]) -> HashSet<String> {
+    let mut out: HashSet<String> = HashSet::new();
+    for id in ids {
+        if !tools.iter().any(|t| &t.id == id) {
+            continue;
+        }
+        out.insert(id.clone());
+        if id == "winget" {
+            out.extend(tools.iter().map(|t| t.id.clone()));
+        }
+        if matches!(id.as_str(), "rust" | "cargo" | "rustup") {
+            out.extend(["rust", "cargo", "rustup"].map(String::from));
+        }
+        for (dite, rodic) in PRISLUSNOST {
+            if dite == id {
+                out.insert(rodic.to_string());
+            }
+            if rodic == id {
+                out.insert(dite.to_string());
+            }
+        }
+        let pre = format!("{id}:");
+        for t in tools {
+            if t.installs.iter().any(|i| {
+                i.source
+                    .as_deref()
+                    .is_some_and(|s| s == id || s.starts_with(&pre))
+            }) {
+                out.insert(t.id.clone());
+            }
+        }
+    }
+    out
+}
+
+/// Po příkazu v konzoli nástroje (doběhl, selhal, zastavený — cokoli):
+/// detekce znovu a kontrola znovu jen pro dotčené nástroje. Výsledky
+/// ostatních zůstávají; kontrola, která ještě neproběhla, se nespouští.
+fn obnov(ids: &[String]) -> DevToolsDto {
+    let d = detekce(true);
+    let _g = KONTROLA_BEZI.lock().unwrap_or_else(|e| e.into_inner());
+    let chci = souvisejici(&d.tools, ids);
+    if chci.contains("pip") || chci.contains("python") {
+        pip_zastarale(|m| m.clear());
+    }
+    if !chci.is_empty() && stav().kontrola.is_some() {
+        let m = zkontroluj(&d.tools, Some(&chci));
+        let mut st = stav();
+        if let Some((_, stara)) = st.kontrola.as_mut() {
+            stara.retain(|(t, _), _| !chci.contains(t));
+            stara.extend(m);
+        }
+    }
+    let st = stav();
+    sloz(&d, st.kontrola.as_ref().map(|(_, m)| m))
+}
+
 // ─────────────────────────────── konzole ───────────────────────────────
 
 /// Cokoli, kam konzole posílá události (Tauri AppHandle; v testech kanál).
@@ -4121,6 +4513,21 @@ struct Beh {
     stdin: Option<Arc<Mutex<ChildStdin>>>,
     job: Option<Arc<Job>>,
     pid: u32,
+    /// Nástroje, kterých se aktualizace dotkne (`souvisejici`); u ručně
+    /// napsaného příkazu prázdné.
+    nastroje: HashSet<String>,
+}
+
+/// Co je běh zač: aktualizace z konzole nástroje, nebo ručně napsaný řádek.
+struct Ucel {
+    /// Konec až s celým stromem procesů: spouštěč aktualizace (git.exe,
+    /// cmd) skončí dřív než instalátor, který pustil. Ručně napsaný řádek
+    /// končí se skončením cmd (výstup se dočítá nejvýš 3 s) — démon nebo okno, které
+    /// příkaz nechal běžet (`code .`, Gradle, MSBuild), konzoli nedrží
+    /// a konec běhu ani WinSentu je nezabije.
+    cely_strom: bool,
+    /// Souběh se během, který sahá na tytéž nástroje, se odmítne.
+    nastroje: HashSet<String>,
 }
 
 /// Běžící příkazy. Každá konzole (nástroj, projekt) má nejvýš jeden —
@@ -4159,11 +4566,15 @@ fn over_text_prikazu(text: &str) -> Result<&str, String> {
 /// `/d` vypne AutoRun z registru (cizí skript by běžel před každým
 /// příkazem), `/s` řekne, že vnější uvozovky jsou jen obal a zbytek se
 /// bere doslova. cmd.exe vždy z System32, nikdy z PATH ani z pracovní
-/// složky.
+/// složky. NoDefaultCurrentDirectoryInExePath: holé jméno (`cargo`,
+/// `git`) cmd.exe hledá jen na PATH, ne nejdřív v pracovní složce — v
+/// kořeni cizího repozitáře by jinak vyhrál jeho `cargo.bat`. Výslovné
+/// `.\x` funguje dál.
 fn prikaz_cmd(text: &str) -> Command {
     use std::os::windows::process::CommandExt;
     let mut c = Command::new(proc_env("SystemRoot").join(r"System32\cmd.exe"));
     c.raw_arg(format!("/d /s /c \"{text}\""));
+    c.env("NoDefaultCurrentDirectoryInExePath", "1");
     c
 }
 
@@ -4312,11 +4723,17 @@ impl Skladac {
 }
 
 /// Spustí příkaz v konzoli. `argv` pochází VÝHRADNĚ ze `sestav_prikaz`.
-fn spust_konzoli(argv: &[String], cwd: Option<&str>, posli: Odesilatel) -> Result<u32, String> {
+/// `nastroje` = čeho se dotkne (`souvisejici`).
+fn spust_konzoli(
+    argv: &[String],
+    cwd: Option<&str>,
+    posli: Odesilatel,
+    nastroje: HashSet<String>,
+) -> Result<u32, String> {
     let (exe, args) = argv.split_first().ok_or("Prázdný příkaz")?;
     let mut cmd = Command::new(exe);
     cmd.args(args);
-    spust_proces(cmd, cwd, posli)
+    spust_proces(cmd, cwd, posli, Ucel { cely_strom: true, nastroje })
 }
 
 /// Spustí řádek, který uživatel napsal do konzole, přes cmd.exe — pod
@@ -4325,10 +4742,19 @@ fn spust_konzoli(argv: &[String], cwd: Option<&str>, posli: Odesilatel) -> Resul
 fn spust_text(text: &str, cwd: &Path, kontext: &str, posli: Odesilatel) -> Result<u32, String> {
     let t = over_text_prikazu(text)?;
     zapis_do_protokolu(kontext, t);
-    spust_proces(prikaz_cmd(t), Some(&cwd.to_string_lossy()), posli)
+    let ucel = Ucel {
+        cely_strom: false,
+        nastroje: HashSet::new(),
+    };
+    spust_proces(prikaz_cmd(t), Some(&cwd.to_string_lossy()), posli, ucel)
 }
 
-fn spust_proces(mut cmd: Command, cwd: Option<&str>, posli: Odesilatel) -> Result<u32, String> {
+fn spust_proces(
+    mut cmd: Command,
+    cwd: Option<&str>,
+    posli: Odesilatel,
+    ucel: Ucel,
+) -> Result<u32, String> {
     use std::os::windows::process::CommandExt;
     let mut bezi = behy();
     if bezi.len() >= MAX_BEHU {
@@ -4336,6 +4762,15 @@ fn spust_proces(mut cmd: Command, cwd: Option<&str>, posli: Odesilatel) -> Resul
             "Běží už {MAX_BEHU} příkazy — počkej, až některý doběhne, nebo ho zastav."
         ));
     }
+    // Dvě aktualizace téhož (rustup update + cargo install, winget --all +
+    // winget --id) by se praly o tytéž soubory.
+    if bezi.iter().any(|b| !b.nastroje.is_disjoint(&ucel.nastroje)) {
+        return Err(
+            "Běží související příkaz (v konzoli jiného nástroje) — počkej, až doběhne, nebo ho zastav."
+                .into(),
+        );
+    }
+    let cely_strom = ucel.cely_strom;
     let env = Prostredi::nacti();
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -4446,17 +4881,27 @@ fn spust_proces(mut cmd: Command, cwd: Option<&str>, posli: Odesilatel) -> Resul
     // zdědil rouru, by ji jinak držel otevřenou), pak `devtool-exit`.
     std::thread::spawn(move || {
         let kod = child.wait().ok().and_then(|s| s.code());
-        // Běh končí, až skončí celý strom: spouštěč (git.exe, cmd) může
-        // skončit dřív než instalátor, který pustil. Do té doby konzole
+        // Aktualizace končí, až skončí celý strom: spouštěč (git.exe, cmd)
+        // může skončit dřív než instalátor, který pustil. Do té doby konzole
         // ukazuje „běží“ a Zastavit funguje; jinak by job s KILL_ON_JOB_CLOSE
-        // zabil dobíhající instalátor hned po uvolnění.
-        if let Some(j) = &job_cekani {
-            while j.aktivnich().is_some_and(|n| n > 0) {
-                std::thread::sleep(Duration::from_millis(250));
+        // zabil dobíhající instalátor hned po uvolnění. Ručně napsaný řádek
+        // končí s cmd (viz `Ucel`); co v jobu zbylo, se po dočtení pustí.
+        // Na EOF výstupu spoléhat nejde: démon pustěný přes cmd zdědí
+        // i jeho roury a držel by je otevřené.
+        if cely_strom {
+            if let Some(j) = &job_cekani {
+                while j.aktivnich().is_some_and(|n| n > 0) {
+                    std::thread::sleep(Duration::from_millis(250));
+                }
+            }
+        }
+        let _ = hotovo_rx.recv_timeout(Duration::from_secs(3));
+        if let Some(j) = job_cekani.as_ref().filter(|_| !cely_strom) {
+            if j.aktivnich().is_some_and(|n| n > 0) {
+                j.pust();
             }
         }
         drop(job_cekani);
-        let _ = hotovo_rx.recv_timeout(Duration::from_secs(3));
         behy().retain(|b| b.id != id);
         posli(Udalost::Konec(ExitEvent {
             run_id: id,
@@ -4469,6 +4914,7 @@ fn spust_proces(mut cmd: Command, cwd: Option<&str>, posli: Odesilatel) -> Resul
         stdin,
         job,
         pid,
+        nastroje: ucel.nastroje,
     });
     Ok(id)
 }
@@ -4617,12 +5063,26 @@ pub async fn check_devtool_updates(force: Option<bool>) -> Result<DevToolsDto, S
 }
 
 /// Aktualizační příkaz pro instalaci; `null` = WinSent ho nespouští.
+/// `all` = příkaz „Aktualizovat vše“ (u pipu napoprvé zjistí zastaralé
+/// balíčky — jde na síť, jen na kliknutí).
 #[tauri::command]
 pub async fn devtool_update_command(
     tool_id: String,
     install_key: String,
+    all: Option<bool>,
 ) -> Result<Option<DevCommand>, String> {
+    if all.unwrap_or(false) {
+        return super::v_poolu(move || prikaz_vse_pro(&tool_id, &install_key, true).map(Some))
+            .await?;
+    }
     super::v_poolu(move || prikaz_pro(&tool_id, &install_key)).await?
+}
+
+/// Po příkazu v konzoli nástroje: znovu najít nástroje a znovu ověřit
+/// verze těch, kterých se příkaz mohl dotknout (a jen jich).
+#[tauri::command]
+pub async fn devtool_refresh(tool_ids: Vec<String>) -> Result<DevToolsDto, String> {
+    super::v_poolu(move || obnov(&tool_ids)).await
 }
 
 /// Sestavený příkaz smí běžet jen tehdy, když je to přesně ten, který
@@ -4633,9 +5093,14 @@ fn prikaz_ke_spusteni(
     tool_id: &str,
     install_key: &str,
     videny: &str,
+    vse: bool,
 ) -> Result<DevCommand, String> {
-    let c = prikaz_pro(tool_id, install_key)?
-        .ok_or("Pro tenhle nástroj WinSent aktualizaci nespouští")?;
+    let c = if vse {
+        prikaz_vse_pro(tool_id, install_key, false)?
+    } else {
+        prikaz_pro(tool_id, install_key)?
+            .ok_or("Pro tenhle nástroj WinSent aktualizaci nespouští")?
+    };
     if c.display != videny {
         return Err("Příkaz se mezitím změnil — otevři konzoli znovu.".into());
     }
@@ -4650,11 +5115,13 @@ pub async fn devtool_run(
     tool_id: String,
     install_key: String,
     display: String,
+    all: Option<bool>,
 ) -> Result<u32, String> {
     super::v_poolu(move || {
-        let c = prikaz_ke_spusteni(&tool_id, &install_key, &display)?;
+        let c = prikaz_ke_spusteni(&tool_id, &install_key, &display, all.unwrap_or(false))?;
+        let nastroje = souvisejici(&dotaz(false).tools, std::slice::from_ref(&tool_id));
         zapis_do_protokolu(&tool_id, &c.display);
-        spust_konzoli(&c.argv, c.cwd.as_deref(), odesilatel(app))
+        spust_konzoli(&c.argv, c.cwd.as_deref(), odesilatel(app), nastroje)
     })
     .await?
 }
@@ -4830,6 +5297,19 @@ mod tests {
         let b = podle_rustupu(Some("1.87.0-beta.3"), &m["beta-x86_64-pc-windows-msvc"]);
         assert!(b.outdated);
         assert_eq!(b.latest.as_deref(), Some("1.87.0-beta.5"));
+
+        // Po `rustup update`, který nedoběhl úplně (skutečný výstup z tohohle
+        // stroje): toolchain už je 1.100.1, rustup ale nezapsal otisk
+        // manifestu a hlásí „update available“ se stejnou verzí, commitem
+        // i datem. To aktualizace není — Cargo i Rust jsou aktuální.
+        let m = parse_rustup_check(
+            "stable-x86_64-pc-windows-msvc - update available: 1.100.1 (20ddd0171 2026-11-25) -> 1.100.1 (20ddd0171 2026-11-25)\n",
+        );
+        let r = &m["stable-x86_64-pc-windows-msvc"];
+        assert!(!r.aktualizace);
+        let info = podle_rustupu(Some("1.100.1"), r);
+        assert!(!info.outdated);
+        assert_eq!(info.latest.as_deref(), Some("1.100.1"));
     }
 
     #[test]
@@ -5084,6 +5564,7 @@ mod tests {
             update: None,
             path_pos: None,
             path_dir: None,
+            update_all: false,
             arp: None,
             exe: Some(PathBuf::from(exe)),
             root: PathBuf::from(exe).parent().unwrap().to_path_buf(),
@@ -5400,6 +5881,15 @@ mod tests {
         assert_eq!(zobraz_kratce(&tools, &argv), format!("{w} upgrade --id Git.Git -e"));
         t2[0].installs[0].active = false;
         assert!(zobraz_kratce(&t2, &argv).starts_with(w));
+        // pip: na PATH je Scripts\pip.exe, spouští se python.exe — `python`
+        // na PATH může být jiný interpret, takže plná cesta.
+        let py = r"C:\Python313\python.exe";
+        let mut pip = inst("pp", r"C:\Python313\Scripts\pip.exe", Some("installer"), Some("24.0"));
+        pip.exe = Some(PathBuf::from(py));
+        pip.path_pos = Some(1);
+        let t3 = vec![nastroj("pip", vec![pip])];
+        let argv = s(&[py, "-m", "pip", "install", "--upgrade", "numpy"]);
+        assert!(zobraz_kratce(&t3, &argv).starts_with(py));
 
         assert_eq!(parse_github_tag(r#"{"tag_name":"bun-v1.1.38"}"#, "bun-v").as_deref(), Some("1.1.38"));
         assert_eq!(parse_github_tag(r#"{"tag_name":"v2.1.4"}"#, "v").as_deref(), Some("2.1.4"));
@@ -5443,7 +5933,7 @@ mod tests {
         // Spustí se jen příkaz, který uživatel viděl. Mezitím se zdroj Gitu
         // změnil (kontrola winget tentokrát selhala) → odmítnout.
         let videny = prikaz_pro("git", "g1").unwrap().unwrap().display;
-        assert!(prikaz_ke_spusteni("git", "g1", &videny).is_ok());
+        assert!(prikaz_ke_spusteni("git", "g1", &videny, false).is_ok());
         stav()
             .detekce
             .as_mut()
@@ -5456,9 +5946,9 @@ mod tests {
             .source = Some("installer".into());
         let novy = prikaz_pro("git", "g1").unwrap().unwrap().display;
         assert!(novy.ends_with("update-git-for-windows"), "{novy}");
-        let e = prikaz_ke_spusteni("git", "g1", &videny).unwrap_err();
+        let e = prikaz_ke_spusteni("git", "g1", &videny, false).unwrap_err();
         assert!(e.contains("změnil"), "{e}");
-        assert!(prikaz_ke_spusteni("git", "g1", &novy).is_ok());
+        assert!(prikaz_ke_spusteni("git", "g1", &novy, false).is_ok());
         stav().detekce = None;
     }
 
@@ -5492,7 +5982,7 @@ mod tests {
             ))),
             github: HashMap::new(),
         };
-        let m = vyhodnot(&tools, &v);
+        let m = vyhodnot(&tools, &v, None);
         let g = |t: &str, k: &str| m[&(t.to_string(), k.to_string())].clone();
         let git = g("git", "g1");
         assert!(git.info.outdated);
@@ -5823,7 +6313,7 @@ mod tests {
             ))),
             github: HashMap::new(),
         };
-        let m = vyhodnot(&tools, &v);
+        let m = vyhodnot(&tools, &v, None);
         let npm = &m[&("npm".to_string(), "m6".to_string())].info;
         assert_eq!(npm.latest.as_deref(), Some("6.14.18"), "{npm:?}");
         assert!(npm.outdated);
@@ -5912,7 +6402,7 @@ mod tests {
             "/c".into(),
             "echo ahoj& echo chyba 1>&2& exit 3".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone()).unwrap();
+        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
         let (radky, konec) = cekej_konec(&rx);
         assert_eq!(konec.run_id, id);
         assert_eq!(konec.code, Some(3));
@@ -5935,7 +6425,7 @@ mod tests {
             "/c".into(),
             "set /p A=Pokracovat? [Y/n]: & echo dostal !A!".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone()).unwrap();
+        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
         match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
             Udalost::Radek(r) => assert!(r.line.contains("[Y/n]"), "{r:?}"),
             u => panic!("{u:?}"),
@@ -5952,7 +6442,7 @@ mod tests {
             "/c".into(),
             "ping -n 60 127.0.0.1 >nul".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone()).unwrap();
+        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
         zastav(id).unwrap();
@@ -5969,7 +6459,7 @@ mod tests {
             "/c".into(),
             "ping -n 60 127.0.0.1 >nul".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone()).unwrap();
+        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
         let pisar = std::thread::spawn(move || {
             let dlouhy = "x".repeat(1000);
             for _ in 0..200 {
@@ -5998,7 +6488,7 @@ mod tests {
             "start /b ping -n 4 127.0.0.1 >nul 2>nul".into(),
         ];
         let t = Instant::now();
-        let id = spust_konzoli(&argv, None, posli.clone()).unwrap();
+        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
         let (_, konec) = cekej_konec(&rx);
         assert_eq!(konec.run_id, id);
         assert!(
@@ -6038,10 +6528,10 @@ mod tests {
             "ping -n 60 127.0.0.1 >nul".into(),
         ];
         let ids: Vec<u32> = (0..MAX_BEHU)
-            .map(|_| spust_konzoli(&argv, None, posli.clone()).unwrap())
+            .map(|_| spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap())
             .collect();
         assert!(
-            spust_konzoli(&argv, None, posli.clone()).is_err(),
+            spust_konzoli(&argv, None, posli.clone(), HashSet::new()).is_err(),
             "nad strop už nic"
         );
         for id in &ids {
@@ -6053,6 +6543,30 @@ mod tests {
                 skoncene.insert(k.run_id);
             }
         }
+
+        // Související aktualizace souběžně ne, nesouvisející ano.
+        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
+        let a = spust_konzoli(&argv, None, posli.clone(), set(&["rust", "cargo", "rustup"])).unwrap();
+        assert!(spust_konzoli(&argv, None, posli.clone(), set(&["cargo"])).is_err());
+        let b = spust_konzoli(&argv, None, posli.clone(), set(&["git"])).unwrap();
+        for id in [a, b] {
+            zastav(id).unwrap();
+        }
+        let mut skoncene = HashSet::new();
+        while skoncene.len() < 2 {
+            if let Udalost::Konec(k) = rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                skoncene.insert(k.run_id);
+            }
+        }
+
+        // Ručně napsaný řádek nečeká na proces, který nechal běžet
+        // (drží i zděděné roury) — konec s cmd, nejvýš 3 s na dočtení.
+        let t = Instant::now();
+        let id = spust_text(r#"start /b "" ping -n 8 127.0.0.1 >nul 2>nul <nul"#, &slozka, "test", posli.clone()).unwrap();
+        let (_, konec) = cekej_konec(&rx);
+        assert_eq!(konec.run_id, id);
+        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+
         assert!(spust_text("exit 0", &slozka, "test", posli).is_ok());
     }
 
@@ -6105,5 +6619,88 @@ mod tests {
             &serde_json::to_string(&k).unwrap()
                 [..600.min(serde_json::to_string(&k).unwrap().len())]
         );
+    }
+
+    #[test]
+    fn aktualizovat_vse_jen_z_povoleneho_seznamu() {
+        let mut tools = vzorove_nastroje();
+        tools.push(nastroj(
+            "cargo",
+            vec![inst("cg", r"C:\Users\X\.cargo\bin\cargo.exe", Some("rustup"), Some("1.100.1"))],
+        ));
+        let nic = Doplnky::default();
+        let p = |tid: &str, key: &str, d: &Doplnky| {
+            let t = tools.iter().find(|t| t.id == tid).unwrap();
+            let i = t.installs.iter().find(|i| i.key == key).unwrap();
+            sestav_prikaz_vse(&tools, t, i, d)
+        };
+        let argv = |tid: &str, key: &str, d: &Doplnky| p(tid, key, d).map(|c| c.argv).unwrap();
+        let w = r"C:\Users\X\AppData\Local\Microsoft\WindowsApps\winget.exe";
+        assert_eq!(argv("winget", "w", &nic), [w, "upgrade", "--all"]);
+        assert_eq!(argv("scoop", "s", &nic)[1..], ["update", "*"]);
+        assert_eq!(argv("choco", "c", &nic)[1..], ["upgrade", "all", "-y"]);
+        assert_eq!(argv("npm", "n", &nic)[1..], ["update", "-g"]);
+        assert_eq!(argv("rustup", "r", &nic)[1..], ["update"]);
+        // Zobrazený text = to, co poběží (bez aktivní instalace na PATH plná cesta).
+        let c = p("winget", "w", &nic).unwrap();
+        assert_eq!(c.display, zobraz_prikaz(&c.argv));
+        assert!(c.display.contains("upgrade --all"));
+        // pip: jen zjištěné zastaralé balíčky, a jen platná jména.
+        assert!(p("pip", "p", &nic).is_err(), "bez zjištění nic");
+        let d = Doplnky { pip: Some(vec![]), ..Default::default() };
+        assert!(p("pip", "p", &d).unwrap_err().contains("aktuální"));
+        let d = Doplnky {
+            pip: Some(vec!["requests".into(), "x & calc".into(), "--index-url".into()]),
+            ..Default::default()
+        };
+        assert_eq!(
+            argv("pip", "p", &d),
+            [r"C:\Python312\python.exe", "-m", "pip", "install", "--upgrade", "requests"]
+        );
+        // cargo: s cargo-update jeden příkaz, jinak cargo install se jmény.
+        let d = Doplnky { cargo_update: true, ..Default::default() };
+        assert_eq!(argv("cargo", "cg", &d)[1..], ["install-update", "-a"]);
+        let d = Doplnky { cargo: vec!["ripgrep".into(), "bad;x".into()], ..Default::default() };
+        assert_eq!(argv("cargo", "cg", &d)[1..], ["install", "ripgrep"]);
+        assert!(p("cargo", "cg", &nic).is_err());
+        // .crates2.json: jen crates.io bez vlastních voleb.
+        let host = format!("{}-pc-windows-msvc", std::env::consts::ARCH);
+        let zaznam = |k: &str, req: &str, feat: &str, ndf: bool, prof: &str| {
+            format!(r#""{k}": {{"version_req": {req}, "bins": ["x.exe"], "features": [{feat}], "all_features": false, "no_default_features": {ndf}, "profile": "{prof}", "target": "{host}", "rustc": "rustc 1.83.0"}}"#)
+        };
+        let crates2 = format!(
+            r#"{{"installs": {{{}, {}, {}, {}, {}, {}}}}}"#,
+            zaznam("ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)", "null", "", false, "release"),
+            zaznam("bat 0.24.0 (sparse+https://index.crates.io/)", "null", "", false, "release"),
+            zaznam("sqlx-cli 0.8.0 (registry+https://github.com/rust-lang/crates.io-index)", "null", r#""postgres""#, true, "release"),
+            zaznam("foo 1.2.0 (registry+https://github.com/rust-lang/crates.io-index)", r#""=1.2""#, "", false, "release"),
+            zaznam("dbg 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)", "null", "", false, "dev"),
+            zaznam("tauri-cli 2.0.0 (git+https://github.com/tauri-apps/tauri#abc)", "null", "", false, "release"),
+        );
+        assert_eq!(cargo_k_aktualizaci(&crates2).unwrap(), ["bat", "ripgrep"]);
+        assert_eq!(cargo_k_aktualizaci("nesmysl"), None);
+        // Nástroj mimo seznam nemá nic.
+        assert!(p("git", "g1", &nic).is_err());
+        assert!(p("node", "nd", &nic).is_err());
+    }
+
+    #[test]
+    fn obnova_po_prikazu_bere_souvisejici_nastroje() {
+        let tools = vzorove_nastroje();
+        let s = |ids: &[&str]| {
+            let mut v: Vec<String> = souvisejici(&tools, &ids.iter().map(|x| x.to_string()).collect::<Vec<_>>())
+                .into_iter()
+                .collect();
+            v.sort();
+            v
+        };
+        assert_eq!(s(&["npm"]), ["node", "npm"]);
+        assert_eq!(s(&["pip"]), ["pip", "python"]);
+        assert_eq!(s(&["rustup"]), ["cargo", "rust", "rustup"]);
+        // Scoop/winget: i to, co spravují.
+        assert!(s(&["scoop"]).contains(&"git".to_string()));
+        assert_eq!(s(&["winget"]).len(), tools.len());
+        // Neznámé id nic nepřidá.
+        assert!(s(&["neexistuje"]).is_empty());
     }
 }

@@ -146,7 +146,7 @@ fn parse_pip_list(text: &str) -> Option<Vec<Balicek>> {
 }
 
 /// `pip list --outdated --format=json`: `[{"name", "version", "latest_version"}]`.
-fn parse_pip_outdated(text: &str) -> Option<HashMap<String, String>> {
+pub(super) fn parse_pip_outdated(text: &str) -> Option<HashMap<String, String>> {
     let v: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
     Some(
         v.as_array()?
@@ -161,6 +161,22 @@ fn parse_pip_outdated(text: &str) -> Option<HashMap<String, String>> {
     )
 }
 
+/// Jména pro `pip install --upgrade` z `pip list --outdated`: bez
+/// vývojových instalací (`editable_project_location`) — upgrade podle
+/// holého jména by místní balíček nahradil cizím stejnojmenným z PyPI.
+pub(super) fn parse_pip_k_aktualizaci(text: &str) -> Option<Vec<String>> {
+    let v: serde_json::Value = serde_json::from_str(text.trim()).ok()?;
+    let mut out: Vec<String> = v
+        .as_array()?
+        .iter()
+        .filter(|i| i.get("editable_project_location").is_none() && i.get("latest_version").is_some())
+        .filter_map(|i| Some(pip_jmeno(i.get("name")?.as_str()?)))
+        .collect();
+    out.sort();
+    out.dedup();
+    Some(out)
+}
+
 /// `cargo install --list`:
 /// ```text
 /// ripgrep v14.1.0:
@@ -168,7 +184,7 @@ fn parse_pip_outdated(text: &str) -> Option<HashMap<String, String>> {
 /// tauri-cli v2.0.0 (https://github.com/tauri-apps/tauri#abc):
 ///     cargo-tauri.exe
 /// ```
-fn parse_cargo_list(text: &str) -> Vec<Balicek> {
+pub(super) fn parse_cargo_list(text: &str) -> Vec<Balicek> {
     let mut out: Vec<Balicek> = Vec::new();
     let mut binarky: Vec<Vec<String>> = Vec::new();
     for r in text.lines() {
@@ -1073,6 +1089,9 @@ mod tests {
         );
         let o = parse_pip_outdated(r#"[{"name": "Django", "version": "5.1", "latest_version": "5.1.4", "latest_filetype": "wheel"}, {"name": "typing_extensions", "version": "4.0", "latest_version": "4.12.2", "latest_filetype": "wheel"}]"#).unwrap();
         assert_eq!(o.get("django").map(String::as_str), Some("5.1.4"));
+        // Vývojová instalace (pip install -e) do upgradu nejde.
+        let k = parse_pip_k_aktualizaci(r#"[{"name": "Django", "version": "5.1", "latest_version": "5.1.4"}, {"name": "mytool", "version": "0.1", "latest_version": "9.0", "editable_project_location": "C:\\src\\mytool"}]"#).unwrap();
+        assert_eq!(k, ["django"]);
         assert_eq!(
             o.get("typing-extensions").map(String::as_str),
             Some("4.12.2")

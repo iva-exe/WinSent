@@ -1,11 +1,21 @@
 <script>
 	// Lineární graf historie gitu. Pruhy a čáry počítá hostitel
 	// (devtools/projekty.rs, `rozloz_pruhy`); tady se jen kreslí: jeden
-	// řádek = jeden commit, čáry vedou z řádku do dalšího. Kolečko =
-	// commit, kosočtverec = merge, čtverec = commit se štítkem, dutý
-	// kroužek nahoře = neuložené změny v pracovní složce.
+	// řádek = jeden commit, čáry vedou z řádku do dalšího. Dutý kroužek =
+	// commit, jantarový kosočtverec = merge (důležitý bod historie),
+	// čtverec = commit se štítkem, čárkovaný kroužek nahoře = neuložené
+	// změny v pracovní složce.
 	import { Tag } from 'lucide-svelte';
 	import { fmtPred, fmtDatum } from '$lib/devdata.svelte.js';
+	import { openMenu, akceKopirovat } from '$lib/itemmenu.svelte.js';
+
+	const menuCommitu = (e, r) =>
+		openMenu(e, {
+			title: r.short,
+			subtitle: r.subject,
+			hledat: [r.subject],
+			items: [akceKopirovat(r.hash, 'Kopírovat hash'), akceKopirovat(r.subject, 'Kopírovat zprávu')]
+		});
 
 	let { rows = [], lanes = 1, head = null, zmeny = '' } = $props();
 
@@ -32,6 +42,8 @@
 		'#fb923c'
 	];
 	const barva = (i) => BARVY[i % BARVY.length];
+	// Merge = důležitý bod: vždy jantarová z tématu, ať je v grafu vidět.
+	const MERGE = 'var(--warn)';
 	const x = (l) => X0 + l * W;
 	const y = (r) => r * H + H / 2;
 
@@ -74,19 +86,19 @@
 				<circle class="wt" {cx} {cy} r={R} style:stroke={b} />
 			{:else if r.kind === 'merge'}
 				<rect
-					class="uzel"
+					class="uzel merge"
 					x={cx - 4.6}
 					y={cy - 4.6}
 					width="9.2"
 					height="9.2"
 					transform="rotate(45 {cx} {cy})"
-					style:fill={b}
-					style:stroke={b}
+					style:fill={MERGE}
+					style:stroke={MERGE}
 				/>
 			{:else if r.kind === 'tag'}
 				<rect class="uzel" x={cx - R} y={cy - R} width={R * 2} height={R * 2} rx="2" style:fill={b} style:stroke={b} />
 			{:else}
-				<circle class="uzel" {cx} {cy} r={R} style:fill={b} style:stroke={b} />
+				<circle class="dut" {cx} {cy} r={R - 0.8} style:stroke={b} />
 			{/if}
 		{/each}
 	</svg>
@@ -98,7 +110,7 @@
 					{#if zmeny}<span class="g-meta">{zmeny}</span>{/if}
 				</li>
 			{:else}
-				<li class="g-row" title="{r.subject}&#10;{r.author} · {fmtDatum(r.ts)} · {r.short}">
+				<li class="g-row" title="{r.subject}&#10;{r.author} · {fmtDatum(r.ts)} · {r.short}" oncontextmenu={(e) => menuCommitu(e, r)}>
 					{#each r.refs as ref, n (n)}
 						<span class="ref {ref.kind}" style:--c={barva(r.lane)}>
 							{#if ref.kind === 'tag'}<Tag size={10} />{/if}{ref.name}
@@ -141,6 +153,15 @@
 		stroke-opacity: 0.55;
 		paint-order: stroke;
 		filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.6));
+	}
+	/* Běžný commit: jen obrys, střed v barvě pozadí. */
+	.dut {
+		fill: var(--bg);
+		stroke-width: 2;
+	}
+	.uzel.merge {
+		stroke-opacity: 0.7;
+		filter: drop-shadow(0 0 3px color-mix(in srgb, var(--warn) 45%, transparent));
 	}
 	.wt {
 		fill: none;

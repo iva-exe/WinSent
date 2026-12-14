@@ -20,6 +20,8 @@
 		FolderTree
 	} from 'lucide-svelte';
 	import SystemBadge from '$lib/SystemBadge.svelte';
+	import SymIkona from '$lib/SymIkona.svelte';
+	import { symbolSouboru } from '$lib/symboly.js';
 	import {
 		systemPathInfo,
 		smiDoKose,
@@ -413,6 +415,7 @@
 						{@const guard = systemPathInfo(path)}
 						<div class="row-wrap">
 							<button class="row" onclick={() => openPath(path)} oncontextmenu={(e) => menuCesta(e, path, size, false)} title="Otevřít v Průzkumníku">
+								{#if symbolSouboru(path)}<SymIkona src={symbolSouboru(path)} size={14} />{/if}
 								<span class="r-path mono">{path}</span>
 								{#if guard}<SystemBadge compact level={guard.level} certainty={guard.certainty} title={titulek(guard)} />{/if}
 								<span class="r-size mono">{fmtSize(size)}</span>
@@ -506,6 +509,7 @@
 										{@const guard = infoKopie(p)}
 										<div class="row-wrap">
 											<button class="row" onclick={() => openPath(p)} oncontextmenu={(e) => menuCesta(e, p, size, false, infoKopie)}>
+												{#if symbolSouboru(p)}<SymIkona src={symbolSouboru(p)} size={14} />{/if}
 												<span class="r-path mono">{p}</span>
 												{#if guard}<SystemBadge compact level={guard.level} certainty={guard.certainty} title={titulek(guard)} />{/if}
 											</button>
@@ -546,6 +550,7 @@
 								{@const guard = infoPrazdneho(p)}
 								<div class="row-wrap">
 									<button class="row" onclick={() => openPath(p)} oncontextmenu={(e) => menuCesta(e, p, null, false, infoPrazdneho)}>
+										{#if symbolSouboru(p)}<SymIkona src={symbolSouboru(p)} size={14} />{/if}
 										<span class="r-path mono">{p}</span>
 										{#if guard}<SystemBadge compact level={guard.level} certainty={guard.certainty} title={titulek(guard)} />{/if}
 									</button>

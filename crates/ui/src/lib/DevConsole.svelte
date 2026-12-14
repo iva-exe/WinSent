@@ -148,13 +148,25 @@
 		if (!window.getSelection()?.toString()) vstupEl?.focus();
 	}
 
+	// Točítko za běhu (jako v terminálu). Snímek se mění jen při viditelném
+	// okně a jen dokud příkaz běží — jinak nic netiká.
+	const SNIMKY = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+	let snimek = $state(0);
+	$effect(() => {
+		if (k.stav !== 'bezi' || k.zastavuje) return;
+		const t = setInterval(() => {
+			if (!document.hidden) snimek = (snimek + 1) % SNIMKY.length;
+		}, 90);
+		return () => clearInterval(t);
+	});
+
 	let predvyplneny = $derived(!!k.prikaz && k.vstup === k.prikaz.display && !k.bezi);
 
 	// Stavový řádek.
 	let stavText = $derived.by(() => {
 		if (k.nacita) return { t: 'zjišťuji příkaz…', c: '' };
 		if (k.stav === 'startuje') return { t: 'spouštím…', c: '' };
-		if (k.stav === 'bezi') return { t: k.zastavuje ? 'zastavuji…' : 'běží', c: 'run' };
+		if (k.stav === 'bezi') return { t: k.zastavuje ? 'zastavuji…' : '', c: 'run' };
 		if (k.stav === 'konec') {
 			if (k.prerusen) return { t: 'zastaveno', c: 'warn' };
 			if (k.chyba && k.kod == null) return { t: 'nespustilo se', c: 'err' };
@@ -193,7 +205,11 @@
 			{#if k.cil?.verze}<span class="con-ver mono">{k.cil.verze}</span>{/if}
 		</span>
 		<span class="con-kde mono" title={kde}>{kde}</span>
-		<span class="con-stav {stavText.c}">{stavText.t}</span>
+		{#if k.stav === 'bezi' && !k.zastavuje}
+			<span class="con-spin mono" role="status" aria-label="příkaz běží" title="příkaz běží">{SNIMKY[snimek]}</span>
+		{:else}
+			<span class="con-stav {stavText.c}">{stavText.t}</span>
+		{/if}
 		{#if k.bezi}
 			<button
 				class="con-btn stop"
@@ -487,6 +503,15 @@
 		color: var(--text-faint);
 		white-space: nowrap;
 		flex: none;
+	}
+	.con-spin {
+		flex: none;
+		width: 1.2em;
+		text-align: center;
+		font-size: var(--fs-md);
+		line-height: 1;
+		color: var(--accent);
+		text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
 	}
 	.con-stav.run {
 		color: var(--ok);

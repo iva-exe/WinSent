@@ -222,6 +222,73 @@ pub fn image_path(pid: u32) -> Option<String> {
     Some(String::from_utf16_lossy(&buf[..len as usize]))
 }
 
+/// ProcessCommandLineInformation (Win 8.1+): UNICODE_STRING s příkazovou
+/// řádkou, stačí PROCESS_QUERY_LIMITED_INFORMATION — žádné čtení paměti
+/// cizího procesu.
+const PROCESS_COMMAND_LINE_INFORMATION: u32 = 60;
+const STATUS_INFO_LENGTH_MISMATCH: i32 = 0xC000_0004_u32 as i32;
+
+#[repr(C)]
+struct UnicodeString {
+    length: u16,
+    maximum_length: u16,
+    buffer: *const u16,
+}
+
+/// Příkazová řádka procesu (jen čtení). None = nedostupná (zanikl, práva,
+/// chráněný proces).
+pub fn command_line(pid: u32) -> Option<String> {
+    let h = open(pid)?;
+    // u64 kvůli zarovnání UNICODE_STRING (obsahuje ukazatel).
+    let mut buf: Vec<u64> = vec![0; 512];
+    let mut ret = 0u32;
+    // SAFETY: výstupní buffer má udanou velikost; ukazatel v odpovědi se
+    // před čtením ověří, že leží uvnitř našeho bufferu.
+    unsafe {
+        let mut st = NtQueryInformationProcess(
+            h.0,
+            PROCESS_COMMAND_LINE_INFORMATION,
+            buf.as_mut_ptr() as *mut c_void,
+            (buf.len() * 8) as u32,
+            &mut ret,
+        );
+        if st == STATUS_INFO_LENGTH_MISMATCH && ret as usize > buf.len() * 8 && ret <= 1 << 20 {
+            buf = vec![0; (ret as usize).div_ceil(8)];
+            st = NtQueryInformationProcess(
+                h.0,
+                PROCESS_COMMAND_LINE_INFORMATION,
+                buf.as_mut_ptr() as *mut c_void,
+                (buf.len() * 8) as u32,
+                &mut ret,
+            );
+        }
+        if st != 0 {
+            return None;
+        }
+        let us = &*(buf.as_ptr() as *const UnicodeString);
+        let zac = buf.as_ptr() as usize;
+        let kon = zac + buf.len() * 8;
+        let p = us.buffer as usize;
+        let n = us.length as usize / 2;
+        // Text musí ležet za hlavičkou, celý v bufferu (součet bez
+        // přetečení) a zarovnaný na u16 — jinak je odpověď vadná.
+        let konec = p.checked_add(n * 2)?;
+        if us.buffer.is_null()
+            || !p.is_multiple_of(2)
+            || p < zac + std::mem::size_of::<UnicodeString>()
+            || konec > kon
+        {
+            return None;
+        }
+        // Ukazatel odvozený z našeho bufferu (provenance), ne z odpovědi.
+        let s = std::slice::from_raw_parts(
+            (buf.as_ptr() as *const u8).add(p - zac) as *const u16,
+            n,
+        );
+        Some(String::from_utf16_lossy(s))
+    }
+}
+
 /// PackageFamilyName pro MSIX/UWP procesy; None = nebalený proces.
 pub fn package_family(pid: u32) -> Option<String> {
     let h = open(pid)?;

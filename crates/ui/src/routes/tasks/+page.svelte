@@ -955,28 +955,39 @@
 	// se seznam každou sekundu překresluje a přeuspořádává. Stav žije
 	// v komponentě, takže odchodem ze sekce zmizí sám.
 	let hlKey = $state(null);
+	/// Odkaz na jeden konkrétní proces (Dev tools → projekt): ?hl=…&pid=…
+	/// zvýrazní ve skupině jen ten proces, ne všechny.
+	let hlPid = $state(null);
 
-	function scrollToHl(key, tries = 0) {
-		const el = document.querySelector(`[data-idkey="${CSS.escape(key)}"]`);
+	// S pid na řádek toho procesu (dítě skupiny, plochý seznam); když
+	// proces mezitím skončil, aspoň na aplikaci. Skupina i její děti se
+	// vykreslí v jednom kroku, takže stačí jeden pokus o oba.
+	function scrollToHl(key, pid = null, tries = 0) {
+		const el =
+			(pid != null && document.querySelector(`[data-pid="${pid}"]`)) ||
+			document.querySelector(`[data-idkey="${CSS.escape(key)}"]`);
 		if (el) {
 			el.scrollIntoView({ block: 'center', behavior: 'smooth' });
 		} else if (tries < 20) {
 			// data ještě nedoběhla — zkusit znovu
-			setTimeout(() => scrollToHl(key, tries + 1), 300);
+			setTimeout(() => scrollToHl(key, pid, tries + 1), 300);
 		}
 	}
 
 	onMount(() => {
-		const hl = new URLSearchParams(window.location.search).get('hl');
+		const q = new URLSearchParams(window.location.search);
+		const hl = q.get('hl');
 		if (hl) {
 			history.replaceState(null, '', '/tasks');
 			hlKey = hl;
+			const pid = Number(q.get('pid'));
+			hlPid = Number.isInteger(pid) && pid > 0 ? pid : null;
 			// Uživatel klikl na POČET procesů — chce vidět ty procesy,
 			// ne zavřený řádek aplikace. Skupinu proto rovnou rozbalíme;
 			// děti se zvýrazní spolu s ní. U jednoprocesové aplikace je
 			// to bez efektu (řádek děti nemá).
 			expanded = new Set([...expanded, hl]);
-			scrollToHl(hl);
+			scrollToHl(hl, hlPid);
 		}
 		loadStatics();
 		pollSystem();
@@ -1782,7 +1793,7 @@
 						{#each groups as g (g.key)}
 							{@const single = g.children.length === 1}
 							{@const open = expanded.has(g.key)}
-							<tr class="grp" data-idkey={g.key} class:hl={hlKey === g.key} class:clickable={!single} onclick={() => !single && toggleGroup(g.key)} oncontextmenu={(e) => menuProc(e, g.children[0], !single, g)}>
+							<tr class="grp" data-idkey={g.key} data-pid={single ? g.children[0].pid : undefined} class:hl={hlKey === g.key} class:clickable={!single} onclick={() => !single && toggleGroup(g.key)} oncontextmenu={(e) => menuProc(e, g.children[0], !single, g)}>
 								<td class="t-dot">
 									<span
 										class="load-dot"
@@ -1820,7 +1831,7 @@
 							</tr>
 							{#if !single && open}
 								{#each g.children as p (p.pid)}
-									<tr class="child" class:hl={hlKey === g.key} class:crit={p.protection === "critical"} oncontextmenu={(e) => menuProc(e, p, false)}>
+									<tr class="child" data-pid={p.pid} class:hl={hlKey === g.key && (hlPid == null || hlPid === p.pid)} class:crit={p.protection === "critical"} oncontextmenu={(e) => menuProc(e, p, false)}>
 										<!-- Tečka i u procesu ve stromu, jako v plochém
 										     seznamu: rozbalená skupina má ukázat, který
 										     z procesů ji táhne. Odsazení zůstává na jménu. -->
@@ -1856,7 +1867,7 @@
 					{:else}
 						<!-- Plochý seznam procesů (původní view) -->
 						{#each visibleRows as p (p.pid)}
-							<tr data-idkey={p.identity_key} class:hl={hlKey === p.identity_key} oncontextmenu={(e) => menuProc(e, p, false)}>
+							<tr data-idkey={p.identity_key} data-pid={p.pid} class:hl={hlKey === p.identity_key && (hlPid == null || hlPid === p.pid)} oncontextmenu={(e) => menuProc(e, p, false)}>
 								<td class="t-dot">
 									<span
 										class="load-dot"

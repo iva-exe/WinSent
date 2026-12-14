@@ -15,16 +15,15 @@ import { Package, GitBranch, Code, Cpu, Box } from 'lucide-svelte';
 
 /// Podstránky v pořadí záložek.
 export const ZALOZKY = [
-	{ id: 'nastroje', label: 'Nástroje' },
 	{ id: 'projekty', label: 'Projekty' },
+	{ id: 'nastroje', label: 'Nástroje' },
 	{ id: 'knihovny', label: 'Knihovny' },
-	{ id: 'system', label: 'Systémové knihovny' },
-	{ id: 'prostredi', label: 'Prostředí' }
+	{ id: 'system', label: 'Systémové knihovny' }
 ];
 
 class Stranka {
-	/// Vybraná záložka — přežije odchod ze sekce a návrat.
-	zalozka = $state('nastroje');
+	/// Vybraná záložka — přežije odchod ze sekce a návrat. Poprvé Projekty.
+	zalozka = $state('projekty');
 }
 export const stranka = new Stranka();
 
@@ -142,9 +141,6 @@ class Projekty {
 	nacita = $state(false);
 	chyba = $state('');
 	filter = $state('');
-	/// Filtr seznamu: vse | zmeny (neuložené změny) | napred (neodeslané
-	/// commity) | bezgitu
-	rezim = $state('vse');
 	vybrany = $state(null);
 	/// id → detail (git, graf). Raw — mění se jen celé.
 	detaily = $state.raw(new Map());
@@ -377,7 +373,7 @@ export async function nacistGitPrehled(force = false) {
 	gitPrehled.nacita = false;
 }
 
-/// id projektu → { code, terminal, remote } (co jde otevřít).
+/// id projektu → { ide, ides, terminal, remote } (co jde otevřít).
 export const akceProjektu = $state({});
 
 export async function nacistAkce(id) {
@@ -389,37 +385,26 @@ export async function nacistAkce(id) {
 	}
 }
 
-/// Otevře projekt ve VS Code / terminálu / na webu repozitáře. Jen na
-/// kliknutí; co a čím se otevře, určuje hostitel.
-export async function otevritProjektV(id, action) {
-	await invoke('dev_project_open', { id, action });
+/// Otevře projekt v IDE / terminálu / Průzkumníku / na webu repozitáře.
+/// Jen na kliknutí; co a čím se otevře, určuje hostitel. `ide` = id IDE
+/// z nabídky (jinak to nejlepší pro projekt).
+export async function otevritProjektV(id, action, ide = null) {
+	await invoke('dev_project_open', { id, action, ide });
 }
 
-// ───────────────────────────── prostředí ─────────────────────────────
+/// Programy, které z projektu právě běží: id → { list, chyba, nacita }.
+/// Čte se při otevření projektu a na tlačítko, nikdy samo dokola.
+export const procesyProjektu = $state({});
 
-class ProstrediStav {
-	dto = $state.raw(null);
-	nacita = $state(false);
-	chyba = $state('');
-	filter = $state('');
-	/// Vybraná položka: `path:<pos>` | `var:<jméno>:<scope>`
-	vybrana = $state(null);
-	/// vse | problemy
-	rezim = $state('vse');
-}
-export const prostredi = new ProstrediStav();
-
-export async function nacistProstredi(force = false) {
-	if (prostredi.nacita) return;
-	if (prostredi.dto && !force) return;
-	prostredi.nacita = true;
+export async function nacistProcesy(id) {
+	if (!id || procesyProjektu[id]?.nacita) return;
+	procesyProjektu[id] = { ...(procesyProjektu[id] ?? { list: null }), nacita: true, chyba: '' };
 	try {
-		prostredi.dto = await invoke('query_dev_environment');
-		prostredi.chyba = '';
+		const list = await invoke('query_dev_project_processes', { id });
+		procesyProjektu[id] = { list, nacita: false, chyba: '' };
 	} catch (e) {
-		if (!prostredi.dto) prostredi.chyba = String(e);
+		procesyProjektu[id] = { list: procesyProjektu[id]?.list ?? null, nacita: false, chyba: String(e) };
 	}
-	prostredi.nacita = false;
 }
 
 // ───────────────────────────── knihovny ─────────────────────────────
@@ -429,8 +414,6 @@ class Knihovny {
 	nacita = $state(false);
 	chyba = $state('');
 	filter = $state('');
-	/// Filtr seznamu: vse | zastarale | pm | cache
-	rezim = $state('vse');
 	vybrany = $state(null);
 	/// id mezipaměti → { bytes, files, truncated }
 	velikosti = $state.raw(new Map());

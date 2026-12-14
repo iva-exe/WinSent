@@ -81,8 +81,8 @@ class Konzole {
 	historie = [];
 	/// Zavřít, jakmile zastavený proces opravdu skončí.
 	zavritPoKonci = false;
-	/// Běží aktualizace z povoleného seznamu (po úspěchu přeskenovat).
-	aktualizace = false;
+	/// Předvyplněný příkaz je „Aktualizovat vše“ (hostitel ho skládá zvlášť).
+	vse = false;
 	fronta = [];
 	naplanovano = false;
 
@@ -102,10 +102,11 @@ class Konzole_ {
 	/// toolId → klíč konzole, která se u nástroje naposledy otevřela.
 	posledni = $state({});
 	vyska = $state(nactiVysku());
-	/// Aktualizace doběhla v pořádku — stránka má nástroje přeskenovat.
-	/// Příznak, ne zpětné volání: stránka v tu chvíli nemusí být otevřená
-	/// a přeskenuje, až se na ni uživatel vrátí.
-	obnovit = $state(false);
+	/// Nástroje, v jejichž konzoli doběhl příkaz (jakýkoli, i neúspěšný
+	/// nebo zastavený) — stránka je má znovu najít a ověřit. Seznam, ne
+	/// zpětné volání: stránka v tu chvíli nemusí být otevřená a obnoví je,
+	/// až se na ni uživatel vrátí.
+	obnovit = $state.raw([]);
 }
 
 export const konzole = new Konzole_();
@@ -179,7 +180,8 @@ function pridat(k, druh, text) {
 /// Otevře (nebo ukáže) konzoli instalace nástroje s aktualizačním
 /// příkazem na vstupním řádku. Příkaz skládá hostitel z pevného seznamu;
 /// spustí se až Enterem. Běžící konzole se jen ukáže, nic se nemaže.
-export async function otevritKonzoli(tool, install) {
+/// `vse` = „Aktualizovat vše“ (jeden příkaz na všechno, co nástroj spravuje).
+export async function otevritKonzoli(tool, install, vse = false) {
 	const klic = klicNastroje(tool.id, install.key);
 	let k = konzole.mapa[klic];
 	if (!k) {
@@ -202,13 +204,19 @@ export async function otevritKonzoli(tool, install) {
 	try {
 		const p = await invoke('devtool_update_command', {
 			toolId: tool.id,
-			installKey: install.key
+			installKey: install.key,
+			all: vse
 		});
 		k.prikaz = p ?? null;
+		k.vse = !!p && vse;
 		// Předvyplnit, jen když na řádku nic vlastního není.
 		if (p && !k.bezi && (!k.vstup.trim() || k.vstup === stary)) k.vstup = p.display;
 	} catch (e) {
 		k.chyba = String(e);
+		// Starý předvyplněný příkaz by po chybě vypadal jako ten nový.
+		if (k.vstup === stary) k.vstup = '';
+		k.prikaz = null;
+		k.vse = false;
 	}
 	k.nacita = false;
 	k.fokus++;
@@ -264,23 +272,23 @@ export async function odeslat(k) {
 		return spustit(k, t, 'devtool_run', {
 			toolId: c.toolId,
 			installKey: c.installKey,
-			display: k.prikaz.display
-		}, true);
+			display: k.prikaz.display,
+			all: k.vse
+		});
 	}
 	const kontext =
 		c.druh === 'tool'
 			? { toolId: c.toolId, installKey: c.installKey, projectId: null }
 			: { toolId: null, installKey: null, projectId: c.projektId };
-	return spustit(k, t, 'devtool_run_text', { ...kontext, text: t }, false);
+	return spustit(k, t, 'devtool_run_text', { ...kontext, text: t });
 }
 
-async function spustit(k, popis, prikaz, args, aktualizace) {
+async function spustit(k, popis, prikaz, args) {
 	k.stav = 'startuje';
 	k.chyba = '';
 	k.kod = null;
 	k.zastavuje = false;
 	k.prerusen = false;
-	k.aktualizace = aktualizace;
 	pridat(k, 'cmd', popis);
 
 	// Proces začne psát hned po startu, klidně dřív, než se vrátí id
@@ -342,8 +350,11 @@ function dokoncit(k, kod) {
 	// úspěch, ani když proces vrátil 0.
 	k.prerusen = prerusen;
 	vypsat(k);
-	if (kod === 0 && !prerusen && k.aktualizace) konzole.obnovit = true;
-	k.aktualizace = false;
+	// Po každém příkazu v konzoli nástroje (i po chybě: `rustup update`
+	// umí skončit nenulou až po instalaci) má hostitel nástroj najít
+	// a ověřit znovu — jinak by detail ukazoval stav z doby před ním.
+	const t = k.cil?.druh === 'tool' ? k.cil.toolId : null;
+	if (t && !konzole.obnovit.includes(t)) konzole.obnovit = [...konzole.obnovit, t];
 	if (k.zavritPoKonci) zavritHned(k);
 	else k.fokus++;
 }

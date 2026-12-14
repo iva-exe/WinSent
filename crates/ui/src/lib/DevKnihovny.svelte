@@ -11,7 +11,10 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import { Library, SearchCheck, RefreshCw, HardDrive, LoaderCircle, Layers } from 'lucide-svelte';
 	import DevIkona from '$lib/DevIkona.svelte';
-	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { symbolBalicku } from '$lib/symboly.js';
+	import SymIkona from '$lib/SymIkona.svelte';
+	import DevSekce from '$lib/DevSekce.svelte';
+	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
 		knihovny,
 		nacistKnihovny,
@@ -64,28 +67,16 @@
 
 	let f = $derived(knihovny.filter.trim().toLowerCase());
 
-	/// Filtr seznamu: vše, jen správci s novější verzí, nebo jedna skupina.
-	const REZIMY = [
-		{ id: 'vse', label: 'vše' },
-		{ id: 'zastarale', label: 's novější verzí' },
-		{ id: 'pm', label: 'správci' },
-		{ id: 'cache', label: 'mezipaměti' }
-	];
-
 	let skupiny = $derived.by(() => {
-		const r = knihovny.rezim;
 		const m = (knihovny.dto?.managers ?? []).filter(
-			(x) =>
-				(!f || x.name.toLowerCase().includes(f) || x.packages.some((b) => sedi(b, f))) &&
-				(r !== 'zastarale' || x.packages.some((b) => b.outdated))
+			(x) => !f || x.name.toLowerCase().includes(f) || x.packages.some((b) => sedi(b, f))
 		);
-		const g = SKUPINY.filter((s) => r === 'vse' || r === 'zastarale' || s.id === r).map((s) => ({
+		const g = SKUPINY.map((s) => ({
 			...s,
 			items: m.filter((x) => s.kinds.includes(x.kind))
 		}));
 		const zbytek = m.filter((x) => !SKUPINY.some((s) => s.kinds.includes(x.kind)));
-		if (zbytek.length && (r === 'vse' || r === 'zastarale'))
-			g.push({ id: 'ost', label: 'Ostatní', kinds: [], items: zbytek });
+		if (zbytek.length) g.push({ id: 'ost', label: 'Ostatní', kinds: [], items: zbytek });
 		return g.filter((x) => x.items.length);
 	});
 
@@ -116,7 +107,11 @@
 			title: b.name,
 			subtitle: b.version ?? '',
 			hledat: [b.name],
-			items: [akceKopirovat(b.name), akceKopirovat(b.version, 'Kopírovat verzi')]
+			items: [
+				akceKopirovat(b.name),
+				akceKopirovat(b.version, 'Kopírovat verzi'),
+				b.version && akceKopirovat(`${b.name}@${b.version}`, 'Kopírovat název@verze')
+			]
 		});
 	}
 
@@ -125,7 +120,11 @@
 			title: c.label,
 			subtitle: c.path,
 			hledat: [c.label],
-			items: [akceOtevritUmisteni(c.path), oddelovac, akceKopirovat(c.path, 'Kopírovat cestu')]
+			items: [
+				{ label: 'Otevřít složku', icon: 'folder', disabled: !c.path, run: () => otevrit(c.path) },
+				oddelovac,
+				akceKopirovat(c.path, 'Kopírovat cestu')
+			]
 		});
 	}
 
@@ -143,18 +142,6 @@
 {:else}
 	<div class="cols">
 		<ul class="list">
-			<li class="list-filtr">
-				<div class="mini-seg" role="radiogroup" aria-label="Filtr knihoven">
-					{#each REZIMY as r (r.id)}
-						<button
-							role="radio"
-							aria-checked={knihovny.rezim === r.id}
-							class:on={knihovny.rezim === r.id}
-							onclick={() => (knihovny.rezim = r.id)}>{r.label}</button
-						>
-					{/each}
-				</div>
-			</li>
 			{#if !skupiny.length}
 				<li class="empty-row label-tech">
 					{#if !knihovny.dto}
@@ -247,11 +234,16 @@
 							{f ? `hledání „${knihovny.filter.trim()}" nic nenašlo` : 'Žádný ze sledovaných frameworků jsem v projektech nenašel.'}
 						</p>
 					{:else}
+						<DevSekce id="knihovny:frameworky" title="Frameworky a knihovny" count={fw.length}>
 						<ul class="fw-list">
 							{#each fw as x (x.id)}
 								<li class="fw">
 									<div class="fw-head">
-										<DevIkona toolId={IKONA_EKOSYSTEMU[x.ecosystem]} size={15} />
+										<DevIkona
+											toolId={IKONA_EKOSYSTEMU[x.ecosystem]}
+											symbol={symbolBalicku(x.id) ?? symbolBalicku(x.name) ?? symbolBalicku(x.uses?.[0]?.package)}
+											size={15}
+										/>
 										<span class="fw-name">{x.name}</span>
 										<span class="fw-eko">{EKOSYSTEM[x.ecosystem] ?? x.ecosystem}</span>
 										<span class="fw-n mono">{pocet(projektu(x), 'projekt', 'projekty', 'projektů')}</span>
@@ -264,7 +256,7 @@
 												title="{u.package} v {u.manifest}{u.installed ? '' : ' — nenainstalováno, verze z manifestu'}{u.dev ? ' (dev)' : ''} · otevřít v záložce Projekty"
 												onclick={() => otevritProjekt(u)}
 											>
-												{u.project_name}
+												{#if symbolBalicku(u.package)}<SymIkona src={symbolBalicku(u.package)} size={12} mezera />{/if}{u.project_name}
 												{#if u.version}<span class="mono fw-v">{u.version}</span>{/if}
 											</button>
 										{/each}
@@ -276,6 +268,7 @@
 							verze = nainstalovaná (node_modules, Cargo.lock, .venv), jinak deklarovaná v manifestu
 							(šedě) · klik otevře projekt
 						</p>
+						</DevSekce>
 					{/if}
 				{:else if !vybrany}
 					<div class="d-none-sel">
@@ -327,6 +320,7 @@
 					{/if}
 
 					{#if vybrany.packages.length}
+						<DevSekce id="knihovny:balicky" title="Balíčky" count={balicky.length}>
 						<table class="k-tab">
 							<thead>
 								<tr>
@@ -339,7 +333,9 @@
 							<tbody>
 								{#each balicky as b, i (`${b.name}\u0000${i}`)}
 									<tr oncontextmenu={(e) => menuBalicku(e, b)}>
-										<td class="k-name">{b.name}</td>
+										<td class="k-name">
+											{#if symbolBalicku(b.name, vybrany.tool_id)}<SymIkona src={symbolBalicku(b.name, vybrany.tool_id)} size={13} mezera />{/if}{b.name}
+										</td>
 										<td class="mono">{b.version ?? '—'}</td>
 										{#if vybrany.checked_ts}
 											<td class="mono" class:k-new={b.outdated}>{b.outdated ? b.latest : ''}</td>
@@ -352,13 +348,13 @@
 						{#if f && balicky.length < vybrany.packages.length}
 							<p class="legend">filtr ukazuje {balicky.length} z {vybrany.packages.length}</p>
 						{/if}
+						</DevSekce>
 					{:else if !vybrany.error && !vybrany.caches.length}
 						<p class="k-info">Nic nainstalovaného.</p>
 					{/if}
 
 					{#if vybrany.caches.length}
-						<h3 class="sec-h label-tech">
-							Na disku
+						{#snippet akceDisku()}
 							<button
 								class="refresh small"
 								disabled={knihovny.nacitaVelikosti}
@@ -367,7 +363,8 @@
 							>
 								{#if knihovny.nacitaVelikosti}<LoaderCircle size={12} class="k-spin" />{:else}<RefreshCw size={12} />{/if}
 							</button>
-						</h3>
+						{/snippet}
+						<DevSekce id="knihovny:disk" title="Na disku" count={vybrany.caches.length} akce={akceDisku}>
 						<ul class="caches">
 							{#each vybrany.caches as c (c.id)}
 								{@const v = knihovny.velikosti.get(c.id)}
@@ -394,6 +391,7 @@
 							mezipaměť = stažené balíčky pro příští instalace; správce si ji umí znovu stáhnout.
 							WinSent ji jen ukazuje — mazat ji má správce (npm cache clean, pip cache purge…).
 						</p>
+						</DevSekce>
 					{/if}
 				{/if}
 			</div>
@@ -574,15 +572,6 @@
 	.k-note {
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
-	}
-	.sec-h {
-		margin: 18px 0 8px;
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-		font-weight: 500;
-		display: flex;
-		align-items: center;
-		gap: 8px;
 	}
 	.refresh.small {
 		padding: 3px 4px;

@@ -41,6 +41,8 @@
 	import SystemBadge from '$lib/SystemBadge.svelte';
 	import { isSystemApp, systemPathInfo, titulek } from '$lib/mandatory.js';
 	import { typSouboru } from '$lib/filetype.js';
+	import { symbolSouboru } from '$lib/symboly.js';
+	import SymIkona from '$lib/SymIkona.svelte';
 	import { nacti as nactiPosledni, zapamatuj, zapomen, zapomenJednu } from '$lib/recent.js';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 
@@ -982,6 +984,8 @@
 								<AppIcon src={iconUrls[it.key]} name={it.name} size={18} />
 							{:else if it.kind === 'dir'}
 								<Folder size={17} color="var(--warn)" />
+							{:else if symbolSouboru(it.name)}
+								<SymIkona src={symbolSouboru(it.name)} size={17} title={typ.popis} />
 							{:else}
 								{@const Ikona = IKONY_TYPU[typ.id]}
 								<Ikona

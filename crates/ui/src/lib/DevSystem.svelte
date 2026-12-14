@@ -6,6 +6,18 @@
 	import { onMount } from 'svelte';
 	import { Braces, Layers, MonitorCog, Gamepad2, Box, CircleCheck, CircleMinus } from 'lucide-svelte';
 	import { systemove, nacistSystemove, kdyzViditelne } from '$lib/devdata.svelte.js';
+	import DevSekce from '$lib/DevSekce.svelte';
+	import { openMenu, akceKopirovat } from '$lib/itemmenu.svelte.js';
+
+	function menuPolozky(e, it, z = null) {
+		const v = z?.version ?? it.entries.find((x) => x.version)?.version ?? null;
+		openMenu(e, {
+			title: it.name,
+			subtitle: z?.arch ? `${z.arch} · ${v ?? 'bez verze'}` : (v ?? ''),
+			hledat: [it.name],
+			items: [akceKopirovat(it.name), v && akceKopirovat(v, 'Kopírovat verzi')]
+		});
+	}
 
 	const IKONY = { cpp: Braces, dotnet: Layers, grafika: MonitorCog, zvuk: Gamepad2, ostatni: Box };
 
@@ -56,9 +68,10 @@
 						</div>
 					</div>
 					<p class="s-about">{vybrana.about}</p>
+					<DevSekce id="system:{vybrana.id}" title="Součásti" count="{pritomno(vybrana)} z {vybrana.items.length}">
 					<ul class="s-items">
 						{#each vybrana.items as it, n (n)}
-							<li class="s-item" class:missing={!it.entries.length}>
+							<li class="s-item" class:missing={!it.entries.length} oncontextmenu={(e) => menuPolozky(e, it)}>
 								<span class="s-state">
 									{#if it.entries.length}
 										<CircleCheck size={15} />
@@ -75,7 +88,7 @@
 										<span class="s-none">není</span>
 									{:else}
 										{#each it.entries as e, j (j)}
-											<span class="s-entry" title={e.note ?? ''}>
+											<span class="s-entry" title={e.note ?? ''} oncontextmenu={(ev) => menuPolozky(ev, it, e)} role="note">
 												{#if e.arch}<span class="s-arch a-{e.arch}">{e.arch}</span>{/if}
 												<span class="mono">{e.version ?? 'bez verze'}</span>
 												{#if e.note}<span class="s-note">{e.note}</span>{/if}
@@ -90,6 +103,7 @@
 						x64 / arm64 = pro 64bitové programy (System32) · x86 = pro 32bitové programy (SysWOW64) —
 						i na 64bitových Windows je potřeba obojí · zdroj: registr a verze souborů, nic se nespouští
 					</p>
+					</DevSekce>
 				{:else}
 					<div class="d-none-sel"><p>načítám…</p></div>
 				{/if}

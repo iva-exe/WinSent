@@ -840,6 +840,18 @@
 				</span>
 			</div>
 		{/each}
+		<div class="row">
+			<span class="row-main">
+				<span class="row-name">Symbols</span>
+				<span class="row-why">Ikony souborů, jazyků a frameworků (Miguel Solorio). Přibalené SVG, zobrazují se jen jako obrázky.</span>
+			</span>
+			<span class="row-act">
+				<span class="value-mono zdroj-stav">MIT</span>
+				<button class="v-btn" onclick={() => otevriProjekt('symbols')}>
+					<ExternalLink size={14} /> GitHub
+				</button>
+			</span>
+		</div>
 		{#if zdrojeChyba}
 			<p class="row-err">{zdrojeChyba}</p>
 		{/if}

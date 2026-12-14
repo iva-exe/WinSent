@@ -11,6 +11,8 @@
 	import { ikony, chciIkonu } from './ikony.svelte.js';
 	import { nacti as nactiPosledni, zapamatuj } from '$lib/recent.js';
 	import { Folder, File } from 'lucide-svelte';
+	import SymIkona from '$lib/SymIkona.svelte';
+	import { symbolSouboru } from '$lib/symboly.js';
 	import { den, pred } from './pomoc.js';
 
 	// Rozměry přicházejí v jednotkách mřížky: šířka ve sloupcích,
@@ -182,6 +184,8 @@
 						<AppIcon src={ikony[it.identity_key]} name={it.name} size={15} />
 					{:else if it.kind === 'dir'}
 						<Folder size={15} color="var(--warn)" />
+					{:else if symbolSouboru(it.name)}
+						<SymIkona src={symbolSouboru(it.name)} size={15} />
 					{:else}
 						<File size={15} color="var(--text-faint)" />
 					{/if}
