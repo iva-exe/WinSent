@@ -1,16 +1,36 @@
 <script>
-	// Konzole v dolní polovině detailu Vývojářských nástrojů — jako
-	// spodní lišta v IDE. Ukazuje aktualizační příkaz, který sestavil
-	// hostitel, a spustí ho až na kliknutí. Stav (proces, výstup) drží
-	// $lib/devtools.svelte.js, takže odchod do jiné sekce běh nepřeruší
-	// a po návratu je výstup pořád tady.
+	// Konzole v dolní části detailu — jako terminál v IDE. Každý nástroj
+	// (instalace) i projekt má svou (stav v $lib/devtools.svelte.js), takže
+	// přepnutí jinam ji neukáže a návrat ukáže přesně tu, která byla.
+	//
+	// Píše se rovnou do ní: aktualizační příkaz od hostitele čeká
+	// předvyplněný na vstupním řádku a spustí se až Enterem. Za běhu jde
+	// napsaný řádek na vstup procesu (odpovědi na „[Y/n]"), po skončení
+	// se dá psát další příkaz — ten poběží přes cmd.exe pod účtem
+	// uživatele, jako v jeho vlastním terminálu. Ctrl+C zastaví celý strom
+	// procesů, šipky nahoru/dolů listují historií.
 	import { tick } from 'svelte';
-	import { Play, Square, X, CornerDownLeft, SquareTerminal } from 'lucide-svelte';
-	import { konzole, spustit, poslat, zastavit, zavritKonzoli } from '$lib/devtools.svelte.js';
+	import { Square, X, SquareTerminal, GripHorizontal, Eraser } from 'lucide-svelte';
+	import {
+		konzole,
+		odeslat,
+		zastavit,
+		zavritKonzoli,
+		vycistitVystup,
+		ulozitVysku,
+		VYSKA_MIN,
+		VYSKA_MAX
+	} from '$lib/devtools.svelte.js';
+
+	let { k } = $props();
 
 	let vystupEl = $state(null);
 	let vstupEl = $state(null);
-	let vstup = $state('');
+	// Křížek za běhu: nejdřív se zeptat (v řádku, ne dialogem).
+	let potvrdit = $state(false);
+	// Pozice v historii při listování šipkami (-1 = rozepsaný řádek).
+	let hIdx = -1;
+	let rozepsany = '';
 	// Drží se konzole u posledního řádku? Kdo odroluje nahoru číst
 	// starší výstup, tomu ho nové řádky nesmí pořád strhávat dolů.
 	let dole = true;
@@ -21,162 +41,281 @@
 	}
 
 	$effect(() => {
-		konzole.radky;
+		k.radky;
 		if (!dole || !vystupEl) return;
 		tick().then(() => {
 			if (vystupEl) vystupEl.scrollTop = vystupEl.scrollHeight;
 		});
 	});
 
-	// Jakmile příkaz běží, kurzor do vstupu — první, co obvykle chce,
-	// je odpověď na „Continue? [Y/n]".
+	// Kurzor do vstupu: po otevření, předvyplnění, startu a konci běhu.
 	$effect(() => {
-		if (konzole.stav === 'bezi') tick().then(() => vstupEl?.focus());
+		k.fokus;
+		tick().then(() => vstupEl?.focus());
 	});
 
-	async function odeslat(e) {
-		e.preventDefault();
-		if (konzole.stav !== 'bezi') return;
-		const t = vstup;
-		vstup = '';
+	// Jiná konzole = jiná historie i potvrzení.
+	$effect(() => {
+		k.klic;
+		potvrdit = false;
+		hIdx = -1;
 		dole = true;
-		await poslat(t);
+	});
+
+	function enter() {
+		hIdx = -1;
+		dole = true;
+		odeslat(k);
 	}
 
-	function start() {
-		dole = true;
-		spustit();
-	}
-
-	// Stavový řádek pod výstupem.
-	let stavText = $derived.by(() => {
-		if (konzole.nacita) return { t: 'zjišťuji příkaz…', c: '' };
-		if (konzole.stav === 'startuje') return { t: 'spouštím…', c: '' };
-		if (konzole.stav === 'bezi')
-			return { t: konzole.zastavuje ? 'zastavuji…' : 'běží', c: 'run' };
-		if (konzole.stav === 'konec') {
-			if (konzole.prerusen) return { t: 'zastaveno', c: 'warn' };
-			if (konzole.chyba && konzole.kod == null) return { t: 'nespustilo se', c: 'err' };
-			if (konzole.kod === 0) return { t: 'hotovo (0)', c: 'ok' };
-			if (konzole.kod == null) return { t: 'skončilo bez návratového kódu', c: 'warn' };
-			return { t: `skončilo s chybou (${konzole.kod})`, c: 'err' };
+	function klavesy(e) {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			enter();
+			return;
 		}
-		return { t: konzole.prikaz ? 'připraveno — spustí se až na kliknutí' : '', c: '' };
+		// Ctrl+C bez výběru: za běhu zastavit, jinak smazat řádek — jako
+		// v terminálu. S výběrem zůstává kopírování.
+		if ((e.key === 'c' || e.key === 'C') && e.ctrlKey && !e.shiftKey && !e.altKey) {
+			const el = e.currentTarget;
+			if (el.selectionStart !== el.selectionEnd) return;
+			e.preventDefault();
+			if (k.stav === 'bezi') zastavit(k);
+			else {
+				k.vstup = '';
+				hIdx = -1;
+			}
+			return;
+		}
+		if ((e.key === 'l' || e.key === 'L') && e.ctrlKey) {
+			e.preventDefault();
+			vycistitVystup(k);
+			return;
+		}
+		if (k.bezi) return;
+		const h = k.historie;
+		if (e.key === 'ArrowUp' && h.length) {
+			e.preventDefault();
+			if (hIdx === -1) {
+				rozepsany = k.vstup;
+				hIdx = h.length - 1;
+			} else if (hIdx > 0) hIdx--;
+			k.vstup = h[hIdx];
+		} else if (e.key === 'ArrowDown' && hIdx !== -1) {
+			e.preventDefault();
+			if (hIdx < h.length - 1) {
+				hIdx++;
+				k.vstup = h[hIdx];
+			} else {
+				hIdx = -1;
+				k.vstup = rozepsany;
+			}
+		}
+	}
+
+	function zavrit() {
+		if (k.bezi) {
+			potvrdit = true;
+			return;
+		}
+		zavritKonzoli(k);
+	}
+
+	// Přetažení horního okraje nahoru = vyšší konzole.
+	function tahni(e) {
+		if (e.button !== 0) return;
+		e.preventDefault();
+		const el = e.currentTarget;
+		el.setPointerCapture(e.pointerId);
+		const y0 = e.clientY;
+		const h0 = konzole.vyska;
+		const pohyb = (ev) => {
+			konzole.vyska = Math.min(VYSKA_MAX, Math.max(VYSKA_MIN, h0 + (y0 - ev.clientY)));
+		};
+		const konec = () => {
+			el.removeEventListener('pointermove', pohyb);
+			el.removeEventListener('pointerup', konec);
+			el.removeEventListener('pointercancel', konec);
+			ulozitVysku(konzole.vyska);
+		};
+		el.addEventListener('pointermove', pohyb);
+		el.addEventListener('pointerup', konec);
+		el.addEventListener('pointercancel', konec);
+	}
+
+	/// Klik do výstupu (bez výběru textu) = psát do vstupu.
+	function klikVystup() {
+		if (!window.getSelection()?.toString()) vstupEl?.focus();
+	}
+
+	let predvyplneny = $derived(!!k.prikaz && k.vstup === k.prikaz.display && !k.bezi);
+
+	// Stavový řádek.
+	let stavText = $derived.by(() => {
+		if (k.nacita) return { t: 'zjišťuji příkaz…', c: '' };
+		if (k.stav === 'startuje') return { t: 'spouštím…', c: '' };
+		if (k.stav === 'bezi') return { t: k.zastavuje ? 'zastavuji…' : 'běží', c: 'run' };
+		if (k.stav === 'konec') {
+			if (k.prerusen) return { t: 'zastaveno', c: 'warn' };
+			if (k.chyba && k.kod == null) return { t: 'nespustilo se', c: 'err' };
+			if (k.kod === 0) return { t: 'hotovo (0)', c: 'ok' };
+			if (k.kod == null) return { t: 'bez návratového kódu', c: 'warn' };
+			return { t: `chyba (${k.kod})`, c: 'err' };
+		}
+		return { t: '', c: '' };
 	});
+
+	let kde = $derived(
+		k.cil?.druh === 'projekt'
+			? `ve složce ${k.cil.cesta}`
+			: predvyplneny && k.prikaz?.cwd
+				? `ve složce ${k.prikaz.cwd}`
+				: 'v profilu uživatele'
+	);
 </script>
 
-<section class="con" aria-label="Konzole">
+<section class="con" aria-label="Konzole" style:height="{konzole.vyska}px">
+	<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+	<div
+		class="con-grip"
+		role="separator"
+		aria-orientation="horizontal"
+		aria-label="Výška konzole"
+		title="Táhni nahoru nebo dolů — výška konzole"
+		onpointerdown={tahni}
+	>
+		<GripHorizontal size={12} />
+	</div>
 	<header class="con-head">
 		<SquareTerminal size={15} />
 		<span class="con-title">
-			{konzole.cil?.nazev}
-			{#if konzole.cil?.verze}<span class="con-ver mono">{konzole.cil.verze}</span>{/if}
+			{k.cil?.nazev}
+			{#if k.cil?.verze}<span class="con-ver mono">{k.cil.verze}</span>{/if}
 		</span>
-		<!-- Příkaz je jen k přečtení: skládá ho hostitel z pevného
-		     seznamu a UI ho nikdy neposílá zpátky. Pole k úpravě by
-		     slibovalo, že se spustí, co tam kdo napíše. -->
-		{#if konzole.prikaz}
-			<code class="con-cmd mono" title={konzole.prikaz.cwd ? `ve složce ${konzole.prikaz.cwd}` : ''}
-				>{konzole.prikaz.display}</code
-			>
-		{:else}
-			<span class="con-cmd none"></span>
-		{/if}
-		{#if konzole.stav === 'bezi' || konzole.stav === 'startuje'}
+		<span class="con-kde mono" title={kde}>{kde}</span>
+		<span class="con-stav {stavText.c}">{stavText.t}</span>
+		{#if k.bezi}
 			<button
 				class="con-btn stop"
-				onclick={zastavit}
-				disabled={konzole.stav !== 'bezi' || konzole.zastavuje}
-				title="Ukončí příkaz i procesy, které spustil"
+				onclick={() => zastavit(k)}
+				disabled={k.stav !== 'bezi' || k.zastavuje}
+				title="Ukončí příkaz i procesy, které spustil (Ctrl+C)"
 			>
-				<Square size={13} /> Zastavit
-			</button>
-		{:else if konzole.prikaz}
-			<button
-				class="con-btn primary"
-				onclick={start}
-				disabled={konzole.nacita}
-				title="Spustí příkaz pod tvým účtem"
-			>
-				<Play size={13} />
-				{konzole.stav === 'konec' ? 'Spustit znovu' : 'Spustit'}
+				<Square size={12} /> Zastavit
 			</button>
 		{/if}
 		<button
 			class="con-btn icon"
-			onclick={zavritKonzoli}
-			disabled={konzole.bezi}
-			title={konzole.bezi ? 'Nejdřív příkaz zastav' : 'Zavřít konzoli'}
-			aria-label="Zavřít konzoli"
+			onclick={() => vycistitVystup(k)}
+			title="Vyčistit výstup (Ctrl+L)"
+			aria-label="Vyčistit výstup"
 		>
+			<Eraser size={14} />
+		</button>
+		<button class="con-btn icon" onclick={zavrit} title="Zavřít konzoli" aria-label="Zavřít konzoli">
 			<X size={15} />
 		</button>
 	</header>
 
-	{#if konzole.prikaz?.note}
-		<p class="con-note">{konzole.prikaz.note}</p>
+	{#if potvrdit && k.bezi}
+		<div class="con-confirm">
+			<span>Příkaz ještě běží. Zavřít konzoli znamená ho zastavit i s procesy, které spustil.</span>
+			<button class="con-btn stop" onclick={() => zavritKonzoli(k)} disabled={k.zastavuje}>
+				Zastavit a zavřít
+			</button>
+			<button class="con-btn" onclick={() => (potvrdit = false)}>Nechat běžet</button>
+		</div>
 	{/if}
 
-	<div class="con-out mono" bind:this={vystupEl} onscroll={priRolovani}>
-		{#if konzole.nacita}
+	<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_static_element_interactions -->
+	<div class="con-out mono" bind:this={vystupEl} onscroll={priRolovani} onclick={klikVystup}>
+		{#if k.nacita}
 			<p class="con-empty">zjišťuji aktualizační příkaz…</p>
-		{:else if !konzole.prikaz && !konzole.chyba}
-			<p class="con-empty">
-				Tenhle nástroj aktualizuje jeho vlastní instalátor — Winsent pro něj příkaz nemá.
-				Stáhni novou verzi od výrobce, nebo použij správce balíčků, kterým jsi ho instaloval.
-			</p>
-		{:else if !konzole.radky.length && konzole.stav === 'ceka'}
-			<p class="con-empty">Příkaz se spustí, až klikneš na Spustit. Výstup se ukáže tady.</p>
+		{:else if !k.radky.length && !k.chyba}
+			{#if k.cil?.druh === 'tool' && !k.prikaz}
+				<p class="con-empty">
+					Pro tenhle nástroj WinSent aktualizační příkaz nemá. Můžeš napsat vlastní — poběží
+					přes cmd.exe pod tvým účtem.
+				</p>
+			{:else if predvyplneny}
+				<p class="con-empty">Příkaz je připravený na řádku dole — spustí se, až zmáčkneš Enter.</p>
+			{:else}
+				<p class="con-empty">
+					Napiš příkaz a zmáčkni Enter — poběží přes cmd.exe pod tvým účtem, bez práv správce.
+				</p>
+			{/if}
 		{/if}
-		{#each konzole.radky as r (r.id)}
+		{#each k.radky as r (r.id)}
 			<div class="ln {r.druh}">{r.text || ' '}</div>
 		{/each}
-		{#if konzole.chyba}
-			<div class="ln err">{konzole.chyba}</div>
+		{#if k.chyba}
+			<div class="ln err">{k.chyba}</div>
 		{/if}
 	</div>
 
-	<form class="con-in" onsubmit={odeslat}>
-		<span class="con-prompt mono">&gt;</span>
+	{#if predvyplneny && k.prikaz?.note}
+		<p class="con-note">{k.prikaz.note}</p>
+	{/if}
+
+	<div class="con-in" class:bezi={k.bezi}>
+		<span class="con-prompt mono" aria-hidden="true">{k.bezi ? '›' : '❯'}</span>
 		<input
 			class="mono"
 			bind:this={vstupEl}
-			bind:value={vstup}
-			disabled={konzole.stav !== 'bezi'}
-			placeholder={konzole.stav === 'bezi' ? 'odpověď příkazu (Enter odešle)' : ''}
+			bind:value={k.vstup}
+			onkeydown={klavesy}
+			disabled={k.stav === 'startuje' || k.nacita}
+			placeholder={k.bezi
+				? 'vstup pro běžící příkaz — Enter odešle, Ctrl+C zastaví'
+				: 'napiš příkaz a zmáčkni Enter'}
+			title={predvyplneny && k.prikaz?.argv?.[0] ? `Spustí ${k.prikaz.argv[0]}` : ''}
 			spellcheck="false"
 			autocomplete="off"
+			aria-label="Příkazový řádek konzole"
 		/>
-		<button
-			class="con-btn icon"
-			type="submit"
-			disabled={konzole.stav !== 'bezi'}
-			title="Odeslat"
-			aria-label="Odeslat"
-		>
-			<CornerDownLeft size={14} />
-		</button>
-		<span class="con-stav {stavText.c}">{stavText.t}</span>
-	</form>
+		{#if predvyplneny}
+			<span class="con-hint">Enter spustí</span>
+		{/if}
+	</div>
 </section>
 
 <style>
-	/* Průhledná jako ostatní panely — jen o odstín tmavší, ať je vidět,
-	   kde končí detail a začíná výstup. */
+	/* Výrazný rámeček, ať je konzole od detailu jasně oddělená — pořád
+	   v barvách tématu a průhledná jako ostatní panely. */
 	.con {
-		flex: 1 1 0;
+		flex: none;
 		min-height: 0;
+		max-height: calc(100% - 60px);
 		display: flex;
 		flex-direction: column;
-		border-top: 1px dashed var(--border-strong);
-		background: color-mix(in srgb, var(--bg) 30%, transparent);
+		margin: 0 8px 8px;
+		border: 1px solid color-mix(in srgb, var(--accent) 45%, var(--border-strong));
+		border-radius: var(--radius-sm);
+		box-shadow:
+			0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent),
+			inset 0 1px 0 color-mix(in srgb, var(--accent) 25%, transparent);
+		background: color-mix(in srgb, var(--bg) 35%, transparent);
+		position: relative;
+	}
+	.con-grip {
+		height: 9px;
+		margin-top: -5px;
+		display: grid;
+		place-items: center;
+		cursor: ns-resize;
+		color: var(--text-faint);
+		touch-action: none;
+		outline: none;
+	}
+	.con-grip:hover {
+		color: var(--accent);
 	}
 	.con-head {
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		padding: 7px 10px 7px 14px;
-		border-bottom: 1px dashed var(--border);
+		padding: 2px 8px 6px 12px;
+		border-bottom: 1px solid var(--border-strong);
 		color: var(--text-dim);
 	}
 	.con-head > :global(svg) {
@@ -192,24 +331,16 @@
 		font-size: var(--fs-2xs);
 		color: var(--text-faint);
 	}
-	.con-cmd {
+	.con-kde {
 		flex: 1;
 		min-width: 0;
-		font-size: var(--fs-sm);
-		color: var(--text);
-		background: var(--surface);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 3px 8px;
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
-		/* Příkaz si člověk chce zkopírovat do vlastního terminálu. */
-		user-select: text;
-	}
-	.con-cmd.none {
-		background: none;
-		border-color: transparent;
+		direction: rtl;
+		text-align: left;
 	}
 	.con-btn {
 		display: inline-flex;
@@ -221,7 +352,7 @@
 		color: var(--text-dim);
 		font: inherit;
 		font-size: var(--fs-sm);
-		padding: 4px 11px;
+		padding: 3px 10px;
 		cursor: pointer;
 		white-space: nowrap;
 		flex: none;
@@ -235,18 +366,7 @@
 		cursor: default;
 	}
 	.con-btn.icon {
-		padding: 4px 6px;
-	}
-	/* Spustit mění nainstalované nástroje — jantarově jako potvrzovací
-	   tlačítka v Programs, ne zeleně jako „všechno v pořádku". */
-	.con-btn.primary {
-		color: var(--warn);
-		border-color: color-mix(in srgb, var(--warn) 50%, transparent);
-	}
-	.con-btn.primary:hover:not(:disabled) {
-		color: var(--warn);
-		background: color-mix(in srgb, var(--warn) 12%, transparent);
-		border-color: var(--warn);
+		padding: 3px 5px;
 	}
 	.con-btn.stop {
 		color: var(--danger);
@@ -256,23 +376,39 @@
 		color: var(--danger);
 		border-color: var(--danger);
 	}
+	.con-confirm {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex-wrap: wrap;
+		padding: 6px 12px;
+		font-size: var(--fs-sm);
+		color: var(--warn);
+		border-bottom: 1px solid var(--border-strong);
+		background: color-mix(in srgb, var(--warn) 8%, transparent);
+	}
+	.con-confirm span {
+		flex: 1;
+		min-width: 200px;
+	}
 	.con-note {
 		margin: 0;
-		padding: 6px 14px;
-		font-size: var(--fs-sm);
+		padding: 5px 12px;
+		font-size: var(--fs-xs);
 		color: var(--text-dim);
-		border-bottom: 1px dashed var(--border);
+		border-top: 1px dashed var(--border);
 		line-height: 1.45;
 	}
 	.con-out {
 		flex: 1;
 		min-height: 0;
 		overflow: auto;
-		padding: 8px 14px;
+		padding: 8px 12px;
 		font-size: var(--fs-xs);
 		line-height: 1.5;
 		/* Výstup se kopíruje do hlášení chyb a vyhledávání. */
 		user-select: text;
+		cursor: text;
 	}
 	.con-empty {
 		margin: 0;
@@ -294,8 +430,19 @@
 		color: var(--text);
 	}
 	.ln.in::before {
-		content: '> ';
+		content: '› ';
 		color: var(--text-faint);
+	}
+	.ln.cmd {
+		color: var(--text);
+		margin-top: 6px;
+	}
+	.ln.cmd:first-child {
+		margin-top: 0;
+	}
+	.ln.cmd::before {
+		content: '❯ ';
+		color: var(--accent);
 	}
 	.ln.sys {
 		color: var(--text-faint);
@@ -304,12 +451,15 @@
 		display: flex;
 		align-items: center;
 		gap: 8px;
-		padding: 6px 10px 6px 14px;
-		border-top: 1px dashed var(--border);
+		padding: 5px 10px 6px 12px;
+		border-top: 1px solid var(--border-strong);
 	}
 	.con-prompt {
-		color: var(--text-faint);
-		font-size: var(--fs-sm);
+		color: var(--accent);
+		font-size: var(--fs-md);
+	}
+	.con-in.bezi .con-prompt {
+		color: var(--ok);
 	}
 	.con-in input {
 		flex: 1;
@@ -323,6 +473,13 @@
 	}
 	.con-in input:disabled {
 		cursor: default;
+		opacity: 0.6;
+	}
+	.con-hint {
+		font-size: var(--fs-2xs);
+		color: var(--warn);
+		white-space: nowrap;
+		flex: none;
 	}
 	.con-stav {
 		font-family: var(--font-mono);

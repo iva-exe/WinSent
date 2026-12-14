@@ -430,7 +430,7 @@ fn mezipameti(kind: &str, env: &Prostredi) -> Vec<Mezipamet> {
 /// Velikost složky bez následování odkazů (junction ve scoopu by jinak
 /// počítal `current` dvakrát a symlink mohl vést kamkoli). Strop času
 /// a počtu souborů — přesné číslo u obří cache nestojí za minuty disku.
-fn velikost_slozky(koren: &Path, limit: Duration, max_souboru: u64) -> (u64, u64, bool) {
+pub(super) fn velikost_slozky(koren: &Path, limit: Duration, max_souboru: u64) -> (u64, u64, bool) {
     let start = Instant::now();
     let (mut bajty, mut soubory) = (0u64, 0u64);
     let mut fronta = vec![koren.to_path_buf()];

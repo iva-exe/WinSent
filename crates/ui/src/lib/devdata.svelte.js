@@ -18,7 +18,8 @@ export const ZALOZKY = [
 	{ id: 'nastroje', label: 'Nástroje' },
 	{ id: 'projekty', label: 'Projekty' },
 	{ id: 'knihovny', label: 'Knihovny' },
-	{ id: 'system', label: 'Systémové knihovny' }
+	{ id: 'system', label: 'Systémové knihovny' },
+	{ id: 'prostredi', label: 'Prostředí' }
 ];
 
 class Stranka {
@@ -141,6 +142,9 @@ class Projekty {
 	nacita = $state(false);
 	chyba = $state('');
 	filter = $state('');
+	/// Filtr seznamu: vse | zmeny (neuložené změny) | napred (neodeslané
+	/// commity) | bezgitu
+	rezim = $state('vse');
 	vybrany = $state(null);
 	/// id → detail (git, graf). Raw — mění se jen celé.
 	detaily = $state.raw(new Map());
@@ -232,6 +236,192 @@ export function projektyNastroje(toolId) {
 	return (projekty.dto?.projects ?? []).filter((p) => p.tools?.includes(toolId));
 }
 
+// ─────────────────────── moduly a zdraví projektu ───────────────────────
+//
+// Moduly = závislosti, které projekt sám deklaruje (package.json,
+// Cargo.toml, requirements.txt…), s nainstalovanými verzemi. Hostitel je
+// čte ze souborů až při otevření projektu. Zdraví (audit, zastaralé
+// balíčky, velikost složek se závislostmi) jen na kliknutí — audit
+// a outdated jdou na internet.
+
+class ProjektModuly {
+	/// id projektu → odpověď hostitele (manifesty a závislosti).
+	mapa = $state.raw(new Map());
+	/// Id projektu, jehož moduly se právě čtou.
+	nacita = $state(null);
+	chyba = $state('');
+	/// id → { audit?, outdated?, sizes? } — výsledky akcí na kliknutí.
+	zdravi = $state.raw(new Map());
+	/// id → { audit?, outdated?, sizes? } — proč akce selhala.
+	chyby = $state.raw(new Map());
+	/// Běžící akce: `${id}|audit`, `${id}|outdated`, `${id}|sizes`.
+	bezi = $state.raw(new Set());
+	/// Čas hledání projektů, ke kterému paměť patří.
+	sken = 0;
+}
+export const moduly = new ProjektModuly();
+
+/// Po novém hledání projektů (Obnovit) patří paměť starému stavu.
+function hlidatSken() {
+	const ts = projekty.dto?.scanned_ts ?? 0;
+	if (ts === moduly.sken) return;
+	moduly.sken = ts;
+	moduly.mapa = new Map();
+	moduly.zdravi = new Map();
+	moduly.chyby = new Map();
+}
+
+export async function nacistModuly(id, force = false) {
+	if (!id) return;
+	hlidatSken();
+	if (moduly.nacita === id || (!force && moduly.mapa.has(id))) return;
+	moduly.nacita = id;
+	moduly.chyba = '';
+	try {
+		const d = await invoke('query_dev_project_modules', { id, force });
+		const m = new Map(moduly.mapa);
+		m.set(id, d);
+		moduly.mapa = m;
+	} catch (e) {
+		if (moduly.nacita === id) moduly.chyba = String(e);
+	}
+	if (moduly.nacita === id) moduly.nacita = null;
+}
+
+const ZDRAVI_PRIKAZ = {
+	audit: 'check_dev_project_audit',
+	outdated: 'check_dev_project_outdated',
+	sizes: 'query_dev_project_sizes'
+};
+
+/// Jedna akce zdraví projektu (`audit` | `outdated` | `sizes`) — jen na kliknutí.
+export async function zdraviProjektu(id, co) {
+	const k = `${id}|${co}`;
+	if (!id || moduly.bezi.has(k)) return;
+	hlidatSken();
+	moduly.bezi = new Set([...moduly.bezi, k]);
+	const nastav = (mapa, hodnota) => {
+		const m = new Map(mapa);
+		m.set(id, { ...(m.get(id) ?? {}), [co]: hodnota });
+		return m;
+	};
+	try {
+		const r = await invoke(ZDRAVI_PRIKAZ[co], { id });
+		moduly.zdravi = nastav(moduly.zdravi, r);
+		moduly.chyby = nastav(moduly.chyby, null);
+	} catch (e) {
+		moduly.chyby = nastav(moduly.chyby, String(e));
+	}
+	const n = new Set(moduly.bezi);
+	n.delete(k);
+	moduly.bezi = n;
+}
+
+/// Stav deklarované závislosti (kód z hostitele) → popis a barva.
+export const STAV_MODULU = {
+	ok: { text: '', c: '' },
+	local: { text: 'místní', c: '' },
+	missing: { text: 'nenainstalováno', c: 'warn' },
+	mismatch: { text: 'nesedí s požadavkem', c: 'warn' },
+	unknown: { text: 'nezjištěno', c: 'faint' }
+};
+
+// Knihovny → Ve projektech: frameworky napříč místními projekty.
+class Frameworky {
+	dto = $state.raw(null);
+	nacita = $state(false);
+	chyba = $state('');
+	sken = 0;
+}
+export const frameworky = new Frameworky();
+
+export async function nacistFrameworky(force = false) {
+	if (frameworky.nacita) return;
+	const ts = projekty.dto?.scanned_ts ?? 0;
+	if (frameworky.dto && !force && ts === frameworky.sken) return;
+	frameworky.nacita = true;
+	try {
+		frameworky.dto = await invoke('query_dev_project_frameworks', { force });
+		frameworky.sken = ts;
+		frameworky.chyba = '';
+	} catch (e) {
+		if (!frameworky.dto) frameworky.chyba = String(e);
+	}
+	frameworky.nacita = false;
+}
+
+// ─────────────────── přehled gitu, akce projektu ───────────────────
+
+/// Pseudo-položka seznamu projektů: přehled gitu přes všechny repozitáře.
+export const PREHLED_GITU = '__prehled-gitu';
+
+class GitPrehled {
+	dto = $state.raw(null);
+	nacita = $state(false);
+	chyba = $state('');
+}
+export const gitPrehled = new GitPrehled();
+
+/// Přehled gitu (`git for-each-ref` v každém repozitáři) — jen na
+/// otevření přehledu a na tlačítko, nikdy sám.
+export async function nacistGitPrehled(force = false) {
+	if (gitPrehled.nacita) return;
+	if (gitPrehled.dto && !force) return;
+	gitPrehled.nacita = true;
+	try {
+		gitPrehled.dto = await invoke('query_dev_git_overview', { force });
+		gitPrehled.chyba = '';
+	} catch (e) {
+		gitPrehled.chyba = String(e);
+	}
+	gitPrehled.nacita = false;
+}
+
+/// id projektu → { code, terminal, remote } (co jde otevřít).
+export const akceProjektu = $state({});
+
+export async function nacistAkce(id) {
+	if (!id || akceProjektu[id]) return;
+	try {
+		akceProjektu[id] = await invoke('query_dev_project_actions', { id });
+	} catch {
+		/* tlačítka se jen neukážou */
+	}
+}
+
+/// Otevře projekt ve VS Code / terminálu / na webu repozitáře. Jen na
+/// kliknutí; co a čím se otevře, určuje hostitel.
+export async function otevritProjektV(id, action) {
+	await invoke('dev_project_open', { id, action });
+}
+
+// ───────────────────────────── prostředí ─────────────────────────────
+
+class ProstrediStav {
+	dto = $state.raw(null);
+	nacita = $state(false);
+	chyba = $state('');
+	filter = $state('');
+	/// Vybraná položka: `path:<pos>` | `var:<jméno>:<scope>`
+	vybrana = $state(null);
+	/// vse | problemy
+	rezim = $state('vse');
+}
+export const prostredi = new ProstrediStav();
+
+export async function nacistProstredi(force = false) {
+	if (prostredi.nacita) return;
+	if (prostredi.dto && !force) return;
+	prostredi.nacita = true;
+	try {
+		prostredi.dto = await invoke('query_dev_environment');
+		prostredi.chyba = '';
+	} catch (e) {
+		if (!prostredi.dto) prostredi.chyba = String(e);
+	}
+	prostredi.nacita = false;
+}
+
 // ───────────────────────────── knihovny ─────────────────────────────
 
 class Knihovny {
@@ -239,6 +429,8 @@ class Knihovny {
 	nacita = $state(false);
 	chyba = $state('');
 	filter = $state('');
+	/// Filtr seznamu: vse | zastarale | pm | cache
+	rezim = $state('vse');
 	vybrany = $state(null);
 	/// id mezipaměti → { bytes, files, truncated }
 	velikosti = $state.raw(new Map());

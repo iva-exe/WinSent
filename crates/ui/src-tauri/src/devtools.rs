@@ -42,6 +42,7 @@ use win_sys::registry::{self, RegKey, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 // aby se cokoli z tohohle modulu otevíralo zbytku aplikace.
 pub mod knihovny;
 pub mod projekty;
+pub mod prostredi;
 pub mod system;
 
 // ─────────────────────────────── DTO ───────────────────────────────
@@ -82,6 +83,17 @@ pub struct DevInstall {
     pub usage: Vec<String>,
     /// Vyplní jen kontrola aktualizací.
     pub update: Option<UpdateInfo>,
+    /// Pořadí první složky PATH, ve které instalace leží (1 = první
+    /// položka PATH). None = na PATH není. Podle něj UI vysvětluje, proč
+    /// terminál spustí zrovna tuhle verzi a které jsou zastíněné.
+    pub path_pos: Option<u32>,
+    /// Ta složka PATH.
+    pub path_dir: Option<String>,
+    /// Položka „Aplikace a funkce“, pod kterou instalace leží (jméno,
+    /// verze) — kontrola podle ní páruje řádek `winget list`, když ID
+    /// z katalogu nesedí.
+    #[serde(skip)]
+    arp: Option<(String, Option<String>)>,
     /// Co se spouští (sonda verze, aktualizační příkaz). Do UI nejde.
     #[serde(skip)]
     exe: Option<PathBuf>,
@@ -2404,6 +2416,15 @@ fn urci_zdroj(d: &Def, n: &Nalez, ctx: &KontextZdroje) -> (Option<String>, Optio
     (Some("standalone".into()), None)
 }
 
+/// Položka „Aplikace a funkce“ (jméno, verze), pod kterou nález leží.
+fn arp_nalezu(n: &Nalez, ctx: &KontextZdroje) -> Option<(String, Option<String>)> {
+    let (p, r) = (norm(&n.path), norm(&n.root));
+    ctx.arp
+        .iter()
+        .find(|a| pod(&r, &a.misto) || pod(&p, &a.misto))
+        .map(|a| (a.nazev.clone(), a.verze.clone()))
+}
+
 /// Kořeny, ve kterých se běžící procesy nepárují: „instalace“ ve
 /// Windows nebo ve WindowsApps by spárovala půlku systému.
 fn obecny_koren(r: &str, env: &Prostredi) -> bool {
@@ -2517,6 +2538,8 @@ fn detekuj() -> DevToolsDto {
             let mut idx = n.na_path.clone();
             idx.sort_unstable();
             idx.dedup();
+            let path_pos = idx.first().map(|i| *i as u32 + 1);
+            let path_dir = idx.first().map(|i| zobraz_cestu(&env.path[*i]));
             // Táž složka bývá v PATH víckrát (s lomítkem i bez, systém
             // i uživatel) — řádek „kde se používá“ stačí jednou.
             let mut videne_slozky = HashSet::new();
@@ -2581,6 +2604,9 @@ fn detekuj() -> DevToolsDto {
                 source: zdroj,
                 usage,
                 update: None,
+                path_pos,
+                path_dir,
+                arp: arp_nalezu(n, &ctx),
                 exe: n.exe.clone(),
                 root: n.root.clone(),
             });
@@ -3175,6 +3201,26 @@ struct Vysledky {
     pip: HashMap<String, Result<String, String>>,
     git: Option<Result<String, String>>,
     node: Option<Result<NodeIndex, String>>,
+    /// Poslední vydání z GitHubu výrobce: "bun" (jen bez npm), "deno", "wsl".
+    github: HashMap<&'static str, Result<String, String>>,
+}
+
+/// Poslední (ne předběžné) vydání repozitáře na GitHubu: tag bez předpony.
+fn github_posledni(repo: &str, predpona: &str, limit: Duration) -> Result<String, String> {
+    let b = http_get(
+        "api.github.com",
+        &format!("/repos/{repo}/releases/latest"),
+        limit,
+    )?;
+    parse_github_tag(&String::from_utf8_lossy(&b), predpona)
+        .ok_or_else(|| "GitHub nevrátil verzi".to_string())
+}
+
+fn parse_github_tag(json: &str, predpona: &str) -> Option<String> {
+    let t = json_pole(json, &["tag_name"])?;
+    let v = t.strip_prefix(predpona).unwrap_or(&t);
+    let v = v.trim_start_matches('v');
+    cista_verze(v).then(|| v.to_string())
 }
 
 fn chyba_spusteni(co: &str, v: Option<Vystup>) -> Result<Vystup, String> {
@@ -3224,6 +3270,7 @@ fn zkontroluj(tools: &[DevTool]) -> Mapa {
         pip: HashMap::new(),
         git: None,
         node: None,
+        github: HashMap::new(),
     };
     std::thread::scope(|s| {
         let env = &env;
@@ -3270,7 +3317,8 @@ fn zkontroluj(tools: &[DevTool]) -> Mapa {
                     .map(|v| parse_rustup_check(&v.vse()))
             })
         });
-        let h_npm: Vec<_> = ["npm", "pnpm", "yarn"]
+        // Bun je v registru npm oficiálně (balík `bun` od oven-sh).
+        let h_npm: Vec<_> = ["npm", "pnpm", "yarn", "bun"]
             .into_iter()
             .filter(|b| ma(b))
             .filter_map(|b| {
@@ -3334,6 +3382,16 @@ fn zkontroluj(tools: &[DevTool]) -> Mapa {
                 })
             })
         });
+        // Bun bez npm, Deno a WSL: poslední vydání na GitHubu výrobce.
+        let h_bun = (ma("bun") && npm.is_none())
+            .then(|| s.spawn(|| github_posledni("oven-sh/bun", "bun-v", lim(15))));
+        let h_deno = ma("deno").then(|| s.spawn(|| github_posledni("denoland/deno", "v", lim(15))));
+        let h_wsl = tools
+            .iter()
+            .filter(|t| t.id == "wsl")
+            .flat_map(|t| &t.installs)
+            .any(|i| i.exe.is_some())
+            .then(|| s.spawn(|| github_posledni("microsoft/WSL", "", lim(15))));
         // I kvůli npm: index říká, které npm k jaké řadě Node.js patří.
         let h_node = (ma("node") || ma("npm")).then(|| {
             s.spawn(|| {
@@ -3353,6 +3411,10 @@ fn zkontroluj(tools: &[DevTool]) -> Mapa {
         vys.pip = h_pip.into_iter().map(|(k, h)| (k, j(h.join()))).collect();
         vys.git = h_git.map(|h| j(h.join()));
         vys.node = h_node.map(|h| j(h.join()));
+        vys.github = [("bun", h_bun), ("deno", h_deno), ("wsl", h_wsl)]
+            .into_iter()
+            .filter_map(|(k, h)| h.map(|h| (k, j(h.join()))))
+            .collect();
     });
 
     // Starý pip bez `pip index` (< 21.2): nejnovější verze z PyPI (jednou).
@@ -3456,7 +3518,51 @@ fn sparuj_winget(
                 .or_insert_with(|| r.clone());
         }
     }
+    // Záloha podle „Aplikací a funkcí“: instalátor výrobce, který winget
+    // zná pod jiným ID, než má katalog (nebo nástroj, který v katalogu
+    // winget ID nemá). Řádek se páruje jménem položky, pod kterou
+    // instalace leží, a jen řádek ze zdroje winget — ten jde aktualizovat
+    // `winget upgrade --id`.
+    for t in tools {
+        if matches!(t.id.as_str(), "rust" | "cargo" | "pip" | "npm") {
+            continue;
+        }
+        for i in &t.installs {
+            if out.contains_key(&(t.id.clone(), i.key.clone()))
+                || i.source.as_deref() != Some("installer")
+            {
+                continue;
+            }
+            let Some((nazev, arp_verze)) = &i.arp else {
+                continue;
+            };
+            let r = radky.iter().find(|r| {
+                platne_id(&r.id)
+                    && r.zdroj.as_deref() == Some("winget")
+                    && jmeno_winget_sedi(&r.nazev, nazev)
+                    && arp_verze
+                        .as_deref()
+                        .or(i.version.as_deref())
+                        .is_none_or(|v| verze_sedi(v, &r.verze) || !cista_verze(&r.verze))
+            });
+            if let Some(r) = r {
+                out.insert((t.id.clone(), i.key.clone()), r.clone());
+            }
+        }
+    }
     out
+}
+
+/// Jméno z `winget list` proti jménu v „Aplikacích a funkcích“. Winget
+/// dlouhá jména ořízne do šířky sloupce a zakončí „…“.
+fn jmeno_winget_sedi(winget: &str, arp: &str) -> bool {
+    let w = winget.trim();
+    match w.strip_suffix('…') {
+        Some(zac) if zac.chars().count() >= 8 => arp
+            .to_lowercase()
+            .starts_with(&zac.trim_end().to_lowercase()),
+        _ => w.eq_ignore_ascii_case(arp.trim()),
+    }
 }
 
 fn vyhodnot(tools: &[DevTool], v: &Vysledky) -> Mapa {
@@ -3623,6 +3729,20 @@ fn vyhodnot(tools: &[DevTool], v: &Vysledky) -> Mapa {
                     Some(Err(e)) => neznamo(e),
                     None => neznamo("Nejnovější verzi se nepodařilo zjistit"),
                 }
+            } else if t.id == "bun" {
+                match (v.npm.get("bun"), v.github.get("bun")) {
+                    (Some(Ok(n)), _) => podle(cur, Some(n.verze.clone()), Some("Podle registru npm (balík bun)".into())),
+                    (_, Some(Ok(l))) => podle(cur, Some(l.clone()), Some("Podle vydání oven-sh/bun na GitHubu".into())),
+                    (Some(Err(e)), _) | (_, Some(Err(e))) => neznamo(e),
+                    _ => neznamo("Nejnovější verzi se nepodařilo zjistit"),
+                }
+            } else if matches!(t.id.as_str(), "deno" | "wsl") && i.exe.is_some() {
+                let kde = if t.id == "deno" { "denoland/deno" } else { "microsoft/WSL" };
+                match v.github.get(t.id.as_str()) {
+                    Some(Ok(l)) => podle(cur, Some(l.clone()), Some(format!("Podle vydání {kde} na GitHubu"))),
+                    Some(Err(e)) => neznamo(e),
+                    None => neznamo("Nejnovější verzi se nepodařilo zjistit"),
+                }
             } else if t.id == "msvc" {
                 neznamo("Aktualizuje ho Visual Studio Installer (winget ho nenabízí)")
             } else {
@@ -3658,6 +3778,28 @@ fn zobraz_prikaz(argv: &[String]) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Zobrazení jako v terminálu: `winget upgrade --id Git.Git -e`. Krátké
+/// jméno jen tam, kde ho terminál přeloží na tentýž soubor — spustitelný
+/// soubor je aktivní instalace svého nástroje (první na PATH). Jinak plná
+/// cesta, ať je vidět, co se opravdu spustí.
+fn zobraz_kratce(tools: &[DevTool], argv: &[String]) -> String {
+    let Some((exe, zbytek)) = argv.split_first() else {
+        return String::new();
+    };
+    let k = norm(Path::new(exe));
+    let aktivni = tools
+        .iter()
+        .flat_map(|t| &t.installs)
+        .any(|i| i.active && i.path_pos.is_some() && i.exe.as_deref().is_some_and(|e| norm(e) == k));
+    let jmeno = Path::new(exe)
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_string())
+        .filter(|s| aktivni && platne_id(s));
+    let mut v = vec![jmeno.unwrap_or_else(|| exe.clone())];
+    v.extend(zbytek.iter().cloned());
+    zobraz_prikaz(&v)
 }
 
 fn je_v_program_files(p: &Path) -> bool {
@@ -3755,6 +3897,54 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
                 vec![cesta(inst.exe.clone()?), s("update-git-for-windows")],
                 Some(s("Stáhne a spustí instalátor Git for Windows; ten se může zeptat na práva správce.")),
             ),
+            "bun" if zdroj == "npm" => {
+                let npm = exe_nastroje(tools, "npm")?;
+                let v = presna()?;
+                (vec![cesta(npm), s("install"), s("-g"), format!("bun@{v}")], None)
+            }
+            "bun" => (
+                vec![cesta(inst.exe.clone()?), s("upgrade")],
+                Some(s("bun upgrade stáhne poslední vydání z GitHubu (oven-sh/bun) a nahradí jím bun.exe.")),
+            ),
+            "deno" if zdroj != "npm" => (
+                vec![cesta(inst.exe.clone()?), s("upgrade")],
+                Some(s("deno upgrade stáhne poslední vydání a nahradí jím deno.exe.")),
+            ),
+            "wsl" => (
+                vec![cesta(inst.exe.clone()?), s("--update")],
+                Some(s("WSL si o práva správce řekne samo (UAC). Běžící distribuce se při aktualizaci vypnou.")),
+            ),
+            "node" if zdroj == "nvm" => {
+                // nvm.exe leží v NVM_HOME, verze Node.js v jeho podsložkách
+                // (`<NVM_HOME>\v22.12.0\node.exe`).
+                let nvm = inst
+                    .root
+                    .parent()
+                    .map(|d| d.join("nvm.exe"))
+                    .filter(|p| p.is_file())?;
+                let v = presna()?;
+                (
+                    vec![cesta(nvm), s("install"), v.clone()],
+                    Some(format!(
+                        "nvm verzi jen stáhne. Zapne ji až: nvm use {v} (mění odkaz v Program Files — Windows se zeptá na práva správce). Globální balíčky npm se do nové verze nepřenesou."
+                    )),
+                )
+            }
+            "node" if matches!(zdroj, "installer" | "standalone") => {
+                // winget tuhle instalaci nezná (jinak by zdroj byl winget:…).
+                // Sudá řada = LTS, lichá = Current.
+                let w = exe_nastroje(tools, "winget")?;
+                let lts = inst.version.as_deref().and_then(hlavni).is_none_or(|m| m % 2 == 0);
+                let id = if lts { "OpenJS.NodeJS.LTS" } else { "OpenJS.NodeJS" };
+                (
+                    vec![cesta(w), s("install"), s("--id"), s(id), s("-e")],
+                    Some(format!(
+                        "winget tuhle instalaci Node.js nezná, takže ji neumí aktualizovat. Tenhle příkaz nainstaluje {} přes winget: instalaci z nodejs.org (MSI) nahradí a dál ji bude spravovat winget; přenosnou verzi (zip) nenahradí — vznikne druhá instalace. Je-li nainstalovaná novější verze, instalátor skončí chybou. {}",
+                        if lts { "nejnovější LTS" } else { "nejnovější Current" },
+                        uac.clone().unwrap_or_default()
+                    )),
+                )
+            }
             _ => return None,
         }
     };
@@ -3767,7 +3957,7 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
         proc_env("USERPROFILE")
     };
     Some(DevCommand {
-        display: zobraz_prikaz(&argv),
+        display: zobraz_kratce(tools, &argv),
         argv,
         cwd: Some(cwd.to_string_lossy().to_string()).filter(|s| !s.is_empty() && s != "System32"),
         note,
@@ -3777,9 +3967,11 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
 /// Proč pro nástroj příkaz není (pro UpdateInfo.note, když je zastaralý).
 fn bez_prikazu(tool: &DevTool, inst: &DevInstall) -> &'static str {
     match (tool.id.as_str(), inst.source.as_deref()) {
-        (_, Some("nvm")) => "Verzi Node.js přepíná nvm: nvm install <verze> a nvm use <verze>",
+        (_, Some("nvm")) => "Verzi Node.js přepíná nvm: nvm install <verze> a nvm use <verze> (nvm.exe se nenašlo)",
         (_, Some("corepack")) => "Spravuje ho Corepack: corepack use <nástroj>@latest v projektu",
         ("msvc", _) => "Aktualizuje ho Visual Studio Installer",
+        ("node", _) => "Node.js bez winget: nainstaluj winget, nebo novou verzi z nodejs.org",
+        ("python", Some("Microsoft Store")) => "Python ze Storu aktualizuje Microsoft Store",
         _ => "Tenhle nástroj aktualizuje jeho vlastní instalátor",
     }
 }
@@ -3924,17 +4116,82 @@ enum Udalost {
 
 struct Beh {
     id: u32,
-    /// Mimo zámek `BEH`: zápis do roury, kterou nikdo nečte, se po zaplnění
+    /// Mimo zámek `BEHY`: zápis do roury, kterou nikdo nečte, se po zaplnění
     /// bufferu zasekne — a Zastavit i konec běhu musí projít i tehdy.
     stdin: Option<Arc<Mutex<ChildStdin>>>,
     job: Option<Arc<Job>>,
     pid: u32,
 }
 
-/// Jeden příkaz naráz: dvě aktualizace přes sebe (npm a node, winget
-/// a winget) by se praly o tytéž soubory.
-static BEH: Mutex<Option<Beh>> = Mutex::new(None);
+/// Běžící příkazy. Každá konzole (nástroj, projekt) má nejvýš jeden —
+/// to hlídá UI —, a všech dohromady nejvýš `MAX_BEHU`: víc souběžných
+/// instalací by se praly o tytéž soubory a nikdo by je neuhlídal.
+static BEHY: Mutex<Vec<Beh>> = Mutex::new(Vec::new());
 static DALSI_BEH: AtomicU32 = AtomicU32::new(1);
+const MAX_BEHU: usize = 4;
+
+fn behy() -> std::sync::MutexGuard<'static, Vec<Beh>> {
+    BEHY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Nejdelší příkaz, který konzole vezme z řádku. cmd.exe unese 8191
+/// znaků; tolik nikdo ručně nenapíše a delší text bývá vlepený omyl.
+const MAX_DELKA_PRIKAZU: usize = 2000;
+
+/// Ručně napsaný příkaz z konzole: jeden neprázdný řádek bez řídicích
+/// znaků. Nový řádek by cmd.exe vzal jako konec příkazu a zbytek by
+/// potichu zahodil; NUL by řádku utrhl uprostřed.
+fn over_text_prikazu(text: &str) -> Result<&str, String> {
+    let t = text.trim();
+    if t.is_empty() {
+        return Err("Prázdný příkaz".into());
+    }
+    if t.chars().count() > MAX_DELKA_PRIKAZU {
+        return Err(format!("Příkaz je delší než {MAX_DELKA_PRIKAZU} znaků"));
+    }
+    if t.chars().any(|c| c.is_control()) {
+        return Err("Příkaz smí být jen jeden řádek bez řídicích znaků".into());
+    }
+    Ok(t)
+}
+
+/// `cmd.exe /d /s /c "<text>"` — přesně jako řádek napsaný do terminálu.
+/// `/d` vypne AutoRun z registru (cizí skript by běžel před každým
+/// příkazem), `/s` řekne, že vnější uvozovky jsou jen obal a zbytek se
+/// bere doslova. cmd.exe vždy z System32, nikdy z PATH ani z pracovní
+/// složky.
+fn prikaz_cmd(text: &str) -> Command {
+    use std::os::windows::process::CommandExt;
+    let mut c = Command::new(proc_env("SystemRoot").join(r"System32\cmd.exe"));
+    c.raw_arg(format!("/d /s /c \"{text}\""));
+    c
+}
+
+/// Záznam spuštěných příkazů konzole (%APPDATA%\Winsent\devtools-konzole.log).
+/// UI nemá konzoli, tohle je jediná stopa po tom, co se z ní kdy pustilo.
+/// Nad 512 kB se starý záznam přesune do `.old`, ať soubor neroste bez konce.
+fn zapis_do_protokolu(kontext: &str, prikaz: &str) {
+    // Testy do skutečného protokolu uživatele nepíšou.
+    if cfg!(test) {
+        return;
+    }
+    let Some(base) = std::env::var_os("APPDATA") else {
+        return;
+    };
+    let dir = PathBuf::from(base).join("Winsent");
+    let _ = std::fs::create_dir_all(&dir);
+    let soubor = dir.join("devtools-konzole.log");
+    if std::fs::metadata(&soubor).is_ok_and(|m| m.len() > 512 * 1024) {
+        let _ = std::fs::rename(&soubor, dir.join("devtools-konzole.log.old"));
+    }
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&soubor)
+    {
+        let _ = writeln!(f, "{} [{kontext}] {prikaz}", ted());
+    }
+}
 
 const MAX_DELKA_RADKU: usize = 4000;
 
@@ -4056,16 +4313,31 @@ impl Skladac {
 
 /// Spustí příkaz v konzoli. `argv` pochází VÝHRADNĚ ze `sestav_prikaz`.
 fn spust_konzoli(argv: &[String], cwd: Option<&str>, posli: Odesilatel) -> Result<u32, String> {
-    use std::os::windows::process::CommandExt;
-    let mut beh = BEH.lock().unwrap_or_else(|e| e.into_inner());
-    if beh.is_some() {
-        return Err("Už běží jiný příkaz — počkej, až doběhne, nebo ho zastav.".into());
-    }
     let (exe, args) = argv.split_first().ok_or("Prázdný příkaz")?;
-    let env = Prostredi::nacti();
     let mut cmd = Command::new(exe);
-    cmd.args(args)
-        .stdin(Stdio::piped())
+    cmd.args(args);
+    spust_proces(cmd, cwd, posli)
+}
+
+/// Spustí řádek, který uživatel napsal do konzole, přes cmd.exe — pod
+/// jeho účtem, bez zvyšování práv, jako v jeho vlastním terminálu.
+/// `cwd` určuje hostitel (profil, nebo kořen projektu z cache), nikdy UI.
+fn spust_text(text: &str, cwd: &Path, kontext: &str, posli: Odesilatel) -> Result<u32, String> {
+    let t = over_text_prikazu(text)?;
+    zapis_do_protokolu(kontext, t);
+    spust_proces(prikaz_cmd(t), Some(&cwd.to_string_lossy()), posli)
+}
+
+fn spust_proces(mut cmd: Command, cwd: Option<&str>, posli: Odesilatel) -> Result<u32, String> {
+    use std::os::windows::process::CommandExt;
+    let mut bezi = behy();
+    if bezi.len() >= MAX_BEHU {
+        return Err(format!(
+            "Běží už {MAX_BEHU} příkazy — počkej, až některý doběhne, nebo ho zastav."
+        ));
+    }
+    let env = Prostredi::nacti();
+    cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .creation_flags(CREATE_NO_WINDOW);
@@ -4185,18 +4457,14 @@ fn spust_konzoli(argv: &[String], cwd: Option<&str>, posli: Odesilatel) -> Resul
         }
         drop(job_cekani);
         let _ = hotovo_rx.recv_timeout(Duration::from_secs(3));
-        let mut beh = BEH.lock().unwrap_or_else(|e| e.into_inner());
-        if beh.as_ref().is_some_and(|b| b.id == id) {
-            *beh = None;
-        }
-        drop(beh);
+        behy().retain(|b| b.id != id);
         posli(Udalost::Konec(ExitEvent {
             run_id: id,
             code: kod,
         }));
     });
 
-    *beh = Some(Beh {
+    bezi.push(Beh {
         id,
         stdin,
         job,
@@ -4207,10 +4475,10 @@ fn spust_konzoli(argv: &[String], cwd: Option<&str>, posli: Odesilatel) -> Resul
 
 fn posli_stdin(run_id: u32, text: &str) -> Result<(), String> {
     let stdin = {
-        let beh = BEH.lock().unwrap_or_else(|e| e.into_inner());
-        let b = beh
-            .as_ref()
-            .filter(|b| b.id == run_id)
+        let behy = behy();
+        let b = behy
+            .iter()
+            .find(|b| b.id == run_id)
             .ok_or("Příkaz už neběží")?;
         b.stdin.clone().ok_or("Příkaz nepřijímá vstup")?
     };
@@ -4232,10 +4500,10 @@ fn posli_stdin(run_id: u32, text: &str) -> Result<(), String> {
 }
 
 fn zastav(run_id: u32) -> Result<(), String> {
-    let beh = BEH.lock().unwrap_or_else(|e| e.into_inner());
-    let b = beh
-        .as_ref()
-        .filter(|b| b.id == run_id)
+    let behy = behy();
+    let b = behy
+        .iter()
+        .find(|b| b.id == run_id)
         .ok_or("Příkaz už neběží")?;
     match &b.job {
         Some(j) => j.ukonci(),
@@ -4385,16 +4653,70 @@ pub async fn devtool_run(
 ) -> Result<u32, String> {
     super::v_poolu(move || {
         let c = prikaz_ke_spusteni(&tool_id, &install_key, &display)?;
-        let posli: Odesilatel = Arc::new(move |u| {
-            use tauri::Emitter;
-            let _ = match u {
-                Udalost::Radek(r) => app.emit("devtool-output", r),
-                Udalost::Konec(k) => app.emit("devtool-exit", k),
-            };
-        });
-        spust_konzoli(&c.argv, c.cwd.as_deref(), posli)
+        zapis_do_protokolu(&tool_id, &c.display);
+        spust_konzoli(&c.argv, c.cwd.as_deref(), odesilatel(app))
     })
     .await?
+}
+
+/// Kde poběží ručně napsaný příkaz: konzole nástroje → profil uživatele,
+/// konzole projektu → kořen projektu z cache. Cesta z UI nikdy — UI
+/// posílá jen klíče, které vydal hostitel.
+fn slozka_textu(
+    tool_id: Option<&str>,
+    install_key: Option<&str>,
+    project_id: Option<&str>,
+) -> Result<(PathBuf, String), String> {
+    match (tool_id, install_key, project_id) {
+        (_, _, Some(p)) => {
+            let (root, _) = projekty::koren_projektu(p)?;
+            Ok((root, format!("projekt {}", kratke_id(p))))
+        }
+        (Some(t), Some(k), None) => {
+            // Jen ověření, že konzole patří instalaci, kterou detekce zná.
+            prikaz_pro(t, k)?;
+            Ok((proc_env("USERPROFILE"), t.to_string()))
+        }
+        _ => Err("Konzole nepatří žádnému nástroji ani projektu".into()),
+    }
+}
+
+/// Id projektu do protokolu (hash, žádná cesta s jménem uživatele).
+fn kratke_id(id: &str) -> String {
+    id.chars().take(16).collect()
+}
+
+/// Spustí řádek, který uživatel napsal do konzole (nebo nechal
+/// předvyplněný úklidový příkaz projektu): `cmd.exe /d /s /c <text>` pod
+/// jeho účtem, bez zvyšování práv, bez okna, ve stejném Job objectu
+/// a se stejným výstupem jako aktualizace. Text se zapíše do protokolu.
+#[tauri::command]
+pub async fn devtool_run_text(
+    app: tauri::AppHandle,
+    tool_id: Option<String>,
+    install_key: Option<String>,
+    project_id: Option<String>,
+    text: String,
+) -> Result<u32, String> {
+    super::v_poolu(move || {
+        let (cwd, kontext) =
+            slozka_textu(tool_id.as_deref(), install_key.as_deref(), project_id.as_deref())?;
+        if !cwd.is_dir() {
+            return Err("Pracovní složka konzole neexistuje".into());
+        }
+        spust_text(&text, &cwd, &kontext, odesilatel(app))
+    })
+    .await?
+}
+
+fn odesilatel(app: tauri::AppHandle) -> Odesilatel {
+    Arc::new(move |u| {
+        use tauri::Emitter;
+        let _ = match u {
+            Udalost::Radek(r) => app.emit("devtool-output", r),
+            Udalost::Konec(k) => app.emit("devtool-exit", k),
+        };
+    })
 }
 
 /// Odpověď do běžícího příkazu (řádek + Enter).
@@ -4760,6 +5082,9 @@ mod tests {
             source: source.map(str::to_string),
             usage: vec![],
             update: None,
+            path_pos: None,
+            path_dir: None,
+            arp: None,
             exe: Some(PathBuf::from(exe)),
             root: PathBuf::from(exe).parent().unwrap().to_path_buf(),
         }
@@ -5018,6 +5343,90 @@ mod tests {
     }
 
     #[test]
+    fn aktualizace_vzdy_prikazem() {
+        let w = r"C:\Users\X\AppData\Local\Microsoft\WindowsApps\winget.exe";
+        let s = |x: &[&str]| x.iter().map(|a| a.to_string()).collect::<Vec<_>>();
+        let s_upd = |mut i: DevInstall, latest: &str| {
+            i.update = Some(UpdateInfo {
+                latest: Some(latest.into()),
+                outdated: true,
+                command: None,
+                note: None,
+            });
+            i
+        };
+        // nvm: nvm.exe v NVM_HOME, verze v podsložce.
+        let home = std::env::temp_dir().join(format!("ws-nvm-test-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("v20.1.0")).unwrap();
+        std::fs::write(home.join("nvm.exe"), b"").unwrap();
+        let node_exe = home.join(r"v20.1.0\node.exe");
+        let mut nvm_inst = inst("nv", &node_exe.to_string_lossy(), Some("nvm"), Some("20.1.0"));
+        nvm_inst = s_upd(nvm_inst, "20.18.1");
+        let tools = vec![
+            nastroj("winget", vec![inst("w", w, Some("winget:Microsoft.AppInstaller"), Some("1.9"))]),
+            nastroj("node", vec![
+                nvm_inst,
+                inst("msi", r"C:\Program Files\nodejs\node.exe", Some("installer"), Some("22.1.0")),
+                inst("cur", r"D:\node23\node.exe", Some("standalone"), Some("23.1.0")),
+            ]),
+            nastroj("bun", vec![inst("b", r"C:\Users\X\.bun\bin\bun.exe", Some("standalone"), Some("1.1.0"))]),
+            nastroj("deno", vec![inst("d", r"C:\Users\X\.deno\bin\deno.exe", Some("standalone"), Some("2.0.0"))]),
+            nastroj("wsl", vec![inst("l", r"C:\Program Files\WSL\wsl.exe", Some("installer"), Some("2.3.24.0"))]),
+        ];
+        let p = |tid: &str, key: &str| {
+            let t = tools.iter().find(|t| t.id == tid).unwrap();
+            let i = t.installs.iter().find(|i| i.key == key).unwrap();
+            sestav_prikaz(&tools, t, i)
+        };
+        let nvm = p("node", "nv").unwrap();
+        assert_eq!(nvm.argv, s(&[&home.join("nvm.exe").to_string_lossy(), "install", "20.18.1"]));
+        assert!(nvm.note.as_deref().unwrap().contains("nvm use 20.18.1"));
+        assert_eq!(p("node", "msi").unwrap().argv, s(&[w, "install", "--id", "OpenJS.NodeJS.LTS", "-e"]));
+        assert_eq!(p("node", "cur").unwrap().argv, s(&[w, "install", "--id", "OpenJS.NodeJS", "-e"]));
+        assert_eq!(p("bun", "b").unwrap().argv, s(&[r"C:\Users\X\.bun\bin\bun.exe", "upgrade"]));
+        assert_eq!(p("deno", "d").unwrap().argv, s(&[r"C:\Users\X\.deno\bin\deno.exe", "upgrade"]));
+        assert_eq!(p("wsl", "l").unwrap().argv, s(&[r"C:\Program Files\WSL\wsl.exe", "--update"]));
+        // Bez winget Node.js z instalátoru příkaz nemá (jen poznámku).
+        let bez_wingetu: Vec<DevTool> = tools.iter().filter(|t| t.id != "winget").cloned().collect();
+        let t = bez_wingetu.iter().find(|t| t.id == "node").unwrap();
+        assert_eq!(sestav_prikaz(&bez_wingetu, t, &t.installs[1]), None);
+        let _ = std::fs::remove_dir_all(&home);
+
+        // Krátké jméno jen u aktivní instalace na PATH.
+        let mut t2 = tools.clone();
+        t2[0].installs[0].path_pos = Some(3);
+        let argv = s(&[w, "upgrade", "--id", "Git.Git", "-e"]);
+        assert_eq!(zobraz_kratce(&t2, &argv), "winget upgrade --id Git.Git -e");
+        assert_eq!(zobraz_kratce(&tools, &argv), format!("{w} upgrade --id Git.Git -e"));
+        t2[0].installs[0].active = false;
+        assert!(zobraz_kratce(&t2, &argv).starts_with(w));
+
+        assert_eq!(parse_github_tag(r#"{"tag_name":"bun-v1.1.38"}"#, "bun-v").as_deref(), Some("1.1.38"));
+        assert_eq!(parse_github_tag(r#"{"tag_name":"v2.1.4"}"#, "v").as_deref(), Some("2.1.4"));
+        assert_eq!(parse_github_tag(r#"{"tag_name":"2.3.26"}"#, "").as_deref(), Some("2.3.26"));
+        assert_eq!(parse_github_tag(r#"{"tag_name":"nightly"}"#, ""), None);
+    }
+
+    #[test]
+    fn winget_parovani_podle_aplikaci_a_funkci() {
+        // CMake z MSI výrobce: winget ho zná pod jiným ID, než má katalog.
+        let mut i = inst("c", r"C:\Program Files\CMake\bin\cmake.exe", Some("installer"), Some("3.28.1"));
+        i.arp = Some(("CMake".into(), Some("3.28.1".into())));
+        let mut dlouhy = inst("l", r"C:\Program Files\LLVM\bin\clang.exe", Some("installer"), Some("18.1.8"));
+        dlouhy.arp = Some(("LLVM toolchain for Windows with a very long display name".into(), None));
+        let tools = vec![nastroj("cmake", vec![i]), nastroj("llvm", vec![dlouhy])];
+        let radky = vec![
+            WingetRadek { nazev: "CMake".into(), id: "KitwareInc.CMake".into(), verze: "3.28.1".into(), dostupna: Some("3.31.2".into()), zdroj: Some("winget".into()) },
+            WingetRadek { nazev: "LLVM toolchain for Windows with…".into(), id: "LLVMorg.LLVM".into(), verze: "18.1.8".into(), dostupna: None, zdroj: Some("winget".into()) },
+            WingetRadek { nazev: "CMake".into(), id: "ARP\\Machine\\X64\\{1}".into(), verze: "3.28.1".into(), dostupna: None, zdroj: None },
+        ];
+        let m = sparuj_winget(&tools, &radky);
+        assert_eq!(m[&("cmake".to_string(), "c".to_string())].id, "KitwareInc.CMake");
+        assert_eq!(m[&("llvm".to_string(), "l".to_string())].id, "LLVMorg.LLVM");
+        assert!(jmeno_winget_sedi("Git", "git") && !jmeno_winget_sedi("Gi…", "Git for Windows"));
+    }
+
+    #[test]
     fn prikaz_jen_pro_znamy_klic_z_cache() {
         // Klíč i ID nástroje z UI jsou jen klíče do cache — cokoli jiného
         // skončí chybou, nikdy příkazem.
@@ -5081,6 +5490,7 @@ mod tests {
             node: Some(Ok(parse_node_index(
                 r#"[{"version":"v27.0.0-alpha.0.3.0","npm":"12.2.3","lts":false},{"version":"v23.4.0","npm":"10.9.2","lts":false},{"version":"v22.12.0","npm":"10.9.0","lts":"Jod"},{"version":"v21.7.3","npm":"10.5.0","lts":false}]"#,
             ))),
+            github: HashMap::new(),
         };
         let m = vyhodnot(&tools, &v);
         let g = |t: &str, k: &str| m[&(t.to_string(), k.to_string())].clone();
@@ -5411,6 +5821,7 @@ mod tests {
             node: Some(Ok(parse_node_index(
                 r#"[{"version":"v21.7.3","npm":"10.5.0","lts":false},{"version":"v14.21.3","npm":"6.14.18","lts":"Fermium"},{"version":"v14.16.1","npm":"6.14.12","lts":"Fermium"}]"#,
             ))),
+            github: HashMap::new(),
         };
         let m = vyhodnot(&tools, &v);
         let npm = &m[&("npm".to_string(), "m6".to_string())].info;
@@ -5525,10 +5936,6 @@ mod tests {
             "set /p A=Pokracovat? [Y/n]: & echo dostal !A!".into(),
         ];
         let id = spust_konzoli(&argv, None, posli.clone()).unwrap();
-        assert!(
-            spust_konzoli(&argv, None, posli.clone()).is_err(),
-            "druhý příkaz naráz nesmí"
-        );
         match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
             Udalost::Radek(r) => assert!(r.line.contains("[Y/n]"), "{r:?}"),
             u => panic!("{u:?}"),
@@ -5585,13 +5992,13 @@ mod tests {
         // Spouštěč skončí hned, jeho potomek (ping ~3 s) ještě ne: běh
         // trvá, dokud žije celý strom (jinak by ho job po uvolnění zabil).
         let argv = vec![
-            cmd,
+            cmd.clone(),
             "/d".into(),
             "/c".into(),
             "start /b ping -n 4 127.0.0.1 >nul 2>nul".into(),
         ];
         let t = Instant::now();
-        let id = spust_konzoli(&argv, None, posli).unwrap();
+        let id = spust_konzoli(&argv, None, posli.clone()).unwrap();
         let (_, konec) = cekej_konec(&rx);
         assert_eq!(konec.run_id, id);
         assert!(
@@ -5599,6 +6006,54 @@ mod tests {
             "konec ohlášen dřív, než doběhl potomek ({:?})",
             t.elapsed()
         );
+
+        // Ručně napsaný řádek jde přes cmd.exe doslova (jako v terminálu,
+        // včetně & a uvozovek) a v zadané složce.
+        let slozka = std::env::temp_dir();
+        let id = spust_text(
+            r#"echo "a b"& cd& exit 5"#,
+            &slozka,
+            "test",
+            posli.clone(),
+        )
+        .unwrap();
+        let (radky, konec) = cekej_konec(&rx);
+        assert_eq!((konec.run_id, konec.code), (id, Some(5)));
+        assert!(radky.iter().any(|r| r.line == "\"a b\""), "{radky:?}");
+        let tmp = norm(&slozka);
+        assert!(
+            radky.iter().any(|r| norm(Path::new(&r.line)) == tmp),
+            "{radky:?}"
+        );
+        // Víc řádků, NUL, prázdno, přes délku: odmítnout, nic nespustit.
+        for zly in ["echo a\r\necho b", "echo a\nb", "a\0b", "   ", &"x".repeat(MAX_DELKA_PRIKAZU + 1)] {
+            assert!(spust_text(zly, &slozka, "test", posli.clone()).is_err(), "{zly:?}");
+        }
+
+        // Strop souběžných běhů.
+        let argv = vec![
+            cmd,
+            "/d".into(),
+            "/c".into(),
+            "ping -n 60 127.0.0.1 >nul".into(),
+        ];
+        let ids: Vec<u32> = (0..MAX_BEHU)
+            .map(|_| spust_konzoli(&argv, None, posli.clone()).unwrap())
+            .collect();
+        assert!(
+            spust_konzoli(&argv, None, posli.clone()).is_err(),
+            "nad strop už nic"
+        );
+        for id in &ids {
+            zastav(*id).unwrap();
+        }
+        let mut skoncene = HashSet::new();
+        while skoncene.len() < ids.len() {
+            if let Udalost::Konec(k) = rx.recv_timeout(Duration::from_secs(20)).unwrap() {
+                skoncene.insert(k.run_id);
+            }
+        }
+        assert!(spust_text("exit 0", &slozka, "test", posli).is_ok());
     }
 
     /// Skutečná detekce a kontrola na tomhle stroji (síť, winget list…),

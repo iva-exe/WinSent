@@ -3,9 +3,13 @@
 	// (npm, pip každého Pythonu, cargo install, Scoop, Chocolatey, vcpkg,
 	// .NET) a jejich mezipaměti na disku. Výpis jde bez sítě; „novější
 	// existuje" se ptá správce až na kliknutí, protože jde na internet.
-	import { onMount } from 'svelte';
+	//
+	// „Ve projektech" (poslední skupina vlevo): frameworky a knihovny, které
+	// deklarují místní projekty (Svelte, React, Tauri, Tokio, Django…),
+	// s verzí po projektech. Čte se ze souborů projektů až po výběru.
+	import { onMount, untrack } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import { Library, CloudDownload, RefreshCw, HardDrive } from 'lucide-svelte';
+	import { Library, SearchCheck, RefreshCw, HardDrive, LoaderCircle, Layers } from 'lucide-svelte';
 	import DevIkona from '$lib/DevIkona.svelte';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
@@ -16,8 +20,39 @@
 		kdyzViditelne,
 		pocet,
 		fmtVelikost,
-		fmtDatum
+		fmtDatum,
+		stranka,
+		projekty,
+		frameworky,
+		nacistFrameworky
 	} from '$lib/devdata.svelte.js';
+
+	/// Id položky „Ve projektech" v seznamu (správci mají id z hostitele).
+	const VE_PROJEKTECH = '\u0000ve-projektech';
+	const EKOSYSTEM = { npm: 'JavaScript', cargo: 'Rust', python: 'Python', java: 'Java' };
+	const IKONA_EKOSYSTEMU = { npm: 'node', cargo: 'rust', python: 'python', java: 'java' };
+
+	let veProjektech = $derived(knihovny.vybrany === VE_PROJEKTECH);
+
+	$effect(() => {
+		if (veProjektech) untrack(() => nacistFrameworky(false));
+	});
+
+	let fw = $derived.by(() => {
+		const list = frameworky.dto?.frameworks ?? [];
+		if (!f) return list;
+		return list.filter(
+			(x) =>
+				x.name.toLowerCase().includes(f) ||
+				x.uses.some((u) => u.package.toLowerCase().includes(f) || u.project_name.toLowerCase().includes(f))
+		);
+	});
+	const projektu = (x) => new Set(x.uses.map((u) => u.project_id)).size;
+
+	function otevritProjekt(u) {
+		projekty.vybrany = u.project_id;
+		stranka.zalozka = 'projekty';
+	}
 
 	const SKUPINY = [
 		{ id: 'pm', label: 'Správci balíčků', kinds: ['npm', 'pip', 'cargo', 'scoop', 'choco', 'vcpkg'] },
@@ -29,13 +64,28 @@
 
 	let f = $derived(knihovny.filter.trim().toLowerCase());
 
+	/// Filtr seznamu: vše, jen správci s novější verzí, nebo jedna skupina.
+	const REZIMY = [
+		{ id: 'vse', label: 'vše' },
+		{ id: 'zastarale', label: 's novější verzí' },
+		{ id: 'pm', label: 'správci' },
+		{ id: 'cache', label: 'mezipaměti' }
+	];
+
 	let skupiny = $derived.by(() => {
+		const r = knihovny.rezim;
 		const m = (knihovny.dto?.managers ?? []).filter(
-			(x) => !f || x.name.toLowerCase().includes(f) || x.packages.some((b) => sedi(b, f))
+			(x) =>
+				(!f || x.name.toLowerCase().includes(f) || x.packages.some((b) => sedi(b, f))) &&
+				(r !== 'zastarale' || x.packages.some((b) => b.outdated))
 		);
-		const g = SKUPINY.map((s) => ({ ...s, items: m.filter((x) => s.kinds.includes(x.kind)) }));
+		const g = SKUPINY.filter((s) => r === 'vse' || r === 'zastarale' || s.id === r).map((s) => ({
+			...s,
+			items: m.filter((x) => s.kinds.includes(x.kind))
+		}));
 		const zbytek = m.filter((x) => !SKUPINY.some((s) => s.kinds.includes(x.kind)));
-		if (zbytek.length) g.push({ id: 'ost', label: 'Ostatní', kinds: [], items: zbytek });
+		if (zbytek.length && (r === 'vse' || r === 'zastarale'))
+			g.push({ id: 'ost', label: 'Ostatní', kinds: [], items: zbytek });
 		return g.filter((x) => x.items.length);
 	});
 
@@ -93,12 +143,24 @@
 {:else}
 	<div class="cols">
 		<ul class="list">
+			<li class="list-filtr">
+				<div class="mini-seg" role="radiogroup" aria-label="Filtr knihoven">
+					{#each REZIMY as r (r.id)}
+						<button
+							role="radio"
+							aria-checked={knihovny.rezim === r.id}
+							class:on={knihovny.rezim === r.id}
+							onclick={() => (knihovny.rezim = r.id)}>{r.label}</button
+						>
+					{/each}
+				</div>
+			</li>
 			{#if !skupiny.length}
 				<li class="empty-row label-tech">
 					{#if !knihovny.dto}
 						čtu seznamy správců balíčků…
 					{:else if f}
-						hledání „{knihovny.filter.trim()}" nic nenašlo
+						hledání „{knihovny.filter.trim()}" nic nenašlo mezi správci
 					{:else}
 						žádný správce knihoven jsem nenašel
 					{/if}
@@ -132,11 +194,90 @@
 					</li>
 				{/each}
 			{/each}
+			<li class="grp-head label-tech">Ve projektech</li>
+			<li>
+				<button class="row" class:active={veProjektech} onclick={() => (knihovny.vybrany = VE_PROJEKTECH)}>
+					<span class="k-ico"><Layers size={18} /></span>
+					<span class="row-main">
+						<span class="row-title">Frameworky a knihovny</span>
+						<span class="row-pub">
+							{#if frameworky.dto}
+								{pocet(frameworky.dto.frameworks.length, 'položka', 'položky', 'položek')} ·
+								{pocet(frameworky.dto.projects_scanned, 'projekt', 'projekty', 'projektů')}
+							{:else}
+								Svelte, React, Tauri, Tokio, Django… v místních projektech
+							{/if}
+						</span>
+					</span>
+				</button>
+			</li>
 		</ul>
 
 		<section class="detail">
 			<div class="d-horni">
-				{#if !vybrany}
+				{#if veProjektech}
+					<div class="d-head">
+						<span class="k-ico big"><Layers size={28} /></span>
+						<div class="d-title">
+							<h2>Frameworky a knihovny ve projektech</h2>
+							<span class="d-meta">
+								{#if frameworky.dto}
+									z deklarovaných závislostí {pocet(frameworky.dto.projects_scanned, 'projektu', 'projektů', 'projektů')}
+									· {fmtDatum(frameworky.dto.scanned_ts)}
+								{:else}
+									čte package.json, Cargo.toml, requirements.txt… místních projektů
+								{/if}
+							</span>
+						</div>
+						<button
+							class="refresh"
+							disabled={frameworky.nacita}
+							title="Znovu přečíst závislosti všech projektů (jen čtení souborů)"
+							onclick={() => nacistFrameworky(true)}
+						>
+							{#if frameworky.nacita}<LoaderCircle size={15} class="k-spin" />{:else}<RefreshCw size={15} />{/if}
+						</button>
+					</div>
+					{#if frameworky.chyba}
+						<p class="k-warn">{frameworky.chyba}</p>
+					{:else if !frameworky.dto}
+						<p class="k-info">čtu závislosti projektů…</p>
+					{:else if !fw.length}
+						<p class="k-info">
+							{f ? `hledání „${knihovny.filter.trim()}" nic nenašlo` : 'Žádný ze sledovaných frameworků jsem v projektech nenašel.'}
+						</p>
+					{:else}
+						<ul class="fw-list">
+							{#each fw as x (x.id)}
+								<li class="fw">
+									<div class="fw-head">
+										<DevIkona toolId={IKONA_EKOSYSTEMU[x.ecosystem]} size={15} />
+										<span class="fw-name">{x.name}</span>
+										<span class="fw-eko">{EKOSYSTEM[x.ecosystem] ?? x.ecosystem}</span>
+										<span class="fw-n mono">{pocet(projektu(x), 'projekt', 'projekty', 'projektů')}</span>
+									</div>
+									<div class="fw-uses">
+										{#each x.uses as u, i (`${u.project_id}\u0000${u.manifest}\u0000${i}`)}
+											<button
+												class="fw-chip"
+												class:faint={!u.installed}
+												title="{u.package} v {u.manifest}{u.installed ? '' : ' — nenainstalováno, verze z manifestu'}{u.dev ? ' (dev)' : ''} · otevřít v záložce Projekty"
+												onclick={() => otevritProjekt(u)}
+											>
+												{u.project_name}
+												{#if u.version}<span class="mono fw-v">{u.version}</span>{/if}
+											</button>
+										{/each}
+									</div>
+								</li>
+							{/each}
+						</ul>
+						<p class="legend">
+							verze = nainstalovaná (node_modules, Cargo.lock, .venv), jinak deklarovaná v manifestu
+							(šedě) · klik otevře projekt
+						</p>
+					{/if}
+				{:else if !vybrany}
 					<div class="d-none-sel">
 						<Library size={30} />
 						<p>Vyber správce vlevo — uvidíš, co je přes něj nainstalované a kolik místa zabírá jeho mezipaměť.</p>
@@ -157,12 +298,15 @@
 						{#if vybrany.can_check}
 							<button
 								class="check-btn"
-								class:spinning={knihovny.kontroluje.has(vybrany.id)}
 								disabled={knihovny.kontroluje.has(vybrany.id)}
 								title="Zeptá se správce na novější verze (jde na internet, nic neinstaluje)"
 								onclick={() => zkontrolovatSpravce(vybrany.id)}
 							>
-								<CloudDownload size={15} />
+								{#if knihovny.kontroluje.has(vybrany.id)}
+									<LoaderCircle size={15} class="k-spin" />
+								{:else}
+									<SearchCheck size={15} />
+								{/if}
 								{knihovny.kontroluje.has(vybrany.id) ? 'zjišťuji…' : 'Zjistit novější verze'}
 							</button>
 						{/if}
@@ -217,12 +361,11 @@
 							Na disku
 							<button
 								class="refresh small"
-								class:spinning={knihovny.nacitaVelikosti}
 								disabled={knihovny.nacitaVelikosti}
 								title="Přepočítat velikosti (projde složky znovu)"
 								onclick={() => nacistVelikosti(true)}
 							>
-								<RefreshCw size={12} />
+								{#if knihovny.nacitaVelikosti}<LoaderCircle size={12} class="k-spin" />{:else}<RefreshCw size={12} />{/if}
 							</button>
 						</h3>
 						<ul class="caches">
@@ -287,13 +430,93 @@
 		color: var(--text);
 		border-color: var(--border-strong);
 	}
-	.check-btn.spinning :global(svg) {
-		animation: k-spin 1.1s linear infinite;
+	.check-btn:disabled {
+		cursor: default;
 	}
-	@keyframes k-spin {
+	/* Načítání = jiná ikona (kroužek), ne roztočená původní. */
+	:global(.k-spin) {
+		animation: k-spin 1s linear infinite;
+	}
+	@keyframes -global-k-spin {
 		to {
 			transform: rotate(360deg);
 		}
+	}
+	.k-ico {
+		color: var(--text-dim);
+		display: inline-grid;
+		place-items: center;
+		flex: none;
+		width: 19px;
+	}
+	.k-ico.big {
+		color: var(--text);
+		width: auto;
+	}
+	.fw-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		gap: 6px;
+	}
+	.fw {
+		padding: 8px 12px;
+		background: var(--panel);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+	}
+	.fw-head {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.fw-name {
+		font-size: var(--fs-lg);
+		color: var(--text);
+	}
+	.fw-eko {
+		font-size: var(--fs-2xs);
+		text-transform: uppercase;
+		letter-spacing: 0.06em;
+		color: var(--text-faint);
+	}
+	.fw-n {
+		margin-left: auto;
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
+	}
+	.fw-uses {
+		display: flex;
+		flex-wrap: wrap;
+		gap: 4px;
+		margin-top: 6px;
+	}
+	.fw-chip {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: 999px;
+		color: var(--text);
+		font: inherit;
+		font-size: var(--fs-xs);
+		padding: 2px 9px;
+		cursor: pointer;
+		white-space: nowrap;
+	}
+	.fw-chip:hover {
+		border-color: var(--accent);
+	}
+	.fw-v {
+		font-size: var(--fs-2xs);
+		color: var(--text-dim);
+	}
+	.fw-chip.faint .fw-v {
+		color: var(--text-faint);
+		font-style: italic;
 	}
 	.k-warn {
 		margin: 0 0 10px;

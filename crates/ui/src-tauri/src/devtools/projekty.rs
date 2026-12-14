@@ -19,6 +19,10 @@
 
 use super::*;
 
+// Moduly projektu (deklarované závislosti), zdraví a „Ve projektech“.
+pub mod moduly;
+pub mod prehled;
+
 // ─────────────────────────────── DTO ───────────────────────────────
 
 /// Odpověď `query_dev_projects`.
@@ -1207,11 +1211,12 @@ fn projekty(force: bool) -> ProjektyDto {
         c.stromy.clear();
         c.slozky.clear();
     });
+    moduly::vycisti();
     p
 }
 
 /// Kořen projektu z cache — jediný zdroj cest pro git a strom.
-fn koren_projektu(id: &str) -> Result<(PathBuf, bool), String> {
+pub(super) fn koren_projektu(id: &str) -> Result<(PathBuf, bool), String> {
     let p = s_cache(|c| {
         c.projekty
             .as_ref()

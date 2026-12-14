@@ -9,9 +9,16 @@
 
 	let { rows = [], lanes = 1, head = null, zmeny = '' } = $props();
 
-	const H = 26;
-	const W = 13;
-	const X0 = 9;
+	const H = 28;
+	const W = 16;
+	const X0 = 11;
+	// Poloměr uzlu a mezera mezi uzlem a čárou: čára končí kousek před
+	// obrysem tvaru, ať je tvar vidět celý a nesplývá s čárami.
+	const R = 5.5;
+	const MEZERA = 3;
+	const ODSTUP = R + MEZERA;
+	// Kolem HEAD je ještě kroužek — čára končí až před ním.
+	const odstup = (row) => (row?.hash && row.hash === head ? R + 3.5 + 2.5 : ODSTUP);
 	// Barvy pruhů: nejdřív ty z tématu (síť, ok, varování), pak pár
 	// dalších stejně syté — v tmavém tématu musí být od sebe poznat.
 	const BARVY = [
@@ -31,13 +38,18 @@
 	let sirka = $derived(X0 * 2 + Math.max(0, lanes - 1) * W);
 	let vyska = $derived(rows.length * H);
 
+	// Úsečka z řádku r do r+1. Zkracuje se jen na konci, kde v tom pruhu
+	// opravdu leží uzel — čára, která řádkem jen prochází, zůstane
+	// souvislá.
 	function cesta(r, c) {
 		const x1 = x(c.from);
-		const y1 = y(r);
 		const x2 = x(c.to);
-		const y2 = y(r + 1);
+		const y1 = y(r) + (rows[r]?.lane === c.from ? odstup(rows[r]) : 0);
+		const y2 = y(r + 1) - (rows[r + 1]?.lane === c.to ? odstup(rows[r + 1]) : 0);
 		if (x1 === x2) return `M${x1} ${y1}V${y2}`;
-		const m = (y1 + y2) / 2;
+		// Svislé tečny na obou koncích: oblouk vychází z uzlu a do uzlu
+		// vstupuje rovně, jako ve větvích gitu v editorech.
+		const m = (y(r) + y(r + 1)) / 2;
 		return `M${x1} ${y1}C${x1} ${m} ${x2} ${m} ${x2} ${y2}`;
 	}
 
@@ -56,24 +68,25 @@
 			{@const cy = y(i)}
 			{@const b = barva(r.lane)}
 			{#if r.hash && r.hash === head}
-				<circle class="ring" {cx} {cy} r="7.5" style:stroke={b} />
+				<circle class="ring" {cx} {cy} r={R + 3.5} style:stroke={b} />
 			{/if}
 			{#if r.kind === 'worktree'}
-				<circle class="wt" {cx} {cy} r="4.5" style:stroke={b} />
+				<circle class="wt" {cx} {cy} r={R} style:stroke={b} />
 			{:else if r.kind === 'merge'}
 				<rect
 					class="uzel"
-					x={cx - 4}
-					y={cy - 4}
-					width="8"
-					height="8"
+					x={cx - 4.6}
+					y={cy - 4.6}
+					width="9.2"
+					height="9.2"
 					transform="rotate(45 {cx} {cy})"
 					style:fill={b}
+					style:stroke={b}
 				/>
 			{:else if r.kind === 'tag'}
-				<rect class="uzel" x={cx - 4.5} y={cy - 4.5} width="9" height="9" rx="1.5" style:fill={b} />
+				<rect class="uzel" x={cx - R} y={cy - R} width={R * 2} height={R * 2} rx="2" style:fill={b} style:stroke={b} />
 			{:else}
-				<circle class="uzel" {cx} {cy} r="4.5" style:fill={b} />
+				<circle class="uzel" {cx} {cy} r={R} style:fill={b} style:stroke={b} />
 			{/if}
 		{/each}
 	</svg>
@@ -114,26 +127,30 @@
 	}
 	.g-svg path {
 		fill: none;
-		stroke-width: 1.6;
-		opacity: 0.85;
+		stroke-width: 1.8;
+		stroke-linecap: round;
+		opacity: 0.8;
 	}
 	.g-svg path.dash {
 		stroke-dasharray: 3 3;
 	}
-	/* Okraj v barvě pozadí odsadí uzel od čar, které jím procházejí. */
+	/* Plný tvar s obrysem stejné barvy a jemnou září — čáry ho nedotýkají
+	   (končí před ním), takže tmavý okraj už není potřeba. */
 	.uzel {
-		stroke: #121318;
-		stroke-width: 2;
+		stroke-width: 1.6;
+		stroke-opacity: 0.55;
+		paint-order: stroke;
+		filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.6));
 	}
 	.wt {
-		fill: #121318;
-		stroke-width: 1.6;
-		stroke-dasharray: 2.5 2;
+		fill: none;
+		stroke-width: 2;
+		stroke-dasharray: 2.6 2;
 	}
 	.ring {
 		fill: none;
-		stroke-width: 1.2;
-		opacity: 0.7;
+		stroke-width: 1.6;
+		opacity: 0.85;
 	}
 	.g-rows {
 		list-style: none;

@@ -1855,13 +1855,23 @@ fn main() {
             devtools::devtool_stdin,
             devtools::devtool_stop,
             devtools::query_devtool_icon,
+            devtools::devtool_run_text,
+            devtools::prostredi::query_dev_environment,
+            devtools::projekty::prehled::query_dev_git_overview,
+            devtools::projekty::prehled::query_dev_project_actions,
+            devtools::projekty::prehled::dev_project_open,
             devtools::projekty::query_dev_projects,
             devtools::projekty::query_dev_project,
             devtools::projekty::query_dev_project_tree,
             devtools::knihovny::query_dev_libraries,
             devtools::knihovny::check_dev_library_updates,
             devtools::knihovny::query_dev_cache_sizes,
-            devtools::system::query_dev_system_libs
+            devtools::system::query_dev_system_libs,
+            devtools::projekty::moduly::query_dev_project_modules,
+            devtools::projekty::moduly::query_dev_project_frameworks,
+            devtools::projekty::moduly::check_dev_project_audit,
+            devtools::projekty::moduly::check_dev_project_outdated,
+            devtools::projekty::moduly::query_dev_project_sizes
         ])
         .setup(|app| {
             setup_tray(app)?;
