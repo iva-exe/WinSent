@@ -1,7 +1,9 @@
 <script>
-	// Vývojářské nástroje: co z vývojářské výbavy v počítači je, v jaké
-	// verzi, kde leží a kdo ho používá. Rozvržení jako Programs — seznam
-	// vlevo (po kategoriích), detail vpravo. Aktualizace se spouští
+	// Dev tools: co z vývojářské výbavy v počítači je, v jaké verzi, kde
+	// leží a kdo ho používá. Záložky nahoře: Nástroje (tady), Projekty,
+	// Knihovny a Systémové knihovny (vlastní komponenty v lib/Dev*.svelte,
+	// data v lib/devdata.svelte.js). Rozvržení všude jako Programs —
+	// seznam vlevo, detail vpravo. Aktualizace nástroje se spouští
 	// v konzoli v dolní polovině detailu, a to až na kliknutí.
 	//
 	// Nic tu neběží na pozadí: hledání nástrojů i kontrola verzí se
@@ -9,9 +11,34 @@
 	// drží v mezipaměti (kontrolu hodinu). Žádné pravidelné dotazy.
 	import { onMount, untrack } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import { RefreshCw, Search, SquareTerminal, CloudDownload, CircleArrowUp } from 'lucide-svelte';
-	import AppIcon from '$lib/AppIcon.svelte';
+	import {
+		RefreshCw,
+		Search,
+		Wrench,
+		CloudDownload,
+		CircleArrowUp,
+		FolderGit2,
+		Folder
+	} from 'lucide-svelte';
+	import DevIkona from '$lib/DevIkona.svelte';
 	import DevConsole from '$lib/DevConsole.svelte';
+	import DevProjekty from '$lib/DevProjekty.svelte';
+	import DevKnihovny from '$lib/DevKnihovny.svelte';
+	import DevSystem from '$lib/DevSystem.svelte';
+	import {
+		ZALOZKY,
+		stranka,
+		kdyzViditelne,
+		ikonyZnovu,
+		projekty,
+		nacistProjekty,
+		projektyNastroje,
+		knihovny,
+		nacistKnihovny,
+		nacistVelikosti,
+		systemove,
+		nacistSystemove
+	} from '$lib/devdata.svelte.js';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { KATEGORIE, konzole, otevritKonzoli } from '$lib/devtools.svelte.js';
 
@@ -54,6 +81,8 @@
 		skenuje = true;
 		try {
 			prevzit(await invoke('query_devtools', { force }), gen);
+			// Nová detekce může najít nástroj, který předtím ikonu neměl.
+			if (force) ikonyZnovu();
 		} catch (e) {
 			// Seznam, který už je načtený, chyba neschová — jen se neobnoví.
 			if (!dto) loadError = String(e);
@@ -122,6 +151,37 @@
 	);
 
 	const kategorie = (id) => KATEGORIE.find((k) => k.id === id)?.label ?? id;
+
+	// Projekty, které vybraný nástroj používají („kde se používá").
+	// Hledání projektů jde přes index služby a git status — spustí se
+	// až s prvním otevřeným detailem nástroje, ne s otevřením stránky.
+	$effect(() => {
+		if (!selectedId) return;
+		untrack(() => kdyzViditelne(() => nacistProjekty(false)));
+	});
+	let projektyVybraneho = $derived(selected ? projektyNastroje(selected.id) : []);
+
+	function otevritProjekt(p) {
+		projekty.vybrany = p.id;
+		stranka.zalozka = 'projekty';
+	}
+
+	/// Obnovit v hlavičce: podle záložky.
+	async function obnovitZalozku() {
+		const z = stranka.zalozka;
+		if (z === 'projekty') await nacistProjekty(true);
+		else if (z === 'knihovny') {
+			await nacistKnihovny(true);
+			nacistVelikosti(true);
+		} else if (z === 'system') await nacistSystemove(true);
+	}
+
+	let pocty = $derived({
+		nastroje: dto ? pocetNastroju : null,
+		projekty: projekty.dto?.projects?.length ?? null,
+		knihovny: knihovny.dto?.managers?.length ?? null,
+		system: null
+	});
 
 	function pocet(n, jeden, dva, pet) {
 		return `${n} ${n === 1 ? jeden : n >= 2 && n <= 4 ? dva : pet}`;
@@ -202,47 +262,126 @@
 		// ke kterému patří.
 		if (konzole.cil) selectedId = konzole.cil.toolId;
 		await nacist(false);
-		// Kontrola verzí jde na síť. Hostitel ji drží hodinu, takže
-		// opakované otevření stránky nic znovu nestahuje.
-		if (dto) zkontrolovat(false);
+	});
+
+	// Kontrola verzí jde na síť — jen když je vidět záložka Nástroje
+	// (stránka si pamatuje poslední záložku, otevřít ji na Projektech
+	// nemá nic stahovat). Hostitel výsledek drží hodinu, takže opakované
+	// otevření stránky nic znovu nestahuje.
+	let kontrolaSpustena = false;
+	$effect(() => {
+		if (stranka.zalozka !== 'nastroje' || !dto || kontrolaSpustena) return;
+		kontrolaSpustena = true;
+		untrack(() => kdyzViditelne(() => zkontrolovat(false)));
 	});
 </script>
 
 <div class="page">
 	<header class="head">
-		<h1>Vývojářské nástroje</h1>
-		{#if dto}
-			<span class="sub">
-				{pocet(pocetNastroju, 'nástroj', 'nástroje', 'nástrojů')} · sken {fmtCas(dto.scanned_ts)}
-				{#if kAktualizaci}
-					· <span class="sub-warn">{kAktualizaci} k aktualizaci</span>
-				{/if}
-			</span>
-		{/if}
-		<div class="filter">
-			<Search size={14} />
-			<input placeholder="hledat nástroj…" bind:value={filter} />
+		<h1>Dev tools</h1>
+		<div class="seg" role="tablist">
+			{#each ZALOZKY as z (z.id)}
+				<button
+					role="tab"
+					aria-selected={stranka.zalozka === z.id}
+					class:active={stranka.zalozka === z.id}
+					onclick={() => (stranka.zalozka = z.id)}
+				>
+					{z.label}
+					{#if pocty[z.id] != null}<i>{pocty[z.id]}</i>{/if}
+				</button>
+			{/each}
 		</div>
-		<button
-			class="check-btn"
-			class:spinning={kontroluje}
-			onclick={() => zkontrolovat(true)}
-			disabled={kontroluje || !dto}
-			title="Zjistí nejnovější verze (jde na internet)"
-		>
-			<CloudDownload size={15} />
-			{kontroluje ? 'ověřuji…' : 'Zkontrolovat aktualizace'}
-		</button>
-		<button
-			class="refresh"
-			class:spinning={skenuje}
-			onclick={() => nacist(true)}
-			disabled={skenuje}
-			title={skenuje ? 'Hledám nástroje…' : 'Obnovit — znovu najít nástroje a jejich verze'}
-		>
-			<RefreshCw size={15} />
-		</button>
+		{#if stranka.zalozka === 'nastroje'}
+			{#if dto}
+				<span class="sub">
+					{pocet(pocetNastroju, 'nástroj', 'nástroje', 'nástrojů')} · sken {fmtCas(dto.scanned_ts)}
+					{#if kAktualizaci}
+						· <span class="sub-warn">{kAktualizaci} k aktualizaci</span>
+					{/if}
+				</span>
+			{/if}
+			<div class="filter">
+				<Search size={14} />
+				<input placeholder="hledat nástroj…" bind:value={filter} />
+			</div>
+			<button
+				class="check-btn"
+				class:spinning={kontroluje}
+				onclick={() => zkontrolovat(true)}
+				disabled={kontroluje || !dto}
+				title="Zjistí nejnovější verze (jde na internet)"
+			>
+				<CloudDownload size={15} />
+				{kontroluje ? 'ověřuji…' : 'Zkontrolovat aktualizace'}
+			</button>
+			<button
+				class="refresh"
+				class:spinning={skenuje}
+				onclick={() => nacist(true)}
+				disabled={skenuje}
+				title={skenuje ? 'Hledám nástroje…' : 'Obnovit — znovu najít nástroje a jejich verze'}
+			>
+				<RefreshCw size={15} />
+			</button>
+		{:else if stranka.zalozka === 'projekty'}
+			{#if projekty.dto}
+				<span class="sub">
+					sken {fmtCas(projekty.dto.scanned_ts)} · index {projekty.dto.volumes.join(' ') || '—'}
+				</span>
+			{/if}
+			<div class="filter">
+				<Search size={14} />
+				<input placeholder="hledat projekt…" bind:value={projekty.filter} />
+			</div>
+			<button
+				class="refresh"
+				class:spinning={projekty.nacita}
+				onclick={obnovitZalozku}
+				disabled={projekty.nacita}
+				title={projekty.nacita ? 'Hledám projekty…' : 'Obnovit — znovu najít projekty a přečíst stav gitu'}
+			>
+				<RefreshCw size={15} />
+			</button>
+		{:else if stranka.zalozka === 'knihovny'}
+			{#if knihovny.dto}
+				<span class="sub">sken {fmtCas(knihovny.dto.scanned_ts)}</span>
+			{/if}
+			<div class="filter">
+				<Search size={14} />
+				<input placeholder="hledat balíček…" bind:value={knihovny.filter} />
+			</div>
+			<button
+				class="refresh"
+				class:spinning={knihovny.nacita}
+				onclick={obnovitZalozku}
+				disabled={knihovny.nacita}
+				title={knihovny.nacita ? 'Čtu seznamy…' : 'Obnovit — znovu přečíst seznamy a velikosti'}
+			>
+				<RefreshCw size={15} />
+			</button>
+		{:else}
+			{#if systemove.dto}
+				<span class="sub">systém {systemove.dto.native_arch} · sken {fmtCas(systemove.dto.scanned_ts)}</span>
+			{/if}
+			<button
+				class="refresh push"
+				class:spinning={systemove.nacita}
+				onclick={obnovitZalozku}
+				disabled={systemove.nacita}
+				title="Obnovit — znovu přečíst registr a verze knihoven"
+			>
+				<RefreshCw size={15} />
+			</button>
+		{/if}
 	</header>
+	{#if stranka.zalozka === 'projekty'}
+		<DevProjekty />
+	{:else if stranka.zalozka === 'knihovny'}
+		<DevKnihovny />
+	{:else if stranka.zalozka === 'system'}
+		<DevSystem />
+	{:else}
 	{#if chybaKontroly}
 		<p class="check-err">Kontrolu aktualizací nejde dokončit: {chybaKontroly}</p>
 	{/if}
@@ -274,7 +413,7 @@
 								onclick={() => (selectedId = t.id)}
 								oncontextmenu={(e) => menuInstalace(e, t, a)}
 							>
-								<AppIcon name={t.name} size={19} />
+								<DevIkona toolId={t.id} kategorie={t.category} size={19} />
 								<span class="row-main">
 									<span class="row-title">{t.name}</span>
 									<span class="row-pub">
@@ -297,7 +436,7 @@
 				<div class="d-horni">
 					{#if !selected}
 						<div class="d-none-sel">
-							<SquareTerminal size={30} />
+							<Wrench size={30} />
 							{#if dto && !pocetNastroju}
 								<p>
 									V počítači jsem nenašel žádný ze sledovaných nástrojů (Git, Node.js, Python, Java,
@@ -310,7 +449,7 @@
 					{:else}
 						{@const a = aktivni(selected)}
 						<div class="d-head">
-							<AppIcon name={selected.name} size={30} />
+							<DevIkona toolId={selected.id} kategorie={selected.category} size={30} />
 							<div class="d-title">
 								<h2>{selected.name}</h2>
 								<span class="d-meta">
@@ -381,6 +520,32 @@
 								</li>
 							{/each}
 						</ul>
+						<h3 class="sec-h label-tech">
+							Projekty
+							{#if projektyVybraneho.length}<span class="sec-n">{projektyVybraneho.length}</span>{/if}
+						</h3>
+						{#if !projekty.dto}
+							<p class="pr-empty">
+								{projekty.nacita ? 'hledám projekty v indexu souborů…' : projekty.chyba || ''}
+							</p>
+						{:else if !projektyVybraneho.length}
+							<p class="pr-empty">Žádný nalezený projekt ho nepoužívá.</p>
+						{:else}
+							<ul class="pr-list">
+								{#each projektyVybraneho.slice(0, 40) as p (p.id)}
+									<li>
+										<button class="pr-row" title="Otevřít v záložce Projekty" onclick={() => otevritProjekt(p)}>
+											{#if p.git}<FolderGit2 size={14} />{:else}<Folder size={14} />{/if}
+											<span class="pr-name">{p.name}</span>
+											<span class="pr-path mono">{p.path}</span>
+										</button>
+									</li>
+								{/each}
+							</ul>
+							{#if projektyVybraneho.length > 40}
+								<p class="pr-empty">a dalších {projektyVybraneho.length - 40} — celý seznam je v záložce Projekty</p>
+							{/if}
+						{/if}
 						<p class="legend">
 							aktivní = verze, kterou spustí nový terminál · aktualizační příkaz je vždy od
 							správce, který instalaci spravuje, a spustí se až po kliknutí v konzoli
@@ -394,9 +559,13 @@
 			</section>
 		</div>
 	{/if}
+	{/if}
 </div>
 
 <style>
+	/* Sdílený vzhled seznamu a detailu: používají ho i podstránky
+	   (lib/DevProjekty, DevKnihovny, DevSystem), proto :global pod .page —
+	   jinak by každá nesla vlastní kopii stejných pravidel. */
 	.page {
 		display: flex;
 		flex-direction: column;
@@ -408,6 +577,7 @@
 		display: flex;
 		align-items: center;
 		gap: 12px;
+		flex-wrap: wrap;
 	}
 	.head h1 {
 		font-size: 1.15rem;
@@ -441,7 +611,7 @@
 		font-size: var(--fs-md);
 		width: 170px;
 	}
-	.refresh,
+	.page :global(.refresh),
 	.check-btn {
 		background: none;
 		border: 1px solid var(--border);
@@ -461,18 +631,18 @@
 		padding: 5px 10px;
 		white-space: nowrap;
 	}
-	.refresh:hover:not(:disabled),
+	.page :global(.refresh:hover:not(:disabled)),
 	.check-btn:hover:not(:disabled) {
 		color: var(--text);
 		border-color: var(--border-strong);
 	}
-	.refresh:disabled,
+	.page :global(.refresh:disabled),
 	.check-btn:disabled {
 		cursor: default;
 	}
 	/* Točí se jen ikona (viz Programs — globální „spin" by roztočil
 	   celé tlačítko). */
-	.refresh.spinning :global(svg),
+	.page :global(.refresh.spinning svg),
 	.check-btn.spinning :global(svg) {
 		animation: refresh-spin 1.1s linear infinite;
 	}
@@ -481,20 +651,58 @@
 			transform: rotate(360deg);
 		}
 	}
+	.push {
+		margin-left: auto;
+	}
+	.seg {
+		display: flex;
+		gap: 2px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		padding: 2px;
+		background: var(--surface);
+	}
+	.seg button {
+		background: none;
+		border: none;
+		color: var(--text-dim);
+		font: inherit;
+		font-size: var(--fs-sm);
+		padding: 4px 10px;
+		border-radius: 3px;
+		cursor: pointer;
+		display: flex;
+		align-items: center;
+		gap: 6px;
+	}
+	.seg button:hover {
+		color: var(--text);
+	}
+	.seg button i {
+		font-style: normal;
+		font-family: var(--font-mono);
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
+	}
+	.seg button.active {
+		background: var(--surface-hover);
+		color: var(--text);
+		box-shadow: inset 0 0 0 1px var(--border-strong);
+	}
 	.check-err {
 		margin: -6px 0 0;
 		font-size: var(--fs-sm);
 		color: var(--danger);
 	}
 
-	.cols {
+	.page :global(.cols) {
 		display: grid;
 		grid-template-columns: minmax(320px, 420px) 1fr;
 		gap: 14px;
 		min-height: 0;
 		flex: 1;
 	}
-	.list {
+	.page :global(.list) {
 		list-style: none;
 		margin: 0;
 		padding: 0;
@@ -503,7 +711,7 @@
 		border-radius: var(--radius);
 		background: var(--surface);
 	}
-	.grp-head {
+	.page :global(.grp-head) {
 		position: sticky;
 		top: 0;
 		background: rgba(22, 23, 28, 0.92);
@@ -513,12 +721,12 @@
 		border-bottom: 1px dashed var(--border);
 		z-index: 1;
 	}
-	.empty-row {
+	.page :global(.empty-row) {
 		padding: 18px 12px;
 		color: var(--text-faint);
 		font-size: var(--fs-xs);
 	}
-	.row {
+	.page :global(.row) {
 		width: 100%;
 		display: flex;
 		align-items: center;
@@ -532,33 +740,33 @@
 		text-align: left;
 		font: inherit;
 	}
-	.row:hover {
+	.page :global(.row:hover) {
 		background: var(--surface-hover);
 	}
-	.row.active {
+	.page :global(.row.active) {
 		background: var(--surface-hover);
 		box-shadow: inset 2px 0 0 var(--accent);
 	}
-	.row-main {
+	.page :global(.row-main) {
 		display: flex;
 		flex-direction: column;
 		min-width: 0;
 		flex: 1;
 	}
-	.row-title {
+	.page :global(.row-title) {
 		font-size: var(--fs-lg);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.row-pub {
+	.page :global(.row-pub) {
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.row-ver {
+	.page :global(.row-ver) {
 		font-size: var(--fs-2xs);
 		color: var(--text-faint);
 		max-width: 96px;
@@ -568,7 +776,7 @@
 	}
 	/* Tečka „je novější verze" — jantarová, ne červená: zastaralý
 	   nástroj není porucha. */
-	.upd-dot {
+	.page :global(.upd-dot) {
 		width: 7px;
 		height: 7px;
 		border-radius: 50%;
@@ -579,7 +787,7 @@
 
 	/* Detail: nahoře instalace, dole (je-li otevřená) konzole. Každá
 	   polovina roluje zvlášť, ať dlouhý výstup neodsune instalace. */
-	.detail {
+	.page :global(.detail) {
 		border: 1px dashed var(--border);
 		border-radius: var(--radius);
 		background: var(--surface);
@@ -588,28 +796,28 @@
 		flex-direction: column;
 		overflow: hidden;
 	}
-	.d-horni {
+	.page :global(.d-horni) {
 		flex: 1 1 0;
 		min-height: 0;
 		overflow-y: auto;
 		padding: 16px;
 	}
-	.d-head {
+	.page :global(.d-head) {
 		display: flex;
 		align-items: center;
 		gap: 12px;
 		margin-bottom: 14px;
 	}
-	.d-title {
+	.page :global(.d-title) {
 		min-width: 0;
 		flex: 1;
 	}
-	.d-head h2 {
+	.page :global(.d-head h2) {
 		font-size: 1.15rem;
 		font-weight: 600;
 		margin: 0;
 	}
-	.d-meta {
+	.page :global(.d-meta) {
 		font-size: var(--fs-md);
 		color: var(--text-dim);
 	}
@@ -720,7 +928,7 @@
 		direction: rtl;
 		text-align: left;
 	}
-	.m-link {
+	.page :global(.m-link) {
 		background: none;
 		border: none;
 		padding: 0;
@@ -728,7 +936,7 @@
 		cursor: pointer;
 		min-width: 0;
 	}
-	.m-link:hover {
+	.page :global(.m-link:hover) {
 		color: var(--accent);
 		text-decoration: underline;
 		text-underline-offset: 3px;
@@ -750,15 +958,82 @@
 		color: var(--text-faint);
 		line-height: 1.45;
 	}
-	.legend {
+	.sec-h {
+		margin: 16px 0 6px;
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
+		font-weight: 500;
+		display: flex;
+		align-items: baseline;
+		gap: 8px;
+	}
+	.sec-n {
+		font-family: var(--font-mono);
+	}
+	.pr-empty {
+		margin: 0;
+		font-size: var(--fs-sm);
+		color: var(--text-faint);
+	}
+	.pr-list {
+		list-style: none;
+		margin: 0;
+		padding: 0;
+		display: flex;
+		flex-direction: column;
+		max-height: 220px;
+		overflow-y: auto;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		background: var(--panel);
+	}
+	.pr-row {
+		width: 100%;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 5px 10px;
+		background: none;
+		border: none;
+		border-bottom: 1px dashed var(--border);
+		color: var(--text-dim);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		min-width: 0;
+	}
+	.pr-row:hover {
+		background: var(--surface-hover);
+		color: var(--text);
+	}
+	.pr-name {
+		color: var(--text);
+		font-size: var(--fs-md);
+		flex: none;
+		max-width: 45%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.pr-path {
+		font-size: var(--fs-xs);
+		color: var(--text-faint);
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		direction: rtl;
+		text-align: left;
+		min-width: 0;
+	}
+	.page :global(.legend) {
 		margin-top: 10px;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
 	}
-	.mono {
+	.page :global(.mono) {
 		font-family: var(--font-mono);
 	}
-	.d-none-sel {
+	.page :global(.d-none-sel) {
 		height: 100%;
 		display: flex;
 		flex-direction: column;
@@ -769,12 +1044,12 @@
 		font-size: var(--fs-lg);
 		text-align: center;
 	}
-	.d-none-sel p {
+	.page :global(.d-none-sel p) {
 		margin: 0;
 		max-width: 38ch;
 		line-height: 1.5;
 	}
-	.empty {
+	.page :global(.empty) {
 		color: var(--text-faint);
 		font-size: var(--fs-lg);
 		padding: 18px;

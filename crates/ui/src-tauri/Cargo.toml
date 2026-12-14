@@ -49,4 +49,8 @@ features = [
     # CreateJobObjectW je v windows-rs za Win32_Security.
     "Win32_System_JobObjects",
     "Win32_Security",
+    # Dev tools → Systémové knihovny (src/devtools/system.rs): verze DLL
+    # v System32/SysWOW64 z VERSIONINFO. win-sys má tuhle feature
+    # zapnutou už teď, takže se nic nového nepřekládá.
+    "Win32_Storage_FileSystem",
 ]

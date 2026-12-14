@@ -1,0 +1,222 @@
+<script>
+	// Lineární graf historie gitu. Pruhy a čáry počítá hostitel
+	// (devtools/projekty.rs, `rozloz_pruhy`); tady se jen kreslí: jeden
+	// řádek = jeden commit, čáry vedou z řádku do dalšího. Kolečko =
+	// commit, kosočtverec = merge, čtverec = commit se štítkem, dutý
+	// kroužek nahoře = neuložené změny v pracovní složce.
+	import { Tag } from 'lucide-svelte';
+	import { fmtPred, fmtDatum } from '$lib/devdata.svelte.js';
+
+	let { rows = [], lanes = 1, head = null, zmeny = '' } = $props();
+
+	const H = 26;
+	const W = 13;
+	const X0 = 9;
+	// Barvy pruhů: nejdřív ty z tématu (síť, ok, varování), pak pár
+	// dalších stejně syté — v tmavém tématu musí být od sebe poznat.
+	const BARVY = [
+		'var(--net-down)',
+		'var(--net-up)',
+		'var(--ok)',
+		'var(--warn)',
+		'#f472b6',
+		'#2dd4bf',
+		'#facc15',
+		'#fb923c'
+	];
+	const barva = (i) => BARVY[i % BARVY.length];
+	const x = (l) => X0 + l * W;
+	const y = (r) => r * H + H / 2;
+
+	let sirka = $derived(X0 * 2 + Math.max(0, lanes - 1) * W);
+	let vyska = $derived(rows.length * H);
+
+	function cesta(r, c) {
+		const x1 = x(c.from);
+		const y1 = y(r);
+		const x2 = x(c.to);
+		const y2 = y(r + 1);
+		if (x1 === x2) return `M${x1} ${y1}V${y2}`;
+		const m = (y1 + y2) / 2;
+		return `M${x1} ${y1}C${x1} ${m} ${x2} ${m} ${x2} ${y2}`;
+	}
+
+	const klic = (r) => r.hash || 'worktree';
+</script>
+
+<div class="graf" style:--rh="{H}px">
+	<svg width={sirka} height={vyska} class="g-svg" aria-hidden="true">
+		{#each rows as r, i (klic(r))}
+			{#each r.lines as c, j (j)}
+				<path d={cesta(i, c)} style:stroke={barva(c.color)} class:dash={r.kind === 'worktree'} />
+			{/each}
+		{/each}
+		{#each rows as r, i (klic(r))}
+			{@const cx = x(r.lane)}
+			{@const cy = y(i)}
+			{@const b = barva(r.lane)}
+			{#if r.hash && r.hash === head}
+				<circle class="ring" {cx} {cy} r="7.5" style:stroke={b} />
+			{/if}
+			{#if r.kind === 'worktree'}
+				<circle class="wt" {cx} {cy} r="4.5" style:stroke={b} />
+			{:else if r.kind === 'merge'}
+				<rect
+					class="uzel"
+					x={cx - 4}
+					y={cy - 4}
+					width="8"
+					height="8"
+					transform="rotate(45 {cx} {cy})"
+					style:fill={b}
+				/>
+			{:else if r.kind === 'tag'}
+				<rect class="uzel" x={cx - 4.5} y={cy - 4.5} width="9" height="9" rx="1.5" style:fill={b} />
+			{:else}
+				<circle class="uzel" {cx} {cy} r="4.5" style:fill={b} />
+			{/if}
+		{/each}
+	</svg>
+	<ol class="g-rows" style:padding-left="{sirka + 6}px">
+		{#each rows as r (klic(r))}
+			{#if r.kind === 'worktree'}
+				<li class="g-row">
+					<span class="g-wt">Neuložené změny</span>
+					{#if zmeny}<span class="g-meta">{zmeny}</span>{/if}
+				</li>
+			{:else}
+				<li class="g-row" title="{r.subject}&#10;{r.author} · {fmtDatum(r.ts)} · {r.short}">
+					{#each r.refs as ref, n (n)}
+						<span class="ref {ref.kind}" style:--c={barva(r.lane)}>
+							{#if ref.kind === 'tag'}<Tag size={10} />{/if}{ref.name}
+						</span>
+					{/each}
+					<span class="g-subj">{r.subject}</span>
+					<span class="g-meta g-auth">{r.author}</span>
+					<span class="g-meta g-time">{fmtPred(r.ts)}</span>
+					<span class="g-hash">{r.short}</span>
+				</li>
+			{/if}
+		{/each}
+	</ol>
+</div>
+
+<style>
+	.graf {
+		position: relative;
+		min-width: 0;
+	}
+	.g-svg {
+		position: absolute;
+		left: 0;
+		top: 0;
+		overflow: visible;
+	}
+	.g-svg path {
+		fill: none;
+		stroke-width: 1.6;
+		opacity: 0.85;
+	}
+	.g-svg path.dash {
+		stroke-dasharray: 3 3;
+	}
+	/* Okraj v barvě pozadí odsadí uzel od čar, které jím procházejí. */
+	.uzel {
+		stroke: #121318;
+		stroke-width: 2;
+	}
+	.wt {
+		fill: #121318;
+		stroke-width: 1.6;
+		stroke-dasharray: 2.5 2;
+	}
+	.ring {
+		fill: none;
+		stroke-width: 1.2;
+		opacity: 0.7;
+	}
+	.g-rows {
+		list-style: none;
+		margin: 0;
+		padding-top: 0;
+		padding-bottom: 0;
+		padding-right: 0;
+	}
+	.g-row {
+		height: var(--rh);
+		display: flex;
+		align-items: center;
+		gap: 6px;
+		min-width: 0;
+		font-size: var(--fs-sm);
+		border-bottom: 1px dashed color-mix(in srgb, var(--border) 60%, transparent);
+	}
+	.g-row:hover {
+		background: var(--surface-hover);
+	}
+	.g-subj {
+		flex: 1;
+		min-width: 0;
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		color: var(--text);
+	}
+	.g-wt {
+		color: var(--warn);
+		font-style: italic;
+	}
+	.g-meta {
+		color: var(--text-faint);
+		font-size: var(--fs-xs);
+		white-space: nowrap;
+	}
+	.g-auth {
+		max-width: 110px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.g-time {
+		min-width: 70px;
+		text-align: right;
+	}
+	.g-hash {
+		font-family: var(--font-mono);
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
+		padding-right: 6px;
+	}
+	.ref {
+		flex: none;
+		display: inline-flex;
+		align-items: center;
+		gap: 3px;
+		max-width: 150px;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-family: var(--font-mono);
+		font-size: var(--fs-3xs);
+		padding: 1px 6px;
+		border-radius: 999px;
+		border: 1px solid color-mix(in srgb, var(--c) 55%, transparent);
+		color: var(--c);
+		background: color-mix(in srgb, var(--c) 10%, transparent);
+	}
+	.ref.head {
+		color: var(--bg);
+		background: var(--accent);
+		border-color: var(--accent);
+		font-weight: 600;
+	}
+	.ref.remote {
+		color: var(--text-dim);
+		border-color: var(--border-strong);
+		background: none;
+	}
+	.ref.tag {
+		color: var(--warn);
+		border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+		background: color-mix(in srgb, var(--warn) 10%, transparent);
+	}
+</style>

@@ -35,6 +35,15 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 use win_sys::registry::{self, RegKey, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 
+// Podstránky Dev tools. Jsou to podmoduly, ne samostatné moduly vedle:
+// sdílí s nástroji prostředí nového terminálu (`Prostredi`), spouštění
+// bez okna s limitem a Job objectem (`spust_syrove`) a výsledek detekce
+// (kde je git, npm, python…) — a jako potomci k tomu vidí bez toho,
+// aby se cokoli z tohohle modulu otevíralo zbytku aplikace.
+pub mod knihovny;
+pub mod projekty;
+pub mod system;
+
 // ─────────────────────────────── DTO ───────────────────────────────
 
 /// Odpověď `query_devtools` / `check_devtool_updates`.
@@ -1274,6 +1283,33 @@ fn slozka_sond(env: &Prostredi) -> PathBuf {
 /// Spustí program bez okna a počká nejvýš `limit`. None = nespustil se
 /// nebo nestihl doběhnout (pak se zabije i se všemi potomky).
 fn spust(exe: &Path, args: &[&str], limit: Duration, env: &Prostredi) -> Option<Vystup> {
+    spust_syrove(exe, args, limit, env, &[]).map(|s| Vystup {
+        out: dekoduj(&s.out),
+        err: dekoduj(&s.err),
+        kod: s.kod,
+    })
+}
+
+/// Výstup procesu tak, jak přišel (bajty). Pro git s `-z`: oddělovače
+/// NUL by heuristika v `dekoduj` (nuly na lichých pozicích = UTF-16)
+/// u krátkých výpisů spletla s UTF-16 a z cest by byl nesmysl.
+#[derive(Debug, Default, Clone)]
+struct SyrovyVystup {
+    out: Vec<u8>,
+    err: Vec<u8>,
+    kod: Option<i32>,
+}
+
+/// Jako `spust`, jen s proměnnými navíc (`GIT_OPTIONAL_LOCKS=0`…)
+/// a bez dekódování. Pracovní složka je vždy `slozka_sond` — kam má
+/// příkaz sahat, mu říkají argumenty (`git -C <kořen>`), ne cwd.
+fn spust_syrove(
+    exe: &Path,
+    args: &[&str],
+    limit: Duration,
+    env: &Prostredi,
+    navic: &[(&str, &str)],
+) -> Option<SyrovyVystup> {
     use std::os::windows::process::CommandExt;
     let mut cmd = Command::new(exe);
     cmd.args(args)
@@ -1283,7 +1319,7 @@ fn spust(exe: &Path, args: &[&str], limit: Duration, env: &Prostredi) -> Option<
         .current_dir(slozka_sond(env))
         .creation_flags(CREATE_NO_WINDOW);
     env.aplikuj(&mut cmd);
-    for (k, v) in SONDA_ENV {
+    for (k, v) in SONDA_ENV.iter().chain(navic) {
         cmd.env(k, v);
     }
     let mut child = cmd.spawn().ok()?;
@@ -1340,11 +1376,7 @@ fn spust(exe: &Path, args: &[&str], limit: Duration, env: &Prostredi) -> Option<
     let err = rx_err
         .recv_timeout(Duration::from_secs(2))
         .unwrap_or_default();
-    Some(Vystup {
-        out: dekoduj(&out),
-        err: dekoduj(&err),
-        kod,
-    })
+    Some(SyrovyVystup { out, err, kod })
 }
 
 /// Práce rozdělená mezi `vlaken` vláken; výsledky v původním pořadí.
@@ -4216,7 +4248,91 @@ fn zastav(run_id: u32) -> Result<(), String> {
     Ok(())
 }
 
+// ─────────────────────────────── ikony ───────────────────────────────
+
+/// Ikona = 32×32 RGBA z PE zdrojů spustitelného souboru nástroje.
+type Ikona = core_types::proc::IconData;
+
+/// Ikony podle nástroje, i ty, které nevyšly (None) — ať se soubor bez
+/// ikony nečte při každém vykreslení znovu. Drží se po celý běh: ikona
+/// se s aktualizací nemění a 4 kB na nástroj je méně než nový dotaz.
+static IKONY: Mutex<Option<HashMap<String, Option<Ikona>>>> = Mutex::new(None);
+
+/// Soubory, ze kterých se zkusí ikona, v pořadí. Spustitelný soubor
+/// nástroje nestačí vždy: u Javy, Rustu a VS detekce hlásí složku,
+/// npm/yarn jsou .cmd skripty (ikonu nemají — UI pak ukáže ikonu
+/// kategorie, cizí ikona Node.js by klamala) a rustc ikonu nenese,
+/// rustup ano.
+fn kandidati_ikony(tools: &[DevTool], t: &DevTool, env_pf86: &Path) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::new();
+    let mut inst: Vec<&DevInstall> = t.installs.iter().collect();
+    inst.sort_by_key(|i| !i.active);
+    for i in inst {
+        let p = Path::new(&i.path);
+        match t.id.as_str() {
+            "msvc" => out.push(p.join(r"Common7\IDE\devenv.exe")),
+            "java" => {
+                out.push(p.join(r"bin\javaw.exe"));
+                out.push(p.join(r"bin\java.exe"));
+            }
+            _ => {}
+        }
+        out.extend(i.exe.clone());
+        out.push(p.to_path_buf());
+    }
+    match t.id.as_str() {
+        // Build Tools nemají devenv; instalátor VS má ikonu VS.
+        "msvc" => out.push(env_pf86.join(r"Microsoft Visual Studio\Installer\setup.exe")),
+        "rust" | "cargo" => {
+            if let Some(r) = tools.iter().find(|x| x.id == "rustup") {
+                out.extend(r.installs.iter().filter_map(|i| i.exe.clone()));
+            }
+        }
+        _ => {}
+    }
+    out.retain(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("exe")) && p.is_file());
+    out
+}
+
+fn ikona_nastroje(tool_id: &str) -> Option<Ikona> {
+    if let Some(c) = IKONY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .and_then(|m| m.get(tool_id))
+    {
+        return c.clone();
+    }
+    // Jen z cache detekce: UI posílá id nástroje, cesta je vždy naše.
+    let tools = stav().detekce.as_ref()?.tools.clone();
+    let t = tools.iter().find(|t| t.id == tool_id)?;
+    let pf86 = proc_env("ProgramFiles(x86)");
+    // Jen PE zdroje (LoadLibraryEx jako data, nic se nespouští). Záložní
+    // cesta přes shell v `icon::extract` by souboru bez ikony vrátila
+    // obecné „okno programu" — to je horší než ikona kategorie.
+    let ikona = kandidati_ikony(&tools, t, &pf86)
+        .iter()
+        .find_map(|p| win_sys::icon::extract_pe(&p.to_string_lossy()))
+        .map(|i| Ikona {
+            w: i.w,
+            h: i.h,
+            rgba: i.rgba,
+        });
+    IKONY
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .insert(tool_id.to_string(), ikona.clone());
+    ikona
+}
+
 // ─────────────────────────── Tauri příkazy ───────────────────────────
+
+/// Ikona nástroje (RGBA jako u `query_icon`); `null` = soubor ikonu nemá.
+#[tauri::command]
+pub async fn query_devtool_icon(tool_id: String) -> Result<Option<Ikona>, String> {
+    super::v_poolu(move || ikona_nastroje(&tool_id)).await
+}
 
 /// Detekce (bez sítě). `force` = znovu prohledat; jinak z cache.
 #[tauri::command]

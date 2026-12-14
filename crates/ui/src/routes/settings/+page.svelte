@@ -931,7 +931,8 @@
 				<p class="dlg-text">
 					Sekce {vyvojarDotaz.label} ukazuje vývojářské nástroje v počítači — správce balíčků,
 					Git, Javu, Rust, Node.js a podobné — s jejich verzemi, umístěním a tím, kde se
-					používají.
+					používají. Ukáže i místní projekty se stavem gitu, globálně nainstalované knihovny
+					a systémové knihovny (Visual C++, .NET, DirectX); to všechno jen čte.
 				</p>
 				<p class="dlg-text">
 					U zastaralé verze nabídne aktualizační příkaz od výrobce nástroje. Spustí ho

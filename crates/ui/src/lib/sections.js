@@ -21,7 +21,7 @@ import {
 	Router,
 	Shield,
 	History,
-	SquareTerminal
+	Wrench
 } from 'lucide-svelte';
 
 /// Pořadí i názvy jsou závazné (Frame 5, DESIGN.md kap. 6).
@@ -37,7 +37,7 @@ export const SEKCE = [
 	{ href: '/programs', label: 'Programs', icon: Blocks },
 	// Hned pod Programs: jsou to taky nainstalované programy, jen pro
 	// vývojáře a s pohledem na verze místo na soubory.
-	{ href: '/devtools', label: 'Vývojářské nástroje', icon: SquareTerminal, vyvojar: true },
+	{ href: '/devtools', label: 'Dev tools', icon: Wrench, vyvojar: true },
 	{ href: '/files', label: 'Files', icon: Files },
 	{ href: '/search', label: 'Vyhledávání', icon: Search },
 	{ href: '/onstart', label: 'On start', icon: ListStart },

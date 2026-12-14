@@ -1853,7 +1853,15 @@ fn main() {
             devtools::devtool_update_command,
             devtools::devtool_run,
             devtools::devtool_stdin,
-            devtools::devtool_stop
+            devtools::devtool_stop,
+            devtools::query_devtool_icon,
+            devtools::projekty::query_dev_projects,
+            devtools::projekty::query_dev_project,
+            devtools::projekty::query_dev_project_tree,
+            devtools::knihovny::query_dev_libraries,
+            devtools::knihovny::check_dev_library_updates,
+            devtools::knihovny::query_dev_cache_sizes,
+            devtools::system::query_dev_system_libs
         ])
         .setup(|app| {
             setup_tray(app)?;
