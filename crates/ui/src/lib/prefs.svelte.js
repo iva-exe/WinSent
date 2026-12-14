@@ -33,22 +33,46 @@ const DEFAULTS = {
 	// Sekce, které se v aplikaci neukazují (cesty jako '/network').
 	// Je to čistě zobrazení: nic se tím nevypíná, služba měří dál
 	// a data zůstávají — jen se to, co uživatel nepoužívá, neplete
-	// do cesty. Ve výchozím stavu je zapnuté všechno.
-	hiddenSections: []
+	// do cesty. Ve výchozím stavu je zapnuté všechno kromě sekcí pro
+	// vývojáře (viz `devtoolsPovoleno`).
+	hiddenSections: [],
+
+	// Sekce pro vývojáře (`vyvojar` v sections.js) se ukáže, jen když
+	// ji uživatel výslovně zapnul a potvrdil varování. Samotný seznam
+	// skrytých sekcí na to nestačí: kdo kdy sekce přepínal, má ho
+	// uložený bez '/devtools', a nová sekce by se mu objevila sama.
+	devtoolsPovoleno: false
 };
 
+/// Cesty sekcí pro vývojáře.
+const VYVOJARSKE = SEKCE.filter((s) => s.vyvojar).map((s) => s.href);
+
+/// Patří sekce mezi nástroje pro vývojáře (zapíná se s varováním)?
+export function jeVyvojarska(href) {
+	return VYVOJARSKE.includes(href);
+}
+
 function load() {
+	let v;
 	try {
-		const v = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+		v = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
 		// Poškozený obsah nesmí shodit navigaci — ta se ze seznamu
 		// skrytých sekcí odvozuje při každém vykreslení.
 		v.hiddenSections = Array.isArray(v.hiddenSections)
 			? v.hiddenSections.filter((h) => typeof h === 'string')
 			: [];
-		return v;
 	} catch {
-		return { ...DEFAULTS };
+		v = { ...DEFAULTS, hiddenSections: [] };
 	}
+	// Nepovolené vývojářské sekce jsou skryté vždycky — i u uloženého
+	// seznamu, který o nich ještě neví. Navigace, Home i přesměrování
+	// z vypnuté stránky pak čtou jen `hiddenSections` jako u každé jiné
+	// sekce a nemusí o výjimce vědět.
+	if (v.devtoolsPovoleno !== true) {
+		v.devtoolsPovoleno = false;
+		for (const h of VYVOJARSKE) if (!v.hiddenSections.includes(h)) v.hiddenSections.push(h);
+	}
+	return v;
 }
 
 export const prefs = $state(load());
@@ -68,9 +92,22 @@ export function sekceViditelna(href) {
 }
 
 /// Zapne nebo vypne jednu sekci.
+///
+/// U sekce pro vývojáře se s tím mění i `devtoolsPovoleno` — varování
+/// před zapnutím ukazuje Nastavení, sem se chodí až po potvrzení.
 export function prepniSekci(href, zapnout) {
+	if (jeVyvojarska(href)) prefs.devtoolsPovoleno = zapnout;
 	const bez = prefs.hiddenSections.filter((h) => h !== href);
 	setPref('hiddenSections', zapnout ? bez : [...bez, href]);
+}
+
+/// „Zapnout vše" v Nastavení. Sekce pro vývojáře se tím nezapíná — ta
+/// jde jen jednotlivě a přes varování; hromadné tlačítko by ho obešlo.
+export function zapnoutVse() {
+	setPref(
+		'hiddenSections',
+		prefs.devtoolsPovoleno ? [] : prefs.hiddenSections.filter((h) => jeVyvojarska(h))
+	);
 }
 
 /// Kam jít, když se má otevřít sekce, kterou si uživatel vypnul.

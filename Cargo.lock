@@ -4483,6 +4483,7 @@ dependencies = [
  "core-types",
  "ipc",
  "serde",
+ "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-single-instance",

@@ -5,7 +5,7 @@
 	import { onMount } from 'svelte';
 	import { daemon } from '$lib/daemon.svelte.js';
 	import Num from '$lib/Num.svelte';
-	import { prefs, setPref, prepniSekci } from '$lib/prefs.svelte.js';
+	import { prefs, setPref, prepniSekci, zapnoutVse, jeVyvojarska } from '$lib/prefs.svelte.js';
 	import { SEKCE } from '$lib/sections.js';
 	import { ROZPOCET } from '$lib/barvy.js';
 
@@ -103,6 +103,38 @@
 	let zapnutychSekci = $derived(
 		SEKCE.filter((s) => !prefs.hiddenSections.includes(s.href)).length
 	);
+	// „Zapnout vše" vývojářskou sekci vynechává (jde jen přes varování),
+	// takže tlačítko má smysl jen tehdy, když je vypnutá nějaká jiná.
+	let lzeZapnoutVse = $derived(prefs.hiddenSections.some((h) => !jeVyvojarska(h)));
+
+	// Sekce pro vývojáře čekající na potvrzení varování (null = žádná).
+	// Zapnutí jen jedním klikem by z ní udělalo přepínač jako každý jiný,
+	// a ona přitom umí v konzoli spouštět aktualizační příkazy.
+	let vyvojarDotaz = $state(null);
+
+	function klikNaSekci(sekce, zapnuta) {
+		if (!zapnuta && jeVyvojarska(sekce.href)) {
+			vyvojarDotaz = sekce;
+			return;
+		}
+		prepniSekci(sekce.href, !zapnuta);
+	}
+
+	function potvrditVyvojare() {
+		if (vyvojarDotaz) prepniSekci(vyvojarDotaz.href, true);
+		vyvojarDotaz = null;
+	}
+
+	// Esc zavře varování stejně jako Zrušit. Posluchač jen po dobu
+	// otevřeného dialogu — jinak by visel na okně i v jiných sekcích.
+	$effect(() => {
+		if (!vyvojarDotaz) return;
+		const esc = (e) => {
+			if (e.key === 'Escape') vyvojarDotaz = null;
+		};
+		window.addEventListener('keydown', esc);
+		return () => window.removeEventListener('keydown', esc);
+	});
 
 	import { updater, checkUpdate, runUpdate } from '$lib/updater.svelte.js';
 	import { gatherAll, reportText } from '$lib/pcreport.js';
@@ -594,8 +626,8 @@
 		<header class="card-head sek-head">
 			<span class="label-tech">// sekce v aplikaci</span>
 			<span class="sek-pocet mono">{zapnutychSekci} / {SEKCE.length}</span>
-			{#if zapnutychSekci < SEKCE.length}
-				<button class="sek-vse" onclick={() => setPref('hiddenSections', [])}>Zapnout vše</button>
+			{#if lzeZapnoutVse}
+				<button class="sek-vse" onclick={zapnoutVse}>Zapnout vše</button>
 			{/if}
 		</header>
 		<p class="sek-why">
@@ -610,10 +642,13 @@
 					class:off={!zapnuta}
 					role="switch"
 					aria-checked={zapnuta}
-					onclick={() => prepniSekci(sekce.href, !zapnuta)}
+					onclick={() => klikNaSekci(sekce, zapnuta)}
 				>
 					<sekce.icon size={17} strokeWidth={1.75} />
-					<span class="sek-name">{sekce.label}</span>
+					<span class="sek-name">
+						{sekce.label}
+						{#if sekce.vyvojar}<span class="sek-dev">pro vývojáře</span>{/if}
+					</span>
 					<span class="sw sm" class:on={zapnuta}><span class="knob"></span></span>
 				</button>
 			{/each}
@@ -878,6 +913,38 @@
 			Konfigurace: <span class="value-mono">%ProgramData%\syswatch\config.toml</span>
 		</p>
 	</section>
+
+	<!-- Varování před zapnutím sekce pro vývojáře. Vypnutí se neptá —
+	     tím se nic nespouští. -->
+	{#if vyvojarDotaz}
+		<div class="dlg-backdrop" role="presentation" onclick={() => (vyvojarDotaz = null)}>
+			<div
+				class="dlg"
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="dlg-vyvojar"
+				tabindex="-1"
+				onclick={(e) => e.stopPropagation()}
+				onkeydown={() => {}}
+			>
+				<h2 id="dlg-vyvojar">Nástroj pro vývojáře</h2>
+				<p class="dlg-text">
+					Sekce {vyvojarDotaz.label} ukazuje vývojářské nástroje v počítači — správce balíčků,
+					Git, Javu, Rust, Node.js a podobné — s jejich verzemi, umístěním a tím, kde se
+					používají.
+				</p>
+				<p class="dlg-text">
+					U zastaralé verze nabídne aktualizační příkaz od výrobce nástroje. Spustí ho
+					v konzoli uvnitř Winsentu, a to až když na to sám klikneš. Příkaz běží pod tvým
+					účtem a mění nainstalované nástroje — zapni to, jen pokud víš, k čemu jsou.
+				</p>
+				<div class="dlg-actions">
+					<button class="dlg-btn" onclick={() => (vyvojarDotaz = null)}>Zrušit</button>
+					<button class="dlg-btn primary" onclick={potvrditVyvojare}>Zapnout</button>
+				</div>
+			</div>
+		</div>
+	{/if}
 </div>
 
 <style>
@@ -1089,6 +1156,68 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Štítek u sekce, která se zapíná přes varování. Tlumeně: je to
+	   informace, ne poplach. */
+	.sek-dev {
+		margin-left: 0.45rem;
+		padding: 0 7px;
+		border: 1px solid var(--border-strong);
+		border-radius: 999px;
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
+		vertical-align: 1px;
+	}
+	/* Varování před zapnutím sekce pro vývojáře — stejný jazyk jako
+	   potvrzovací dialogy v Programs. */
+	.dlg-backdrop {
+		position: fixed;
+		inset: 0;
+		background: rgba(8, 9, 11, 0.62);
+		display: grid;
+		place-items: center;
+		z-index: 40;
+	}
+	.dlg {
+		width: min(560px, 92vw);
+		background: #16171c;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-lg);
+		padding: 20px 22px;
+		outline: none;
+	}
+	.dlg h2 {
+		font-size: 1.05rem;
+		margin: 0 0 10px;
+	}
+	.dlg-text {
+		margin: 0 0 12px;
+		font-size: var(--fs-md);
+		color: var(--text-dim);
+		line-height: 1.5;
+	}
+	.dlg-actions {
+		display: flex;
+		justify-content: flex-end;
+		gap: 8px;
+		margin-top: 16px;
+	}
+	.dlg-btn {
+		background: var(--surface);
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		color: var(--text);
+		font: inherit;
+		font-size: var(--fs-lg);
+		padding: 7px 14px;
+		cursor: pointer;
+	}
+	.dlg-btn:hover {
+		border-color: var(--border-strong);
+	}
+	.dlg-btn.primary {
+		border-color: color-mix(in srgb, var(--warn) 50%, transparent);
+		color: var(--warn);
 	}
 	.sw.sm {
 		width: 30px;

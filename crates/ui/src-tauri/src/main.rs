@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod autostart;
+mod devtools;
 mod display;
 mod hotkey;
 mod launch;
@@ -1846,7 +1847,13 @@ fn main() {
             query_leftovers,
             query_holders,
             repair_service,
-            execute_plan
+            execute_plan,
+            devtools::query_devtools,
+            devtools::check_devtool_updates,
+            devtools::devtool_update_command,
+            devtools::devtool_run,
+            devtools::devtool_stdin,
+            devtools::devtool_stop
         ])
         .setup(|app| {
             setup_tray(app)?;
