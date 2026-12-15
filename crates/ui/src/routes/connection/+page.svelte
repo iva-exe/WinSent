@@ -7,6 +7,7 @@
 	// a zapomínání sítí je správa; přijde přes validační vrstvu
 	// za potvrzením, ne v téhle čtecí verzi.
 	import { onMount } from 'svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import { invoke } from '@tauri-apps/api/core';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { Cable, Globe, Lock, LockOpen, Network, Wifi, WifiOff } from 'lucide-svelte';
@@ -210,6 +211,7 @@
 					// virtuální a ostatní adaptéry ({other.length}) {showOther ? '▴' : '▾'}
 				</button>
 				{#if showOther}
+					<div transition:rozbal>
 					{#each other as a (a.name + a.mac)}
 						<article class="item" class:down={!a.up}>
 							<div class="ico"><Network size={19} /></div>
@@ -232,6 +234,7 @@
 							</div>
 						</article>
 					{/each}
+					</div>
 				{/if}
 			{/if}
 		</div>

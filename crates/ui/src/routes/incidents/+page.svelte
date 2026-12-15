@@ -3,6 +3,7 @@
 	// Incidenty (v3, SPEC kap. 16): záseky, pády aplikací a BSOD pod
 	// jedním modelem. Seznam + detail s křivkou okna T-5min..T+30s.
 	import { onMount } from 'svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import { invoke } from '@tauri-apps/api/core';
 	import { skryte, skryj, odkryj } from '$lib/hidden.svelte.js';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
@@ -818,6 +819,7 @@
 							</button>
 						</li>
 						{#if showHidden}
+							<li transition:rozbal><ul class="hid-ul">
 							{#each hiddenRows as row (row.key)}
 								{@const hk = row.incident ? kindOf(row.incident.kind) : kinds.app_crash}
 								<li>
@@ -845,6 +847,7 @@
 									</button>
 								</li>
 							{/each}
+							</ul></li>
 						{/if}
 					{/if}
 			</ul>
@@ -1379,6 +1382,11 @@
 	}
 	.list-empty p:last-child {
 		margin-bottom: 0;
+	}
+	.hid-ul {
+		list-style: none;
+		margin: 0;
+		padding: 0;
 	}
 	.hid-head {
 		margin-top: 10px;

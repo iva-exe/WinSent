@@ -5,6 +5,7 @@
 	// plně vratná, bez potvrzování). Nic se nemaže; Windows má na to
 	// oficiální mechanismus, stejný jako Správce úloh.
 	import { onMount } from 'svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import { invoke } from '@tauri-apps/api/core';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
@@ -391,7 +392,6 @@
 		<div class="groups">
 			{#each groups as g (g.label)}
 				{@const open = expanded.has(g.label)}
-				{@const visible = open ? g.items : g.items.slice(0, COLLAPSED)}
 				<section class="card grp" class:collapsed={!open && g.items.length > COLLAPSED}>
 					<header class="g-head">
 						<AppIcon
@@ -408,8 +408,7 @@
 						{/if}
 						<span class="g-count label-tech">{g.items.length}</span>
 					</header>
-					<ul class="items">
-						{#each visible as i (i.id)}
+					{#snippet polozka(i)}
 							{@const s = srcOf(i.source)}
 							<li class="item" class:off={!i.enabled} oncontextmenu={(e) => menuPolozka(e, i)}>
 								<span class="i-src" title={s.label}><s.icon size={16} /></span>
@@ -481,8 +480,15 @@
 									</span>
 								{/if}
 							</li>
-						{/each}
+					{/snippet}
+					<ul class="items">
+						{#each g.items.slice(0, COLLAPSED) as i (i.id)}{@render polozka(i)}{/each}
 					</ul>
+					{#if open}
+						<ul class="items zbytek" transition:rozbal>
+							{#each g.items.slice(COLLAPSED) as i (i.id)}{@render polozka(i)}{/each}
+						</ul>
+					{/if}
 					{#if g.items.length > COLLAPSED}
 						<button class="more" onclick={() => toggleGroup(g.label)}>
 							{#if open}
@@ -716,6 +722,10 @@
 		margin: 0;
 		padding: 0;
 		flex: 1;
+	}
+	/* S `flex: 1` by se výška z animace neuplatnila. */
+	.items.zbytek {
+		flex: none;
 	}
 	/* Fade patří na SPODNÍ HRANU KARTY (ne nad tlačítko) — kreslí se
 	   proto na kartě, přes celou její šířku, a tlačítko „zobrazit vše"

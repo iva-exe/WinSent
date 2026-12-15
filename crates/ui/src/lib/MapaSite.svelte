@@ -8,6 +8,7 @@
 	// Poloha je odhad: zem z přibalené tabulky, město jen u sítí, které
 	// ho mají v jménu serveru. Žádná adresa kvůli mapě neopouští počítač.
 	import { onMount, untrack } from 'svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { invoke } from '@tauri-apps/api/core';
 	import { Monitor, X, Maximize, CloudOff } from 'lucide-svelte';
@@ -569,7 +570,12 @@
 							{/if}
 						</button>
 						<p class="servery value-mono">
-							{#each rozbalene === p.app.identity_key ? p.servery : p.servery.slice(0, 5) as s (s.id)}<span class:drive={s.drive}>{s.text}</span>{/each}
+							{#each p.servery.slice(0, 5) as s (s.id)}<span class:drive={s.drive}>{s.text}</span>{/each}
+							{#if rozbalene === p.app.identity_key}
+								<span class="zbytek" transition:rozbal>
+									{#each p.servery.slice(5) as s (s.id)}<span class:drive={s.drive}>{s.text}</span>{/each}
+								</span>
+							{/if}
 							{#if p.servery.length > 5}
 								<button
 									class="dalsi"
@@ -939,6 +945,10 @@
 	aside .servery .dalsi:hover {
 		background: none;
 		color: var(--text);
+	}
+	.zbytek {
+		display: flex;
+		flex-direction: column;
 	}
 	.servery .drive {
 		color: #85858e;

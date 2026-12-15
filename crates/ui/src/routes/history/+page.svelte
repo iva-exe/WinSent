@@ -16,6 +16,7 @@
 		ChevronRight
 	} from 'lucide-svelte';
 	import DevZaznam from '$lib/DevZaznam.svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import { zapisKodu } from '$lib/devtools.svelte.js';
 
 	let audit = $state([]);
@@ -184,7 +185,7 @@
 									{#if stazeno?.id === z.id}<span class="mono">{stazeno.text}</span>{/if}
 								</span>
 							{/if}
-							{#if otevreny === z.id}<DevZaznam id={z.id} />{/if}
+							{#if otevreny === z.id}<div transition:rozbal><DevZaznam id={z.id} /></div>{/if}
 						</span>
 						<span class="r-ts mono">{fmtTs(z.ts)}</span>
 					</li>

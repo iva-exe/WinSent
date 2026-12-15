@@ -7,7 +7,8 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
-	import { untrack } from 'svelte';
+	import { flushSync, tick, untrack } from 'svelte';
+	import { rozbalRadky } from '$lib/rozbal.js';
 	import { daemon } from '$lib/daemon.svelte.js';
 	import LiveChart from '$lib/LiveChart.svelte';
 	import SadaGrafu from '$lib/SadaGrafu.svelte';
@@ -518,11 +519,53 @@
 
 	// Rozbalené skupiny (strom aplikace → procesy).
 	let expanded = $state(new Set());
-	function toggleGroup(key) {
-		const s = new Set(expanded);
-		if (s.has(key)) s.delete(key);
-		else s.add(key);
-		expanded = s;
+	// Skupina, která se právě sbaluje: řádky ještě stojí, šipka už ne.
+	let zavirana = $state(null);
+	let dokonci = () => {};
+	// Během animace se tabulka nepřeřazuje: řádky by odjely pod hranou,
+	// která je zrovna odkrývá. Nový vzorek těch 200 ms počká.
+	let hybeSe = false;
+	let cekaVzorek = false;
+	// Přibylé řádky by prohlížeč „dorovnal“ posunem stránky, aby to pod
+	// nimi zůstalo stát, a animace by začala skokem.
+	function predAnimaci(tr) {
+		hybeSe = true;
+		tr.closest('table').style.overflowAnchor = 'none';
+	}
+	function poAnimaci(tr) {
+		hybeSe = false;
+		const t = tr.closest('table');
+		if (t) {
+			void t.offsetHeight;
+			t.style.overflowAnchor = '';
+		}
+		if (cekaVzorek) refreshTable();
+	}
+	function detiSkupiny(tr) {
+		const out = [];
+		for (let r = tr.nextElementSibling; r?.classList.contains('child'); r = r.nextElementSibling) out.push(r);
+		return out;
+	}
+	async function toggleGroup(key, tr) {
+		// Klik uprostřed animace: předchozí se dokončí hned.
+		dokonci();
+		predAnimaci(tr);
+		if (!expanded.has(key)) {
+			expanded = new Set([...expanded, key]);
+			await tick();
+			dokonci = rozbalRadky(tr, detiSkupiny(tr), 1, () => poAnimaci(tr));
+			return;
+		}
+		zavirana = key;
+		dokonci = rozbalRadky(tr, detiSkupiny(tr), -1, () => {
+			flushSync(() => {
+				const s = new Set(expanded);
+				s.delete(key);
+				expanded = s;
+				zavirana = null;
+			});
+			poAnimaci(tr);
+		});
 	}
 
 	// Součty za aplikaci z jejích procesů. Stejná funkce slouží pro
@@ -634,6 +677,8 @@
 	// a seřadit. Řadí se pokaždé — o klid seznamu se stará vyhlazení
 	// hodnot, ne zmrazené pořadí (viz SMOOTH).
 	function refreshTable() {
+		cekaVzorek = hybeSe;
+		if (hybeSe) return;
 		displayRows = sortRows(buildRows());
 		regroup();
 	}
@@ -643,6 +688,7 @@
 	// cesta by na každý klik posunula vyhlazení o krok navíc, aniž by
 	// přišla nová data.
 	function resort() {
+		dokonci();
 		displayRows = sortRows([...displayRows]);
 		regroup();
 	}
@@ -1946,7 +1992,7 @@
 						{#each groups as g (g.key)}
 							{@const single = g.children.length === 1}
 							{@const open = expanded.has(g.key)}
-							<tr class="grp" data-idkey={g.key} data-pid={single ? g.children[0].pid : undefined} class:hl={hlKey === g.key} class:clickable={!single} onclick={() => !single && toggleGroup(g.key)} oncontextmenu={(e) => menuProc(e, g.children[0], !single, g)}>
+							<tr class="grp" data-idkey={g.key} data-pid={single ? g.children[0].pid : undefined} class:hl={hlKey === g.key} class:clickable={!single} onclick={(e) => !single && toggleGroup(g.key, e.currentTarget)} oncontextmenu={(e) => menuProc(e, g.children[0], !single, g)}>
 								<td class="t-dot">
 									<span
 										class="load-dot"
@@ -1974,7 +2020,7 @@
 										{/if}
 										{#if !single}
 											<span class="count label-tech">{g.children.length}×</span>
-											<span class="caret" class:open><ChevronRight size={14} strokeWidth={2.25} /></span>
+											<span class="caret" class:open={open && zavirana !== g.key}><ChevronRight size={14} strokeWidth={2.25} /></span>
 										{/if}
 									</span>
 								</td>

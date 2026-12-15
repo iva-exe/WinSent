@@ -31,6 +31,7 @@
 	// Stav se pamatuje podle `id`. Obsah zavřené sekce se nevykresluje.
 	import { untrack } from 'svelte';
 	import { ChevronRight } from 'lucide-svelte';
+	import { rozbal } from '$lib/rozbal.js';
 
 	let { id, title, count = null, sub = '', akce = null, children } = $props();
 
@@ -63,7 +64,7 @@
 		{#if akce}<span class="sek-akce">{@render akce()}</span>{/if}
 	</header>
 	{#if !zavreno}
-		<div class="sek-body">{@render children?.()}</div>
+		<div class="sek-body" transition:rozbal>{@render children?.()}</div>
 	{/if}
 </section>
 

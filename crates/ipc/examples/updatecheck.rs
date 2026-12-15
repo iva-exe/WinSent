@@ -85,6 +85,24 @@ fn main() {
                 fails += 1;
             }
         }
+        // Podle seznamu instalátor stahuje; bez něj neudělá nic.
+        match win_sys::http::get(
+            RAW_HOST,
+            &format!("/{REPO}/{sha}/release/manifest.txt"),
+            |_| {},
+        ) {
+            Ok(b) if String::from_utf8_lossy(&b).starts_with("verze ") => {
+                println!("seznam souborů: {} řádků", b.split(|c| *c == b'\n').count() - 1);
+            }
+            Ok(_) => {
+                println!("CHYBA: seznam souborů je poškozený");
+                fails += 1;
+            }
+            Err(e) => {
+                println!("CHYBA: seznam souborů: {e}");
+                fails += 1;
+            }
+        }
         match win_sys::http::get(
             RAW_HOST,
             &format!("/{REPO}/{sha}/release/WinsentSetup.exe"),

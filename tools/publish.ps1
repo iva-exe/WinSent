@@ -87,6 +87,17 @@ Copy-Item (Join-Path $root 'target\release\syswatch-ui.exe') (Join-Path $rel 'sy
 # někomu poslat. Testeři ho už mají.
 Copy-Item (Join-Path $root 'target\release\WinsentSetup.exe') (Join-Path $rel 'WinsentSetup.exe') -Force
 
+# Seznam souborů vydání s otisky. Instalátor podle něj stahuje a ověřuje,
+# co stáhl (crates\installer\src\vydani.rs). Až teď, když už v release\
+# leží všechno.
+$seznam = @("verze $version")
+foreach ($n in 'syswatch.exe', 'syswatch-ui.exe', 'WinsentSetup.exe') {
+    $f = Join-Path $rel $n
+    $otisk = (Get-FileHash -Algorithm SHA256 -LiteralPath $f).Hash.ToLowerInvariant()
+    $seznam += "$otisk $((Get-Item -LiteralPath $f).Length) $n"
+}
+[IO.File]::WriteAllText((Join-Path $rel 'manifest.txt'), (($seznam -join "`n") + "`n"), (New-Object Text.UTF8Encoding($false)))
+
 # ── Push ───────────────────────────────────────────────────────────
 Write-Host "4/4  Pushuji do repozitáře"
 & git add release

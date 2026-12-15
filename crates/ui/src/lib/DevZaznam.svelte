@@ -4,6 +4,7 @@
 	// hostitel. Čte se až po rozkliknutí.
 	import { onMount, tick } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
+	import { dorovnej } from '$lib/rozbal.js';
 
 	let { id } = $props();
 
@@ -42,8 +43,11 @@
 
 	onMount(async () => {
 		try {
-			radky = await invoke('query_devtool_log', { id });
+			const r = await invoke('query_devtool_log', { id });
+			const vyska = el?.offsetHeight ?? 0;
+			radky = r;
 			await tick();
+			if (el) dorovnej(el, vyska);
 			// Rovnou na první chybu — kvůli ní se výpis otevírá.
 			const e = el?.querySelector('.err');
 			if (e) el.scrollTop = e.offsetTop - el.offsetTop - 40;

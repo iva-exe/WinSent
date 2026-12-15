@@ -10,8 +10,11 @@ publish.workspace = true
 #
 # `test = false`: manifest binárky si vynucuje práva správce, takže ji
 # `cargo test` neumí spustit (chyba 740) a shodila by celou sadu testů.
-# Testovat tu stejně není co — logika instalace je v krocích, které
-# sahají na systém, a ověřuje je brána spuštěním naostro.
+# Co jde zkoušet bez práv správce, je v knihovně (src/lib.rs).
+[lib]
+name = "instalace"
+path = "src/lib.rs"
+
 [[bin]]
 name = "WinsentSetup"
 path = "src/main.rs"
@@ -43,4 +46,8 @@ features = [
     "Win32_UI_HiDpi",
     "Win32_System_LibraryLoader",
     "Win32_System_Console",
+    # Otisky stažených souborů (src/vydani.rs).
+    "Win32_Security_Cryptography",
+    # Cesta k System32 z Windows, ne z prostředí.
+    "Win32_System_SystemInformation",
 ]

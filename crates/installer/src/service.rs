@@ -104,7 +104,7 @@ pub fn install(exe: &std::path::Path) -> Result<()> {
     // upovídané; sc.exe tu nemá co pokazit (argumenty bez mezer).
     // `.output()` místo `.status()`: sc.exe jinak vypíše své
     // „[SC] ChangeServiceConfig2 SUCCESS" doprostřed hlášení instalátoru.
-    let _ = std::process::Command::new("sc.exe")
+    let _ = std::process::Command::new(crate::system32("sc.exe"))
         .args([
             "failure",
             NAME,

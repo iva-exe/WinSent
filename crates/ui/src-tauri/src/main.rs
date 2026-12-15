@@ -821,7 +821,7 @@ async fn repair_service() -> Result<(), String> {
 }
 
 fn repair_service_blok() -> Result<(), String> {
-    repair::launch().map_err(|e| e.to_string())
+    repair::launch("/repair").map_err(|e| e.to_string())
 }
 
 /// Odinstalace, krok 2 — BĚŽÍ JEŠTĚ? UI se ptá po sekundách a mezitím
@@ -1509,14 +1509,14 @@ fn pick_folder() -> Result<String, String> {
 // ── Aktualizace aplikace ───────────────────────────────────────────
 //
 // Zdroj pravdy je `release/version.txt` v repozitáři — týž soubor, ze
-// kterého bere verzi instalátor. Kontrola i stažení jdou přes commit
+// kterého se zapisuje verze instalace. Kontrola i stažení jdou přes commit
 // SHA, ne přes větev: `raw.githubusercontent.com` drží soubory v CDN
 // cache pět minut a query parametry ignoruje, takže by se mohla vrátit
 // stará `version.txt` k novým binárkám. Adresa s konkrétním commitem
 // je neměnná, takže tenhle problém nemá.
 //
-// Samotnou aktualizaci NEDĚLÁME sami: stáhne se `WinsentSetup.exe`
-// a spustí se. Ten už umí zastavit službu, zavřít okno aplikace,
+// Samotnou aktualizaci NEDĚLÁME sami: spustí se `WinsentSetup.exe`,
+// který leží vedle aplikace. Ten už umí stáhnout a ověřit vydání, zastavit službu, zavřít okno aplikace,
 // přepsat binárky, službu vrátit do běhu a aplikaci znovu spustit —
 // druhá implementace téhož by se s ním nutně rozešla.
 
@@ -1526,8 +1526,21 @@ const REPO: &str = "iva-exe/WinSent";
 
 /// Kde bydlí nainstalovaná kopie (`%ProgramFiles%\Winsent`).
 fn install_dir() -> std::path::PathBuf {
-    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-    std::path::PathBuf::from(pf).join("Winsent")
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{FOLDERID_ProgramFiles, SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    // Podle Windows, ne podle prostředí: z téhle složky se pouští
+    // instalátor s právy správce.
+    // SAFETY: řetězec od API se přečte a hned uvolní.
+    let pf = unsafe {
+        SHGetKnownFolderPath(&FOLDERID_ProgramFiles, KF_FLAG_DEFAULT, None)
+            .ok()
+            .and_then(|p| {
+                let s = p.to_string().ok();
+                CoTaskMemFree(Some(p.0 as *const _));
+                s
+            })
+    };
+    std::path::PathBuf::from(pf.unwrap_or_else(|| r"C:\Program Files".into())).join("Winsent")
 }
 
 /// Verze nainstalované kopie. `None` = běží se z vývojového stromu,
@@ -1731,68 +1744,18 @@ fn check_update_blok() -> UpdateInfo {
     }
 }
 
-/// Stáhne instalátor a spustí ho.
+/// Spustí nainstalovaný instalátor, ať aktualizuje.
 ///
-/// Vrací se hned, jakmile je instalátor na světě — čekat nemá smysl:
-/// jeho první práce je zavřít tohle okno. Zbytek (služba, binárky,
-/// nové spuštění aplikace) dělá on.
+/// Aplikace sama nic nestahuje ani neukládá. Dřív si instalátor stáhla
+/// do TEMPu a spustila ho odtud jako správce. Do TEMPu ale může zapsat
+/// kterýkoli program uživatele, takže šel mezi stažením a výzvou UAC
+/// vyměnit za jiný (a antiviry to právem braly jako podezřelé). Kopie
+/// v Program Files takhle vyměnit nejde a vydání si stáhne i ověří sama.
+///
+/// Vrací se hned: první práce instalátoru je zavřít tohle okno.
 #[tauri::command]
-async fn run_update() -> Result<String, String> {
-    v_poolu(move || run_update_blok()).await?
-}
-
-fn run_update_blok() -> Result<String, String> {
-    let sha = latest_commit()?;
-    let data = win_sys::http::get(
-        RAW_HOST,
-        &format!("/{REPO}/{sha}/release/WinsentSetup.exe"),
-        |_| {},
-    )
-    .map_err(|e| e.to_string())?;
-    // Každý PE soubor začíná „MZ". Když místo instalátoru dorazí
-    // chybová stránka nebo půlka souboru, pozná se to tady — ne až
-    // ve chvíli, kdy má zastavit službu.
-    if data.len() < 100_000 || &data[..2] != b"MZ" {
-        return Err(format!(
-            "instalátor se stáhl poškozený ({} B) — zkus to za chvíli znovu",
-            data.len()
-        ));
-    }
-
-    // Do vlastní podsložky v TEMPu se jménem podle commitu: běžící
-    // instalátor drží svůj soubor zamčený a přepisovat ho pod rukama
-    // by skončilo chybou sdílení.
-    let dir = std::env::temp_dir().join("winsent-update");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let exe = dir.join(format!("WinsentSetup-{}.exe", &sha[..7.min(sha.len())]));
-    std::fs::write(&exe, &data).map_err(|e| format!("instalátor nejde uložit: {e}"))?;
-
-    // `runas` = spuštění se zvýšenými právy (Windows se zeptají).
-    // Instalátor má práva správce i v manifestu, ale bez „runas" by
-    // ShellExecute zdědil token téhle aplikace a UAC by se neukázalo.
-    launch_elevated(&exe, "/quiet")?;
-    Ok(exe.to_string_lossy().to_string())
-}
-
-/// Spustí program se zvýšenými právy přes ShellExecuteW(„runas").
-fn launch_elevated(exe: &std::path::Path, args: &str) -> Result<(), String> {
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-    let verb = HSTRING::from("runas");
-    let file = HSTRING::from(exe.as_os_str());
-    let params = HSTRING::from(args);
-    // SAFETY: všechny řetězce žijí až za volání; ShellExecuteW vrací
-    // pseudohandle, který se nezavírá.
-    let rc = unsafe { ShellExecuteW(None, &verb, &file, &params, None, SW_SHOWNORMAL) };
-    // Návratová hodnota ≤ 32 je chybový kód; 5 = uživatel odmítl UAC.
-    let code = rc.0 as usize;
-    match code {
-        c if c > 32 => Ok(()),
-        5 => Err("aktualizace potřebuje souhlas správce — nebyl udělen".into()),
-        c => Err(format!("instalátor se nepodařilo spustit (kód {c})")),
-    }
+async fn run_update() -> Result<(), String> {
+    v_poolu(|| repair::launch("/quiet").map_err(|e| e.to_string())).await?
 }
 
 /// Ukáže a vyzdvihne hlavní okno.

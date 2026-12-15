@@ -1310,6 +1310,22 @@
 		border-radius: var(--radius-sm);
 		background: var(--panel);
 	}
+	/* Nativní <details>: kde to prohlížeč neumí, otevře se hned. */
+	@media (prefers-reduced-motion: no-preference) {
+		.mod {
+			interpolate-size: allow-keywords;
+		}
+		.mod::details-content {
+			height: 0;
+			overflow: clip;
+			transition:
+				height 0.2s cubic-bezier(0.33, 1, 0.68, 1),
+				content-visibility 0.2s allow-discrete;
+		}
+		.mod[open]::details-content {
+			height: auto;
+		}
+	}
 	.mod summary {
 		display: flex;
 		align-items: center;

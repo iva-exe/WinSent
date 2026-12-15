@@ -1,10 +1,11 @@
 //! WinsentSetup — jediný soubor, který dostane tester.
 //!
 //! Spuštění bez parametrů = okno s tlačítkem Nainstalovat:
-//!   1. stáhne z repozitáře verzi a obě binárky
-//!   2. porovná s nainstalovanou verzí (stejná → jen prověří službu)
-//!   3. zastaví službu, přepíše soubory, zaregistruje a spustí ji
-//!   4. udělá zástupce a záznam v Programech a funkcích
+//!   1. stáhne z repozitáře seznam souborů vydání s otisky
+//!   2. porovná s tím, co je na disku (všechno sedí → jen prověří službu)
+//!   3. stáhne, co nesedí, a ověří otisky
+//!   4. zastaví službu, vymění soubory, zaregistruje a spustí ji
+//!   5. udělá zástupce a záznam v Programech a funkcích
 //!
 //! `WinsentSetup.exe /uninstall` = odeber všechno.
 //! `WinsentSetup.exe /repair`    = (re)startuj službu z nainstalovaných
@@ -26,7 +27,8 @@ mod http;
 mod service;
 mod shell;
 
-use std::path::PathBuf;
+use instalace::{vydani, zapis};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Odkud se berou binárky. Veřejný repozitář, takže tester
@@ -36,6 +38,7 @@ const API_HOST: &str = "api.github.com";
 const REPO: &str = "iva-exe/WinSent";
 
 const FILES: &[&str] = &["syswatch.exe", "syswatch-ui.exe"];
+const SETUP: &str = "WinsentSetup.exe";
 
 /// Kroky instalace tak, jak je vidí uživatel v okně.
 const INSTALL_STEPS: &[&str] = &[
@@ -111,6 +114,7 @@ impl Report for ConsoleReport {
 }
 
 fn main() {
+    jen_systemove_knihovny();
     let args: Vec<String> = std::env::args()
         .skip(1)
         .map(|a| a.to_ascii_lowercase())
@@ -238,7 +242,7 @@ fn naplanuj_uklid() {
         return;
     }
     let dir = install_dir();
-    let setup = dir.join("WinsentSetup.exe");
+    let setup = dir.join(SETUP);
     // Uvozovky jen kolem cest, ne kolem celé řádky: `cmd /c` s řádkou,
     // která nezačíná uvozovkou, nic neodstraňuje. Proto raw_arg —
     // `arg` by uvozovkami obalil celý příkaz.
@@ -250,10 +254,12 @@ fn naplanuj_uklid() {
     // Jen CREATE_NO_WINDOW, ne DETACHED_PROCESS: odpojený cmd by neměl
     // konzoli a `ping` by si pak otevřel vlastní okno. Pracovní složka
     // mimo instalaci, jinak by ji cmd držel a `rmdir` by neprošel.
+    // Ne TEMP: `cmd` hledá programy napřed v pracovní složce a `ping.exe`
+    // podstrčený do TEMPu by tu běžel jako správce.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    let _ = std::process::Command::new("cmd.exe")
+    let _ = std::process::Command::new(system32("cmd.exe"))
         .raw_arg(prikaz)
-        .current_dir(std::env::temp_dir())
+        .current_dir(system32(""))
         .creation_flags(CREATE_NO_WINDOW)
         .spawn();
 }
@@ -298,14 +304,68 @@ fn latest_commit() -> Result<String, String> {
     Ok(sha)
 }
 
+/// Dynamicky načítané knihovny taky jen ze System32 (staticky linkované
+/// hlídá `/DEPENDENTLOADFLAG` v build.rs).
+fn jen_systemove_knihovny() {
+    use windows::Win32::System::LibraryLoader::{
+        SetDefaultDllDirectories, LOAD_LIBRARY_SEARCH_SYSTEM32,
+    };
+    // SAFETY: jen nastavuje chování tohohle procesu.
+    unsafe {
+        let _ = SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
+    }
+}
+
+/// Plná cesta k programu Windows.
+///
+/// Nikdy jen jméno: `Command` hledá napřed ve složce, odkud běžíme,
+/// a to jsou u instalátoru Stažené soubory. Cizí `taskkill.exe` vedle
+/// něj by se pustil s právy správce. Cestu dávají Windows, ne proměnná
+/// prostředí, tu si může uživatelský účet přepsat.
+fn system32(jmeno: &str) -> PathBuf {
+    use windows::Win32::System::SystemInformation::GetSystemDirectoryW;
+    let mut buf = [0u16; 260];
+    // SAFETY: buffer má délku, kterou dostane API.
+    let n = unsafe { GetSystemDirectoryW(Some(&mut buf)) } as usize;
+    let dir = if n == 0 || n > buf.len() {
+        r"C:\Windows\System32".to_string()
+    } else {
+        String::from_utf16_lossy(&buf[..n])
+    };
+    if jmeno.is_empty() {
+        PathBuf::from(dir)
+    } else {
+        PathBuf::from(dir).join(jmeno)
+    }
+}
+
+/// Složka podle Windows, ne podle prostředí (viz `system32`).
+fn znama_slozka(id: &windows::core::GUID, nahradni: &str) -> PathBuf {
+    use windows::Win32::System::Com::CoTaskMemFree;
+    use windows::Win32::UI::Shell::{SHGetKnownFolderPath, KF_FLAG_DEFAULT};
+    // SAFETY: řetězec od API se přečte a hned uvolní.
+    unsafe {
+        let Ok(p) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) else {
+            return nahradni.into();
+        };
+        let s = p.to_string();
+        CoTaskMemFree(Some(p.0 as *const _));
+        s.map(PathBuf::from).unwrap_or_else(|_| nahradni.into())
+    }
+}
+
 fn install_dir() -> PathBuf {
-    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-    PathBuf::from(pf).join("Winsent")
+    use windows::Win32::UI::Shell::FOLDERID_ProgramFiles;
+    znama_slozka(&FOLDERID_ProgramFiles, r"C:\Program Files").join("Winsent")
+}
+
+fn program_data() -> PathBuf {
+    use windows::Win32::UI::Shell::FOLDERID_ProgramData;
+    znama_slozka(&FOLDERID_ProgramData, r"C:\ProgramData")
 }
 
 fn start_menu_lnk() -> PathBuf {
-    let pd = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
-    PathBuf::from(pd).join(r"Microsoft\Windows\Start Menu\Programs\Winsent.lnk")
+    program_data().join(r"Microsoft\Windows\Start Menu\Programs\Winsent.lnk")
 }
 
 /// Verze, kterou má nainstalovaná kopie (soubor vedle binárek).
@@ -323,25 +383,22 @@ fn mb(bytes: usize) -> String {
 /// zavře samo, takže co není úspěch, musí skončit chybou.
 fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String> {
     let dir = install_dir();
+    zapis::uklid_odlozene(&dir);
 
     // ── 1. Jaká verze je v repu ────────────────────────────────────
     rep.step(0, "ptám se GitHubu na nejnovější verzi…");
     // Shodná verze sama o sobě neznamená, že aplikace funguje: binárky
     // mohly zmizet, služba mohla zůstat zastavená. Za „nainstalováno"
-    // se považuje až verze + obě binárky na disku.
+    // se považuje až verze + soubory, které sedí s otisky vydání.
     let files_ok = FILES.iter().all(|n| dir.join(n).is_file());
-    let zjisti = || -> Result<(String, String), String> {
+    let zjisti = || -> Result<(String, vydani::Vydani), String> {
         let sha = latest_commit()?;
         let base = format!("/{REPO}/{sha}/release");
-        let version = http::get(RAW_HOST, &format!("{base}/version.txt"), |_| {})
+        let seznam = http::get(RAW_HOST, &format!("{base}/manifest.txt"), |_| {})
             .map_err(|e| format!("{e}"))?;
-        let version = String::from_utf8_lossy(&version).trim().to_string();
-        if version.is_empty() {
-            return Err("server vrátil prázdnou verzi".into());
-        }
-        Ok((base, version))
+        Ok((base, vydani::precti(&String::from_utf8_lossy(&seznam))?))
     };
-    let (base, version) = match zjisti() {
+    let (base, vydani) = match zjisti() {
         Ok(v) => v,
         // Bez GitHubu (offline, firewall, vyčerpaný limit API) se dřív
         // skončilo tady — a zastavená služba zůstala stát, přestože
@@ -369,8 +426,16 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
         }
         Err(e) => return Err(e),
     };
+    let version = vydani.verze.clone();
+    // Stahuje se jen to, co na disku chybí nebo nesedí. Instalátor sám
+    // se mění zřídka a služba ne v každém vydání.
+    let nesedi: Vec<&vydani::Soubor> = vydani
+        .soubory
+        .iter()
+        .filter(|s| !s.sedi_na_disku(&dir))
+        .collect();
     match installed_version() {
-        Some(v) if v == version && files_ok => {
+        Some(v) if v == version && nesedi.is_empty() => {
             // Nic se nestahuje, ale služba se prověří a v případě
             // potřeby nastartuje. Tím je „spusť instalátor znovu"
             // jediná rada, kterou tester kdy potřebuje — opraví to
@@ -383,7 +448,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
                 "Winsent {v} je aktuální a služba běží. Najdeš ho v nabídce Start."
             ));
         }
-        Some(v) if v == version => rep.status(&format!("verze {v} sedí, ale chybí soubory")),
+        Some(v) if v == version => rep.status(&format!("verze {v} sedí, ale soubory ne")),
         Some(v) => rep.status(&format!("nainstalováno {v} → aktualizuji na {version}")),
         None => rep.status(&format!("instaluji {version}")),
     }
@@ -392,9 +457,9 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
     // Nejdřív se stáhne všechno, teprve pak se sahá na disk: když
     // spadne síť uprostřed, zůstane funkční stará instalace.
     rep.step(1, "stahuji…");
-    let mut payload = Vec::new();
-    for (i, name) in FILES.iter().enumerate() {
-        let name = *name;
+    let mut payload: Vec<(&vydani::Soubor, Vec<u8>)> = Vec::new();
+    for (i, soubor) in nesedi.iter().enumerate() {
+        let name = soubor.jmeno.as_str();
         // Průběžné hlášení po 256 KiB — každý blok zvlášť by okno
         // budil stokrát za sekundu bez jediné nové informace.
         let mut last = 0usize;
@@ -405,17 +470,17 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
             }
         })
         .map_err(|e| format!("{name}: {e}"))?;
-        // Každý PE soubor začíná „MZ". Když dorazí HTML s chybou nebo
-        // půlka souboru, pozná se to tady — ne až při spuštění.
-        if data.len() < 100_000 || &data[..2] != b"MZ" {
+        // Půlka souboru, chybová stránka nebo cokoli změněného cestou se
+        // pozná tady, ne až při spuštění.
+        if !soubor.sedi(&data) {
             return Err(format!(
-                "{name} se stáhl poškozený ({} B) — zkus to za chvíli znovu",
+                "{name} nesouhlasí s otiskem vydání ({} B) — zkus to za chvíli znovu",
                 data.len()
             ));
         }
         rep.status(&format!("{name} — {}", mb(data.len())));
-        rep.progress(Some((i + 1) as f32 / FILES.len() as f32 * 0.5));
-        payload.push((name, data));
+        rep.progress(Some((i + 1) as f32 / nesedi.len() as f32 * 0.5));
+        payload.push((soubor, data));
     }
 
     // ── 3. Zápis na disk ───────────────────────────────────────────
@@ -423,7 +488,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
     rep.progress(None);
     service::stop_and_wait()?;
     // Běžící okno aplikace drží vlastní .exe zamčený.
-    let _ = std::process::Command::new("taskkill.exe")
+    let _ = std::process::Command::new(system32("taskkill.exe"))
         .args(["/IM", "syswatch-ui.exe", "/F"])
         .output();
     std::thread::sleep(std::time::Duration::from_millis(500));
@@ -435,8 +500,9 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
     rep.step(3, "zapisuji do Program Files…");
     let outcome = write_payload(&dir, &payload, &version);
 
-    let total_kb = match outcome {
-        Ok(kb) => kb,
+    let total_kb = (vydani.soubory.iter().map(|s| s.velikost).sum::<u64>() / 1024) as u32;
+    match outcome {
+        Ok(()) => {}
         Err(e) => {
             rep.status("instalace selhala — vracím službu do běhu…");
             let back = service::install(&dir.join("syswatch.exe"))
@@ -448,7 +514,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
                 ),
             });
         }
-    };
+    }
 
     // ── 4. Služba a zápisy do systému ──────────────────────────────
     rep.step(4, "registruji a spouštím službu…");
@@ -461,7 +527,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
     if let Err(e) = shell::create_shortcut(&dir.join("syswatch-ui.exe"), &start_menu_lnk()) {
         rep.status(&format!("zástupce se nepodařilo vytvořit: {e}"));
     }
-    if let Err(e) = shell::register_uninstall(&dir.join("WinsentSetup.exe"), &dir, &version, total_kb)
+    if let Err(e) = shell::register_uninstall(&dir.join(SETUP), &dir, &version, total_kb)
     {
         rep.status(&format!("záznam v Programech a funkcích: {e}"));
     }
@@ -474,53 +540,21 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
     ))
 }
 
-/// Přepíše binárky a verzi. Vrací celkovou velikost v KiB pro záznam
-/// v Programech a funkcích.
+/// Vymění soubory a zapíše verzi.
+///
+/// Mezi soubory je i instalátor sám: aplikace ho odsud pouští na
+/// aktualizaci i opravu a odinstalace přes Programy a funkce taky.
 fn write_payload(
-    dir: &std::path::Path,
-    payload: &[(&str, Vec<u8>)],
+    dir: &Path,
+    payload: &[(&vydani::Soubor, Vec<u8>)],
     version: &str,
-) -> Result<u32, String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("nelze vytvořit {}: {e}", dir.display()))?;
-    let mut total_kb = 0u32;
-    for (name, data) in payload {
-        write_retry(&dir.join(name), data)?;
-        total_kb += (data.len() / 1024) as u32;
-    }
+) -> Result<(), String> {
+    zapis::vymen(dir, payload, 20)?;
     // Verze se zapisuje až nakonec: kdyby zápis binárek selhal,
     // zůstane u nich sedět stará verze a příští spuštění instalátoru
     // je opraví. Nová verze u starých souborů by opravu zablokovala.
-    write_retry(&dir.join("version.txt"), version.as_bytes())?;
-
-    // Instalátor si uloží kopii vedle aplikace — odinstalace přes
-    // Programy a funkce pak funguje i po smazání staženého souboru.
-    let setup_dst = dir.join("WinsentSetup.exe");
-    if let Ok(me) = std::env::current_exe() {
-        if me != setup_dst {
-            let _ = std::fs::copy(&me, &setup_dst);
-        }
-    }
-    Ok(total_kb)
-}
-
-/// Zápis s několika pokusy.
-///
-/// Správce služeb hlásí „zastaveno" ve chvíli, kdy to služba ohlásí —
-/// proces ale ještě chvíli dobíhá a drží vlastní .exe zamčený. Jedno
-/// selhání by přitom znamenalo přerušenou instalaci se zastavenou
-/// službou, takže pár sekund trpělivosti je tu jednoznačně levnější.
-fn write_retry(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
-    let mut last = String::new();
-    for _ in 0..20 {
-        match std::fs::write(path, data) {
-            Ok(()) => return Ok(()),
-            Err(e) => {
-                last = e.to_string();
-                std::thread::sleep(std::time::Duration::from_millis(250));
-            }
-        }
-    }
-    Err(format!("nelze zapsat {}: {last}", path.display()))
+    let p = dir.join("version.txt");
+    std::fs::write(&p, version).map_err(|e| format!("nelze zapsat {}: {e}", p.display()))
 }
 
 /// Spustí aplikaci pod přihlášeným uživatelem.
@@ -528,8 +562,10 @@ fn write_retry(path: &std::path::Path, data: &[u8]) -> Result<(), String> {
 /// Instalátor běží jako správce, ale aplikace musí běžet pod běžným
 /// uživatelem (SPEC 2.1). Explorer je spuštěný pod ním, takže
 /// spuštění „přes něj" práva vrátí na normální úroveň.
-fn launch_ui(dir: &std::path::Path) {
-    let _ = std::process::Command::new("explorer.exe")
+fn launch_ui(dir: &Path) {
+    // explorer.exe leží o složku výš než System32.
+    let windows = system32("");
+    let _ = std::process::Command::new(windows.parent().unwrap_or(&windows).join("explorer.exe"))
         .arg(dir.join("syswatch-ui.exe"))
         .spawn();
 }
@@ -556,7 +592,7 @@ fn do_repair(rep: &mut dyn Report) -> Result<String, String> {
 
 fn do_uninstall(rep: &mut dyn Report) -> Result<String, String> {
     rep.step(0, "zavírám aplikaci a zastavuji službu…");
-    let _ = std::process::Command::new("taskkill.exe")
+    let _ = std::process::Command::new(system32("taskkill.exe"))
         .args(["/IM", "syswatch-ui.exe", "/F"])
         .output();
     service::stop_and_wait()?;
@@ -568,7 +604,7 @@ fn do_uninstall(rep: &mut dyn Report) -> Result<String, String> {
     // ETW sessions přežijí konec procesu — bez tohohle by po
     // odinstalaci zůstaly viset v systému.
     for s in ["syswatch-rt", "syswatch-blackbox"] {
-        let _ = std::process::Command::new("logman.exe")
+        let _ = std::process::Command::new(system32("logman.exe"))
             .args(["stop", s, "-ets"])
             .output();
     }
@@ -588,9 +624,10 @@ fn do_uninstall(rep: &mut dyn Report) -> Result<String, String> {
         let _ = std::fs::remove_file(PathBuf::from(appdata).join("Winsent").join("autostart-init"));
     }
 
-    for name in FILES.iter().chain(["version.txt", "WinsentSetup.exe"].iter()) {
+    for name in FILES.iter().chain(["version.txt", SETUP].iter()) {
         let _ = std::fs::remove_file(dir.join(name));
     }
+    zapis::uklid_odlozene(&dir);
     let _ = std::fs::remove_dir(&dir);
     // Kopie instalátoru v Program Files smazat nejde, když odinstalace
     // běží právě z ní (Programy a funkce). Dosmaže ji úklid po skončení.
@@ -598,8 +635,7 @@ fn do_uninstall(rep: &mut dyn Report) -> Result<String, String> {
         UKLID_PO_KONCI.store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    let data = std::env::var("ProgramData").unwrap_or_else(|_| r"C:\ProgramData".into());
-    let data = PathBuf::from(data).join("syswatch");
+    let data = program_data().join("syswatch");
     Ok(format!(
         "Winsent je odebraný.\n\
          Nasbíraná data zůstala v {} — jsou tvoje, smaž je ručně, pokud je nechceš.",

@@ -7,6 +7,7 @@
 	// (hostitel soubor nikdy nespouští; bez IDE ho ukáže v Průzkumníku).
 	import { invoke } from '@tauri-apps/api/core';
 	import { ChevronRight, Folder, FolderOpen, File, Link2 } from 'lucide-svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import DevStrom from './DevStrom.svelte';
 	import SymIkona from '$lib/SymIkona.svelte';
 	import { symbolSouboru } from '$lib/symboly.js';
@@ -101,7 +102,7 @@
 	{#if chybaSouboru}
 		<div class="t-info err" style:padding-left="{odsazeni + 18}px">{chybaSouboru}</div>
 	{/if}
-	<ul class="t">
+	<ul class="t" in:rozbal={{ ms: hloubka ? 200 : 0, od: 22 }}>
 		{#each data.nodes as n (n.id ?? `f:${n.name}`)}
 			{@const otevrena = n.dir && rozbalene.has(n.id)}
 			<li>
@@ -128,7 +129,10 @@
 						{/if}
 					</button>
 					{#if otevrena}
-						<DevStrom {projektId} uzel={n.id} hloubka={hloubka + 1} cesta={`${cesta}${n.name}\\`} />
+						<!-- Otevírá se až seznam uvnitř, jakmile dorazí. -->
+						<div out:rozbal>
+							<DevStrom {projektId} uzel={n.id} hloubka={hloubka + 1} cesta={`${cesta}${n.name}\\`} />
+						</div>
 					{/if}
 				{:else}
 					{#snippet obsah()}

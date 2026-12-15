@@ -1,4 +1,8 @@
-//! Zvednutí zastavené služby z UI.
+//! Spuštění nainstalovaného instalátoru z UI: oprava služby (`/repair`)
+//! a aktualizace (`/quiet`). Vždycky jen kopie v Program Files, kam bez
+//! práv správce nikdo nezapíše.
+//!
+//! K opravě:
 //!
 //! Služba se může ocitnout v klidu i bez pádu — stačí ruční „stop"
 //! ve Správci služeb nebo přerušená aktualizace. Automatické akce
@@ -32,32 +36,31 @@ use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 pub enum Error {
     #[error("instalátor jsem nenašel ({0}) — spusť WinsentSetup.exe ručně")]
     NotFound(String),
+    #[error("k tomuhle je potřeba souhlas správce a ten nepřišel")]
+    Odmitnuto,
     #[error("instalátor se nepodařilo spustit: {0}")]
     Spawn(String),
 }
 
 /// Kopie instalátoru, kterou si sám položil vedle aplikace.
 fn setup_path() -> std::path::PathBuf {
-    let pf = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
-    std::path::PathBuf::from(pf)
-        .join("Winsent")
-        .join("WinsentSetup.exe")
+    crate::install_dir().join("WinsentSetup.exe")
 }
 
-/// Pustí instalátor v opravném režimu a hned se vrátí. Na výsledek se
-/// nečeká — pozná se sám na sobě: až služba naběhne, ukazatel v hlavičce
-/// se rozsvítí při nejbližším pollu.
+/// Pustí instalátor s `prepinac` a hned se vrátí. Na výsledek se nečeká:
+/// po opravě se ukazatel v hlavičce rozsvítí při nejbližším pollu, při
+/// aktualizaci instalátor tohle okno zavře a pustí nové.
 ///
 /// Přes `ShellExecuteExW`, ne `CreateProcess`: jen ten respektuje
 /// manifest s požadavkem na práva správce, takže výzvu UAC zobrazí
 /// Windows samy a v obvyklé podobě.
-pub fn launch() -> Result<(), Error> {
+pub fn launch(prepinac: &str) -> Result<(), Error> {
     let exe = setup_path();
     if !exe.is_file() {
         return Err(Error::NotFound(exe.display().to_string()));
     }
     let wexe = HSTRING::from(exe.to_string_lossy().as_ref());
-    let wargs = HSTRING::from("/repair");
+    let wargs = HSTRING::from(prepinac);
     let wdir = exe
         .parent()
         .map(|p| HSTRING::from(p.to_string_lossy().as_ref()));
@@ -78,6 +81,11 @@ pub fn launch() -> Result<(), Error> {
 
     // SAFETY: struktura je vyplněná dle kontraktu API a řetězce žijí
     // po celou dobu volání.
-    unsafe { ShellExecuteExW(&mut info).map_err(|e| Error::Spawn(format!("{e}")))? };
-    Ok(())
+    unsafe { ShellExecuteExW(&mut info) }.map_err(|e| {
+        if e.code() == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() {
+            Error::Odmitnuto
+        } else {
+            Error::Spawn(format!("{e}"))
+        }
+    })
 }

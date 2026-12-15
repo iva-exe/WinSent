@@ -1,6 +1,6 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "syswatch",
+  "productName": "Winsent",
   "version": "0.1.0",
   "identifier": "cz.hexel.syswatch",
   "build": {
@@ -31,6 +31,8 @@
     }
   },
   "bundle": {
-    "active": false
+    "active": false,
+    "publisher": "Winsent",
+    "copyright": "© Winsent"
   }
 }

@@ -15,6 +15,7 @@
 	// Pravidlo ze SPEC 15.2: nikdy nepředstírat číslo, které nemáme —
 	// u teploty se vždy ukazuje zdroj, jinak se řekne, že chybí.
 	import { onMount, tick as nextTick } from 'svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import { invoke } from '@tauri-apps/api/core';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -971,7 +972,7 @@
 							</p>
 						{/if}
 						{#if open}
-							<ul class="parts-list">
+							<ul class="parts-list" transition:rozbal>
 								{#each parts as m, mi (mi + ":" + (m.hardware_id ?? m.key))}
 									<li class:bad={m.problem_code}>
 										<span class="p-name">{m.name}</span>

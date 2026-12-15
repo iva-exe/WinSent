@@ -13,6 +13,7 @@
 	// s vysvětlením. Zelená NIKDY tam, kde vynucení není: falešný
 	// pocit ochrany je horší než žádný.
 	import { onMount } from 'svelte';
+	import { rozbal } from '$lib/rozbal.js';
 	import { invoke } from '@tauri-apps/api/core';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { ochranaRadky } from '$lib/protection.js';
@@ -387,7 +388,7 @@
 					<!-- Seznam je vizuálně vnořený do kategorie nad ním: odsazený
 					     z obou stran a s linkou vlevo. Bez toho karty splývaly
 					     s hlavičkou a nebylo poznat, kde kategorie končí. -->
-					<div class="cap-body">
+					<div class="cap-body" transition:rozbal>
 				{#each g.items as p (g.cap + p.key)}
 					{@const okey = g.cap + p.key}
 					{@const open = openVersions.has(okey)}
@@ -461,6 +462,7 @@
 						<!-- Klíč nese i pořadí: dvakrát stejný klíč ve {#each}
 						     je v produkci tvrdá chyba, která zabije překreslování
 						     celé stránky. -->
+						<div transition:rozbal>
 						{#each p.versions.slice(1) as v, vi (vi + ':' + v.app)}
 							<article class="item slim ver-row">
 								<div class="info">
@@ -474,6 +476,7 @@
 								</div>
 							</article>
 						{/each}
+						</div>
 					{/if}
 				{/each}
 					</div>

@@ -16,6 +16,9 @@ fn main() {
     res.set("FileDescription", "Winsent — systémový monitor");
     res.set("ProductName", "Winsent");
     res.set("CompanyName", "Winsent");
+    res.set("InternalName", "syswatch");
+    res.set("OriginalFilename", "syswatch.exe");
+    res.set("LegalCopyright", "© Winsent");
     // Selhání kompilace resource nesmí zabít build (např. bez rc.exe) —
     // binárka pak jen nemá ikonu.
     if let Err(e) = res.compile() {
