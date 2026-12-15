@@ -158,8 +158,8 @@
 		if (sit)
 			return {
 				id: 'anycast',
-				jmeno: 'Sítě bez jednoho místa',
-				pozn: 'Cloudflare a podobné odpovídají z mnoha měst naráz. Data jdou z pobočky nejblíž k tobě, ale ze které, se z adresy poznat nedá.',
+				jmeno: sit,
+				pozn: 'Tyhle sítě mají jednu IP adresu na stovkách serverů po celém světě naráz a ozve se ten nejblíž k tobě. Který to byl, z adresy poznat nejde, takže na mapě není kam je dát.',
 				bod: null,
 				sit
 			};
@@ -183,6 +183,12 @@
 			b.tx += s.tx;
 			b.zive ||= !s.drive;
 			b.spoje.push(kde.sit ? { ...s, sit: kde.sit } : s);
+		}
+		// Jména těch sítí řeknou víc než jakýkoli společný název.
+		const a = m.get('anycast');
+		if (a) {
+			const site = [...new Set(a.spoje.map((s) => s.sit))].sort();
+			a.jmeno = new Intl.ListFormat('cs').format(site);
 		}
 		return [...m.values()].sort((a, b) => b.zive - a.zive || b.rx + b.tx - a.rx - a.tx);
 	});
@@ -241,6 +247,12 @@
 			if (r) popisky.push(r);
 			return { ...b, c, tece, volno: !!r, vlevo: !!r && r[0] < p[0], r: 3 + Math.min(5, Math.log10(1 + b.rx + b.tx) * 0.8) };
 		});
+	});
+	// Aplikace v panelu, u které jsou vidět všechny servery, ne jen pár.
+	let rozbalene = $state(null);
+	$effect(() => {
+		vybrane;
+		rozbalene = null;
 	});
 	const detail = $derived.by(() => {
 		const b = vybrane === 'tady' ? tady : mista.find((x) => x.id === vybrane);
@@ -350,6 +362,7 @@
 
 	// ── lupa a posun ──
 	let obal = $state();
+	let panel = $state();
 	function nastav(novaLupa, [x, y]) {
 		const l = Math.min(14, Math.max(1, novaLupa));
 		const pom = l / lupa;
@@ -368,6 +381,11 @@
 		if (!obal) return;
 		// Svelte věší wheel pasivně, posun stránky by pak nešel zastavit.
 		const kolo = (e) => {
+			// Nad panelem kolečko posouvá jeho seznam, mapa se nehne.
+			if (panel?.contains(e.target)) {
+				if (panel.scrollHeight <= panel.clientHeight) e.preventDefault();
+				return;
+			}
 			e.preventDefault();
 			const o = obal.getBoundingClientRect();
 			nastav(lupa * Math.exp(-e.deltaY * 0.0016), [e.clientX - o.left, e.clientY - o.top]);
@@ -515,7 +533,7 @@
 	{/if}
 
 	{#if detail}
-		<aside>
+		<aside bind:this={panel}>
 			<header>
 				<div>
 					<h2>{detail.jmeno}</h2>
@@ -551,8 +569,16 @@
 							{/if}
 						</button>
 						<p class="servery value-mono">
-							{#each p.servery.slice(0, 5) as s (s.id)}<span class:drive={s.drive}>{s.text}</span>{/each}
-							{#if p.servery.length > 5}<span>a další {p.servery.length - 5}</span>{/if}
+							{#each rozbalene === p.app.identity_key ? p.servery : p.servery.slice(0, 5) as s (s.id)}<span class:drive={s.drive}>{s.text}</span>{/each}
+							{#if p.servery.length > 5}
+								<button
+									class="dalsi"
+									onclick={() =>
+										(rozbalene = rozbalene === p.app.identity_key ? null : p.app.identity_key)}
+								>
+									{rozbalene === p.app.identity_key ? 'sbalit' : `ukázat všech ${p.servery.length}`}
+								</button>
+							{/if}
 						</p>
 					</li>
 				{/each}
@@ -816,6 +842,7 @@
 		width: 300px;
 		max-height: calc(100% - 64px);
 		overflow-y: auto;
+		overscroll-behavior: contain;
 		padding: 12px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
@@ -896,6 +923,22 @@
 	aside li.drive :global(img) {
 		filter: grayscale(0.8);
 		opacity: 0.6;
+	}
+	aside .servery .dalsi {
+		width: auto;
+		padding: 2px 0;
+		border: none;
+		background: none;
+		font: inherit;
+		color: var(--text-faint);
+		text-align: left;
+		text-decoration: underline;
+		text-underline-offset: 2px;
+		cursor: pointer;
+	}
+	aside .servery .dalsi:hover {
+		background: none;
+		color: var(--text);
 	}
 	.servery .drive {
 		color: #85858e;
