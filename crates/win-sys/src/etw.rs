@@ -271,15 +271,83 @@ pub fn start_blackbox(name: &str, etl_path: &str) -> Result<Session, Error> {
     )
 }
 
-/// Součty bajtů per PID: (přijato, odesláno). Bere se přes
+/// Součty bajtů per PID: (přijato, odesláno).
+pub type NetTotalsByPid = std::collections::HashMap<u32, (u64, u64)>;
+
+/// Kam proces mluví: PID, protějšek a jeho port (0 = efemerní, tedy
+/// náhodný port klienta, který nic neříká a jen by štěpil součty).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct NetKey {
+    pub pid: u32,
+    pub remote: std::net::IpAddr,
+    pub port: u16,
+}
+
+/// Součty bajtů per protějšek: (přijato, odesláno). Bere se přes
 /// `Consumer::take_net()` — mapa se vymění za prázdnou, takže drží
 /// vždy jen data od posledního odběru a nemá jak růst donekonečna.
-pub type NetTotalsByPid = std::collections::HashMap<u32, (u64, u64)>;
+pub type NetTotals = std::collections::HashMap<NetKey, (u64, u64)>;
+
+/// Od tohohle portu výš jsou porty náhodně přidělené (výchozí rozsah
+/// Windows i IANA).
+const EFEMERNI_OD: u16 = 49152;
+
+/// Protějšek z payloadu Kernel-Network: PID u32, size u32, daddr, saddr
+/// (4 nebo 16 bajtů v síťovém pořadí), dport u16, sport u16.
+///
+/// `daddr` je u TCP vždycky protější strana, u přijatého UDP na to ale
+/// spoléhat nejde. Když je `daddr` adresa téhle sítě a `saddr` veřejná,
+/// protějšek je ta veřejná.
+fn protejsek(data: &[u8], v6: bool) -> Option<(std::net::IpAddr, u16)> {
+    use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+    let n = if v6 { 16 } else { 4 };
+    if data.len() < 8 + 2 * n + 4 {
+        return None;
+    }
+    let adresa = |od: usize| -> IpAddr {
+        if v6 {
+            let b: [u8; 16] = data[od..od + 16].try_into().unwrap();
+            // ::ffff:a.b.c.d je IPv4 — jinak by tentýž server měl dva řádky.
+            let a = Ipv6Addr::from(b);
+            a.to_ipv4_mapped().map_or(IpAddr::V6(a), IpAddr::V4)
+        } else {
+            let b: [u8; 4] = data[od..od + 4].try_into().unwrap();
+            IpAddr::V4(Ipv4Addr::from(b))
+        }
+    };
+    let port = |od: usize| u16::from_be_bytes([data[od], data[od + 1]]);
+    let (d, s) = (adresa(8), adresa(8 + n));
+    let (dp, sp) = (port(8 + 2 * n), port(8 + 2 * n + 2));
+    let (a, p) = if !verejna(d) && verejna(s) { (s, sp) } else { (d, dp) };
+    Some((a, if p >= EFEMERNI_OD { 0 } else { p }))
+}
+
+/// Adresa na internetu (ne tenhle počítač, místní síť ani multicast).
+fn verejna(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(a) => {
+            !(a.is_private()
+                || a.is_loopback()
+                || a.is_link_local()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || a.is_broadcast())
+        }
+        std::net::IpAddr::V6(a) => {
+            let s = a.segments()[0];
+            !(a.is_loopback()
+                || a.is_unspecified()
+                || a.is_multicast()
+                || (0xfe80..=0xfebf).contains(&s)
+                || (0xfc00..=0xfdff).contains(&s))
+        }
+    }
+}
 
 /// Kontext konzumenta předávaný do C callbacku.
 struct ConsumerCtx {
     tx: Sender<ProcEvent>,
-    net: std::sync::Mutex<NetTotalsByPid>,
+    net: std::sync::Mutex<NetTotals>,
 }
 
 /// SAFETY: volá ETW runtime; record je platný po dobu callbacku.
@@ -291,7 +359,7 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
     let Some(ctx) = ctx.as_ref() else { return };
     if record.EventHeader.ProviderId == KERNEL_NETWORK {
         // Datové události TCP/UDP v4/v6: payload začíná PID (u32)
-        // a size (u32) — víc z něj nečteme (kam a kolik, ne co).
+        // a size (u32), za nimi adresy a porty (kam a kolik, ne co).
         // ID dle manifestu: 10/26 TCP send, 11/27 TCP recv,
         // 42/58 UDP send, 43/59 UDP recv.
         let id = record.EventHeader.EventDescriptor.Id;
@@ -309,8 +377,14 @@ unsafe extern "system" fn on_event(record: *mut EVENT_RECORD) {
         }
         let pid = u32::from_le_bytes(data[0..4].try_into().unwrap());
         let size = u32::from_le_bytes(data[4..8].try_into().unwrap()) as u64;
+        let v6 = matches!(id, 26 | 27 | 58 | 59);
+        // Bez adresy (zkrácený payload) se bajty neztratí, jen se neví kam.
+        let (remote, port) = protejsek(data, v6).unwrap_or((
+            std::net::IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            0,
+        ));
         let mut net = ctx.net.lock().expect("net totals lock");
-        let e = net.entry(pid).or_insert((0, 0));
+        let e = net.entry(NetKey { pid, remote, port }).or_insert((0, 0));
         if recv {
             e.0 += size;
         } else {
@@ -366,11 +440,11 @@ pub struct Consumer {
 }
 
 impl Consumer {
-    /// Odebere nasčítané síťové bajty per PID od minulého volání.
+    /// Odebere nasčítané síťové bajty per protějšek od minulého volání.
     /// Mapa se vymění za prázdnou. Vrací BAJTY za uplynulý interval,
     /// ne B/s — dělení časem patří volajícímu, protože smyčka sampleru
     /// neběží pořád stejně rychle (burst 10 Hz po záseku).
-    pub fn take_net(&self) -> NetTotalsByPid {
+    pub fn take_net(&self) -> NetTotals {
         let mut net = self._ctx.net.lock().expect("net totals lock");
         std::mem::take(&mut *net)
     }
@@ -396,7 +470,7 @@ pub fn consume(session_name: &str) -> Result<(Receiver<ProcEvent>, Consumer), Er
     let (tx, rx) = std::sync::mpsc::channel();
     let mut ctx = Box::new(ConsumerCtx {
         tx,
-        net: std::sync::Mutex::new(NetTotalsByPid::new()),
+        net: std::sync::Mutex::new(NetTotals::new()),
     });
 
     let mut wname: Vec<u16> = session_name
@@ -459,4 +533,47 @@ fn now_unix() -> i64 {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn v4(d: [u8; 4], s: [u8; 4], dp: u16, sp: u16) -> Vec<u8> {
+        let mut b = vec![0u8; 8];
+        b.extend(d);
+        b.extend(s);
+        b.extend(dp.to_be_bytes());
+        b.extend(sp.to_be_bytes());
+        b
+    }
+
+    #[test]
+    fn protejsek_je_ten_venku() {
+        let ja = [192, 168, 1, 5];
+        let server = [142, 250, 180, 14];
+        let chci = Some(("142.250.180.14".parse().unwrap(), 443));
+        assert_eq!(protejsek(&v4(server, ja, 443, 51000), false), chci);
+        // Přijaté UDP může mít strany prohozené.
+        assert_eq!(protejsek(&v4(ja, server, 51000, 443), false), chci);
+        // Místní síť: platí daddr, náhodný port klienta se zahodí.
+        assert_eq!(
+            protejsek(&v4([192, 168, 1, 9], ja, 60000, 445), false),
+            Some(("192.168.1.9".parse().unwrap(), 0))
+        );
+        assert_eq!(protejsek(&[0; 12], false), None);
+    }
+
+    #[test]
+    fn protejsek_v6_i_mapovana_v4() {
+        let mut b = vec![0u8; 8];
+        b.extend("::ffff:8.8.8.8".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        b.extend("fe80::1".parse::<std::net::Ipv6Addr>().unwrap().octets());
+        b.extend(53u16.to_be_bytes());
+        b.extend(50000u16.to_be_bytes());
+        assert_eq!(
+            protejsek(&b, true),
+            Some(("8.8.8.8".parse().unwrap(), 53))
+        );
+    }
 }

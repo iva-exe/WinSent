@@ -360,6 +360,69 @@ fn query_network() -> Result<Vec<core_types::proc::AppNetRow>, String> {
     roura::volej(|| ipc::client::query_network()).map_err(|e| e.to_string())
 }
 
+/// Nejnáročnější aplikace v čase (sekce na ose grafu v Tasks).
+#[derive(Debug, Serialize)]
+struct TopHistoryDto {
+    /// (identity_key, jméno); body na ně ukazují indexem.
+    aplikace: Vec<(String, String)>,
+    body: Vec<(i64, u32, f32)>,
+}
+
+#[tauri::command(async)]
+fn query_top_history(from: i64, to: i64) -> Result<TopHistoryDto, String> {
+    roura::volej(|| ipc::client::query_top_history(from, to))
+        .map(|(aplikace, body)| TopHistoryDto { aplikace, body })
+        .map_err(|e| e.to_string())
+}
+
+/// Provoz aplikace po deseti sekundách (sloupcový graf v Network).
+#[derive(Debug, Serialize)]
+struct NetHistoryDto {
+    od: i64,
+    body: Vec<(i64, u64, u64)>,
+}
+
+#[tauri::command(async)]
+fn query_net_history(identity_key: String, from: i64, to: i64) -> Result<NetHistoryDto, String> {
+    roura::volej(|| ipc::client::query_net_history(identity_key.clone(), from, to))
+        .map(|(od, body)| NetHistoryDto { od, body })
+        .map_err(|e| e.to_string())
+}
+
+/// S kým aplikace v úseku mluvila a kolik přenesla.
+#[tauri::command(async)]
+fn query_net_detail(
+    identity_key: String,
+    from: i64,
+    to: i64,
+) -> Result<Vec<core_types::proc::NetCilRow>, String> {
+    roura::volej(|| ipc::client::query_net_detail(identity_key.clone(), from, to))
+        .map_err(|e| e.to_string())
+}
+
+/// Aplikace, které od `from` něco stáhly nebo odeslaly.
+#[tauri::command(async)]
+fn query_net_apps(from: i64) -> Result<Vec<core_types::proc::NetAppDen>, String> {
+    roura::volej(|| ipc::client::query_net_apps(from)).map_err(|e| e.to_string())
+}
+
+/// Zátěž jedné aplikace v čase (Programs → Náhled procesů).
+#[tauri::command(async)]
+fn query_app_history(
+    identity_key: String,
+    from: i64,
+    to: i64,
+) -> Result<Vec<core_types::proc::AppPoint>, String> {
+    roura::volej(|| ipc::client::query_app_history(identity_key.clone(), from, to))
+        .map_err(|e| e.to_string())
+}
+
+/// Identity, které od `from` běžely, a kdy naposledy.
+#[tauri::command(async)]
+fn query_recent_apps(from: i64) -> Result<Vec<(String, i64)>, String> {
+    roura::volej(|| ipc::client::query_recent_apps(from)).map_err(|e| e.to_string())
+}
+
 /// Svazky + zdraví disků (v4C).
 #[derive(Debug, Serialize)]
 struct VolumesDto {
@@ -1857,6 +1920,12 @@ fn main() {
             query_hardware,
             query_displays,
             query_network,
+            query_top_history,
+            query_net_history,
+            query_net_detail,
+            query_net_apps,
+            query_app_history,
+            query_recent_apps,
             query_connection,
             query_security,
             query_users,

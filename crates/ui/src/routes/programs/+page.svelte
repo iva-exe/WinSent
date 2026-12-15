@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Programs (v4, SPEC kap. 5): inventář aplikací + mapa souborů.
 	// Seznam vlevo, detail s mapou vpravo. Každá cesta nese zdroj +
 	// confidence — guess je tečkovaně (nikdy netvrdit, co jen hádáme).
@@ -21,12 +22,15 @@
 		ExternalLink,
 		ShieldCheck,
 		PackageX,
-		Eraser
+		Eraser,
+		History,
+		FolderOpen
 	} from 'lucide-svelte';
 	import SystemBadge from '$lib/SystemBadge.svelte';
 	import { roleProSoubor, systemPathInfo, titulek } from '$lib/mandatory.js';
 	import { infoProgramu, odinstalace, patriWindows } from '$lib/programy.js';
 	import AppIcon from '$lib/AppIcon.svelte';
+	import NahledProcesu from '$lib/NahledProcesu.svelte';
 
 	// Popisek štítku „součást Windows" v Programs — mluví o tom, co se
 	// tady s položkou dá dělat.
@@ -247,7 +251,16 @@
 		return new Date(ts * 1000).toLocaleDateString('cs-CZ');
 	}
 
+	// Pravý panel místo souborů ukazuje grafy zátěže programu
+	// (pravý klik → Náhled procesů).
+	let nahled = $state(false);
+	// identity_key → kdy naposledy běžel; jen posledních 24 hodin.
+	let nedavno = $state.raw(new Map());
+
 	async function load() {
+		invoke('query_recent_apps', { from: Math.floor(Date.now() / 1000) - 86400 })
+			.then((r) => (nedavno = new Map(r)))
+			.catch(() => {});
 		try {
 			apps = await invoke('query_apps');
 			loadError = '';
@@ -266,7 +279,8 @@
 		}
 	}
 
-	async function select(a) {
+	async function select(a, graf = false) {
+		nahled = graf;
 		selected = a;
 		map = [];
 		try {
@@ -398,6 +412,12 @@
 					disabled: !odin.smi,
 					hint: odin.kratce,
 					run: () => askUninstall(a)
+				},
+				{
+					label: 'Náhled procesů',
+					icon: 'graf',
+					hint: run || nedavno.has(a.identity_key) ? '' : 'za 24 h neběžel',
+					run: () => select(a, true)
 				},
 				run
 					? {
@@ -634,7 +654,7 @@
 <div class="page">
 	<header class="head">
 		<h1>Programs</h1>
-		<div class="seg">
+		<div class="seg" use:posuvne>
 			<button class:active={segment === 'all'} onclick={() => (segment = 'all')}>
 				Vše <i>{apps.length}</i>
 			</button>
@@ -673,7 +693,7 @@
 		<p class="empty">Nelze načíst inventář: {loadError}</p>
 	{:else}
 		<div class="cols">
-			<ul class="list">
+			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 				<!-- Prázdné zobrazení musí říct, že je prázdné. Bez toho
 				     vypadá přepnutí na segment bez položek stejně jako
 				     rozbité tlačítko. -->
@@ -730,6 +750,16 @@
 									</span>
 									<span class="row-pub">{a.publisher ?? '—'}</span>
 								</span>
+								{#if run > 0 || nedavno.has(a.identity_key)}
+									<span
+										class="nedavno"
+										title={run > 0
+											? 'běží'
+											: `naposledy běžel ${new Date(nedavno.get(a.identity_key) * 1000).toLocaleString('cs-CZ')}`}
+									>
+										<History size={13} />
+									</span>
+								{/if}
 								{#if run > 0}
 									<span class="run-dot" title="{run} běžících procesů">{run}</span>
 								{/if}
@@ -819,6 +849,12 @@
 							{/if}
 						{/if}
 					</div>
+					{#if nahled}
+						<button class="zpet" onclick={() => (nahled = false)}>
+							<FolderOpen size={14} /> Zpět na soubory
+						</button>
+						<NahledProcesu klic={selected.identity_key} />
+					{:else}
 					<!-- Co je program zač a proč tu případně chybí
 					     Odinstalovat. U Windows to říká už štítek
 					     v nadpisu, tam se věta neopakuje. -->
@@ -872,6 +908,7 @@
 							štítek = zdroj informace · <span class="lg-guess">tečkovaně</span> = odhad
 							(heuristika) — MSI/MSIX je jistota, registry vysoká jistota
 						</p>
+					{/if}
 					{/if}
 				{/if}
 			</section>
@@ -1558,6 +1595,30 @@
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
+	}
+	/* Nevýrazné schválně: je to poznámka, ne stav. */
+	.nedavno {
+		display: inline-grid;
+		flex: none;
+		color: var(--text-faint);
+	}
+	.zpet {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		margin-bottom: 10px;
+		padding: 4px 10px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		background: var(--surface);
+		color: var(--text-dim);
+		font: inherit;
+		font-size: var(--fs-sm);
+		cursor: pointer;
+	}
+	.zpet:hover {
+		color: var(--text);
+		border-color: var(--border-strong);
 	}
 	.run-dot {
 		font-family: var(--font-mono);

@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dlaždice ze sekcí Files a Vyhledávání — místo na discích a index.
 	//
 	// Klik na řádek otevře cestu v Průzkumníku. Mazat se odsud nedá:
@@ -146,7 +147,7 @@
 	</ul>
 {:else if typ === 'velke'}
 	{#if cleanup?.report}
-		<div class="w-segs">
+		<div class="w-segs" use:posuvne>
 			<button class="w-seg" class:on={coZabira === 'dirs'} onclick={() => (coZabira = 'dirs')}>Složky</button>
 			<button class="w-seg" class:on={coZabira === 'files'} onclick={() => (coZabira = 'files')}>Soubory</button>
 			{#each diskyVReportu as d (d)}

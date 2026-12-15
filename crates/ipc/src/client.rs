@@ -788,3 +788,77 @@ pub fn query_security() -> Result<core_types::proc::SecurityReport, Error> {
         }),
     }
 }
+
+/// Nejnáročnější aplikace v čase: aplikace a body, viz [`Response::TopHistory`].
+#[allow(clippy::type_complexity)]
+pub fn query_top_history(from: i64, to: i64) -> Result<(Vec<(String, String)>, Vec<(i64, u32, f32)>), Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryTopHistory { from, to })? {
+        Response::TopHistory { aplikace, body } => Ok((aplikace, body)),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
+/// Provoz aplikace po 10 s: (odkdy se zapisuje, body).
+#[allow(clippy::type_complexity)]
+pub fn query_net_history(identity_key: String, from: i64, to: i64) -> Result<(i64, Vec<(i64, u64, u64)>), Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryNetHistory { identity_key, from, to })? {
+        Response::NetHistory { od, body } => Ok((od, body)),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
+/// S kým aplikace v úseku mluvila a kolik přenesla.
+pub fn query_net_detail(identity_key: String, from: i64, to: i64) -> Result<Vec<core_types::proc::NetCilRow>, Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryNetDetail { identity_key, from, to })? {
+        Response::NetDetail(r) => Ok(r),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
+/// Aplikace, které od `from` něco stáhly nebo odeslaly.
+pub fn query_net_apps(from: i64) -> Result<Vec<core_types::proc::NetAppDen>, Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryNetApps { from })? {
+        Response::NetApps(r) => Ok(r),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
+/// Zátěž jedné aplikace v čase.
+pub fn query_app_history(identity_key: String, from: i64, to: i64) -> Result<Vec<core_types::proc::AppPoint>, Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryAppHistory { identity_key, from, to })? {
+        Response::AppHistory(r) => Ok(r),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
+/// Identity, které od `from` běžely, a kdy naposledy.
+pub fn query_recent_apps(from: i64) -> Result<Vec<(String, i64)>, Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryRecentApps { from })? {
+        Response::RecentApps(r) => Ok(r),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}

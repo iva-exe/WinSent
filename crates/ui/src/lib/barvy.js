@@ -168,6 +168,13 @@ export function fmtMem(bytes) {
 	return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
 }
 
+/// Přenesený objem: „1.50 GB", „3.2 MB", „12 kB" — na rozdíl od paměti
+/// bývá i v kilobajtech a „0.0 MB" by lhalo.
+export function fmtObjem(bytes) {
+	if (bytes >= 1024 * 1024) return fmtMem(bytes);
+	return bytes > 0 && bytes < 1024 ? '<1 kB' : `${(bytes / 1024).toFixed(0)} kB`;
+}
+
 /// Rychlost přenosu: „3.2 MB/s", „120 kB/s".
 export function fmtBps(v) {
 	if (v == null) return '—';

@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dlaždice ze sekcí Security, Incidents, On start, Users a Historie.
 	//
 	// Jediná akce, která se odsud dělá, je přepnutí položky po startu —
@@ -309,7 +310,7 @@
 		<span class="w-empty">Účty se ještě nenačetly.</span>
 	{/if}
 {:else if typ === 'audit'}
-	<div class="w-segs">
+	<div class="w-segs" use:posuvne>
 		<button class="w-seg" class:on={filtr === 'vse'} onclick={() => (filtr = 'vse')}>Vše</button>
 		<button class="w-seg" class:on={filtr === 'allow'} onclick={() => (filtr = 'allow')}>Provedeno</button>
 		<button class="w-seg" class:on={filtr === 'deny'} onclick={() => (filtr = 'deny')}>Zamítnuto</button>

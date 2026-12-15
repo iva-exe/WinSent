@@ -435,6 +435,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     let size_tx = sample_tx.clone();
     // Klon pro sledování oprávnění (v9D) — vlákno spí na registru.
     let perm_tx = sample_tx.clone();
+    // Klon pro doplnění přehledu za den před aktualizací.
+    let prehled_tx = sample_tx.clone();
     // Klon pro audit akcí: jen budí zapisovací vlákno (UvolniZamek).
     let audit_tx = sample_tx.clone();
 
@@ -457,6 +459,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     // poslední sekunda — nemá jak růst.
     let net_rates: Arc<std::sync::Mutex<win_sys::etw::NetTotalsByPid>> =
         Arc::new(std::sync::Mutex::new(Default::default()));
+    // Přehled po 10 s; poslední minutu z něj čte IPC rovnou z paměti.
+    let sber = Arc::new(std::sync::Mutex::new(crate::prehled::Sber::default()));
+    let sber_ipc = Arc::clone(&sber);
     let sampler_handle = {
         let stop = Arc::clone(&stop);
         let live = Arc::clone(&live);
@@ -489,6 +494,11 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     match collector_proc::tick(&mut state) {
                         Ok((procs, system)) => {
                             let ts = unix_now();
+                            if let Some(k) = sber.lock().expect("sber lock").posun(ts) {
+                                if sample_tx.try_send(StoreMsg::Prehled(vec![k])).is_err() {
+                                    tracing::warn!("přehled zahozen — zápis nestíhá");
+                                }
+                            }
                             // Trafik per PID od minulého ticku (v9).
                             //
                             // Nasčítané bajty je nutné vydělit skutečně
@@ -502,7 +512,39 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 last_net_take = now;
                                 let raw = collector_etw::take_net(etw_state);
                                 let scale = if secs > 0.05 { 1.0 / secs } else { 1.0 };
-                                *net_rates.lock().expect("net rates lock") = raw
+                                if !raw.is_empty() {
+                                    let podle_pid: std::collections::HashMap<u32, &ProcRow> =
+                                        procs.iter().map(|p| (p.pid, p)).collect();
+                                    sber.lock().expect("sber lock").pricti_sit(&raw, |pid| {
+                                        let (identity_key, app_name, publisher) =
+                                            match podle_pid.get(&pid) {
+                                                Some(p) => (
+                                                    p.identity_key.clone(),
+                                                    p.app_name.clone(),
+                                                    p.publisher.clone(),
+                                                ),
+                                                // Právě skončil — sampler ho ještě pamatuje.
+                                                None => {
+                                                    let s = seen.get(&pid)?;
+                                                    (s.2.clone(), s.1.clone(), None)
+                                                }
+                                            };
+                                        (!identity_key.is_empty()).then_some(
+                                            crate::prehled::Majitel {
+                                                identity_key,
+                                                app_name,
+                                                publisher,
+                                            },
+                                        )
+                                    });
+                                }
+                                let mut po_pid = win_sys::etw::NetTotalsByPid::new();
+                                for (k, (rx, tx)) in raw {
+                                    let e = po_pid.entry(k.pid).or_default();
+                                    e.0 += rx;
+                                    e.1 += tx;
+                                }
+                                *net_rates.lock().expect("net rates lock") = po_pid
                                     .into_iter()
                                     .map(|(pid, (rx, tx))| {
                                         (
@@ -659,6 +701,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             // Do DB max 1 vzorek/s i během burstu.
                             if ts != last_sent_ts {
                                 last_sent_ts = ts;
+                                sber.lock()
+                                    .expect("sber lock")
+                                    .pricti_zatez(&procs, system.mem_total_mb);
                                 // Plný kanál = zápis nestíhá; vzorek se
                                 // zahodí a zaloguje, sampler neblokuje.
                                 if let Err(std::sync::mpsc::TrySendError::Full(_)) = sample_tx
@@ -713,6 +758,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
 
     // Úklidová analýza (v4E): auto-indexace všech NTFS svazků na pozadí
     // + duplicity/0B/junk. Stav sdílený s IPC (progres do UI).
+    doplnit_prehled(&db_path, Arc::clone(&stop), Arc::clone(&live), prehled_tx);
     let cleanup: CleanupShared = Arc::new(std::sync::Mutex::new(CleanupState::default()));
     let cleanup_ipc = Arc::clone(&cleanup);
     let fs_indexes_auto = Arc::clone(&fs_indexes);
@@ -1245,7 +1291,99 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     }
                 })?;
         }
+        // Dotazy přehledu čtou statisíce řádků; na společném spojení by
+        // u toho čekaly všechny ostatní dotazy do historie.
+        let prehled_conn = std::sync::Mutex::new(store::open_readonly(&db_path)?);
+        let sit_od = store::prehled::sit_od(&prehled_conn.lock().expect("prehled conn lock"));
+        let historie_chyba = |e: store::SqlError| Response::Error {
+            message: format!("čtení historie selhalo: {e}"),
+        };
         let handler: ipc::server::Handler = Arc::new(move |req, klient: &_| match req {
+            Request::QueryTopHistory { from, to } => {
+                let conn = prehled_conn.lock().expect("prehled conn lock");
+                match store::prehled::top_historie(&conn, from, to) {
+                    Ok((aplikace, body)) => Response::TopHistory { aplikace, body },
+                    Err(e) => historie_chyba(e),
+                }
+            }
+            Request::QueryNetHistory { identity_key, from, to } => {
+                let (pamet_od, pamet) = sber_ipc.lock().expect("sber lock").pamet();
+                let conn = prehled_conn.lock().expect("prehled conn lock");
+                match store::prehled::sit_historie(&conn, &identity_key, from, to.min(pamet_od - 1))
+                {
+                    Ok(mut body) => {
+                        body.extend(crate::prehled::historie(&pamet, &identity_key, from, to));
+                        Response::NetHistory { od: sit_od, body }
+                    }
+                    Err(e) => historie_chyba(e),
+                }
+            }
+            Request::QueryNetDetail { identity_key, from, to } => {
+                let (pamet_od, pamet) = sber_ipc.lock().expect("sber lock").pamet();
+                let cile = {
+                    let conn = prehled_conn.lock().expect("prehled conn lock");
+                    store::prehled::sit_cile(&conn, &identity_key, from, to.min(pamet_od - 1))
+                };
+                match cile {
+                    Ok(mut cile) => {
+                        crate::prehled::pridej_cile(&mut cile, &pamet, &identity_key, from, to);
+                        // Seznam je pro oči, ne export: dvě stě řádků stačí.
+                        cile.truncate(200);
+                        let mut cache = dns_cache.lock().expect("dns cache lock");
+                        let rows = cile
+                            .into_iter()
+                            .map(|c| {
+                                let ip: Option<std::net::IpAddr> = c.adresa.parse().ok();
+                                let jmeno = ip.and_then(|ip| match cache.get(&ip) {
+                                    Some(j) => j.clone(),
+                                    None => {
+                                        if collector_net::stoji_za_preklad(ip) {
+                                            let _ = dns_tx.try_send(ip);
+                                        } else {
+                                            cache.insert(ip, None);
+                                        }
+                                        None
+                                    }
+                                });
+                                core_types::proc::NetCilRow {
+                                    adresa: c.adresa,
+                                    jmeno,
+                                    port: c.port,
+                                    rx: c.rx,
+                                    tx: c.tx,
+                                }
+                            })
+                            .collect();
+                        Response::NetDetail(rows)
+                    }
+                    Err(e) => historie_chyba(e),
+                }
+            }
+            Request::QueryNetApps { from } => {
+                let (pamet_od, pamet) = sber_ipc.lock().expect("sber lock").pamet();
+                let conn = prehled_conn.lock().expect("prehled conn lock");
+                match store::prehled::sit_aplikace(&conn, from, pamet_od - 1) {
+                    Ok(mut apps) => {
+                        crate::prehled::pridej_aplikace(&mut apps, &pamet, from);
+                        Response::NetApps(apps)
+                    }
+                    Err(e) => historie_chyba(e),
+                }
+            }
+            Request::QueryAppHistory { identity_key, from, to } => {
+                let conn = prehled_conn.lock().expect("prehled conn lock");
+                match store::prehled::aplikace_historie(&conn, &identity_key, from, to) {
+                    Ok(body) => Response::AppHistory(body),
+                    Err(e) => historie_chyba(e),
+                }
+            }
+            Request::QueryRecentApps { from } => {
+                let conn = prehled_conn.lock().expect("prehled conn lock");
+                match store::prehled::nedavne(&conn, from) {
+                    Ok(rows) => Response::RecentApps(rows),
+                    Err(e) => historie_chyba(e),
+                }
+            }
             Request::QuerySysInfo => Response::SysInfo(statics.clone()),
             Request::QueryIcon { identity_key } => {
                 // Ikona z cache identity workeru; když ještě není hotová,
@@ -2293,6 +2431,71 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     Ok(())
 }
 
+/// První start po aktualizaci: dopočítá ze vzorků procesů, která aplikace
+/// za poslední den systém nejvíc zatěžovala. Bez toho by osa v Tasks
+/// byla den prázdná, přestože data v historii jsou. Vlákno s nízkou
+/// prioritou, po minutových krocích; dál už přehled skládá sampler.
+fn doplnit_prehled(
+    db_path: &std::path::Path,
+    stop: Arc<AtomicBool>,
+    live: Arc<RwLock<LiveSample>>,
+    tx: std::sync::mpsc::SyncSender<crate::incidents::StoreMsg>,
+) {
+    let conn = match store::open_readonly(db_path) {
+        Ok(c) => c,
+        Err(e) => {
+            tracing::warn!(error = %e, "přehled za minulý den se nedoplní");
+            return;
+        }
+    };
+    if !store::prehled::top_prazdny(&conn) {
+        return;
+    }
+    let do_ts = unix_now() - store::prehled::KROK_S;
+    let _ = std::thread::Builder::new()
+        .name("prehled-doplneni".into())
+        .spawn(move || {
+            let _ = win_sys::threading::set_current_thread_below_normal();
+            // Celková paměť přijde s prvním vzorkem.
+            let ram_b = loop {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                let mb = live.read().expect("live lock poisoned").system.mem_total_mb;
+                if mb > 0 {
+                    break mb as f64 * 1024.0 * 1024.0;
+                }
+                wait_or_stop(&stop, Duration::from_millis(500));
+            };
+            let mut davka = Vec::new();
+            let mut posledni = 0;
+            let mut celkem = 0;
+            for ts in (do_ts - 86_400..do_ts).step_by(60) {
+                if stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Ok(Some((ts, radky))) = store::history::procs_at(&conn, ts) {
+                    let ts = ts - ts.rem_euclid(store::prehled::KROK_S);
+                    let top = crate::prehled::top_z_historie(&radky, ram_b);
+                    if ts > posledni && top.is_some() {
+                        posledni = ts;
+                        celkem += 1;
+                        davka.push(store::prehled::Kbelik { ts, sit: Vec::new(), top });
+                    }
+                }
+                if davka.len() >= 120 {
+                    let k = std::mem::take(&mut davka);
+                    if tx.send(crate::incidents::StoreMsg::Prehled(k)).is_err() {
+                        return;
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(3));
+            }
+            let _ = tx.send(crate::incidents::StoreMsg::Prehled(davka));
+            tracing::info!(celkem, "přehled za minulý den doplněn z historie");
+        });
+}
+
 /// Zapisovací vlákno store: přijímá ticky sampleru, dávkově zapisuje
 /// do SQLite a v intervalu pouští retenci. Jediný zapisovatel DB.
 fn store_loop(
@@ -2449,6 +2652,24 @@ fn zpracuj(
                 *names = store::samples::NameCache::default();
             }
         }
+        // Přehled jde do dávky vzorků — vlastní commit každých deset
+        // sekund by jen znovu přepisoval tytéž stránky.
+        StoreMsg::Prehled(k) if davka.davkuje_se() => {
+            if davka.zacatek.is_none() {
+                if let Err(e) = conn.execute_batch("BEGIN") {
+                    tracing::error!(error = %e, "nelze začít dávku vzorků");
+                    return;
+                }
+                davka.zacatek = Some(Instant::now());
+            }
+            if let Err(e) = store::prehled::zapis_in(conn, &k) {
+                tracing::error!(error = %e, "zápis přehledu selhal");
+                store::rollback_if_open(conn);
+                *names = store::samples::NameCache::default();
+                davka.zacatek = None;
+                davka.ticku = 0;
+            }
+        }
         StoreMsg::Tick(ts, procs, sys) => {
             if davka.zacatek.is_none() {
                 if let Err(e) = conn.execute_batch("BEGIN") {
@@ -2496,6 +2717,7 @@ fn store_msg(
     use crate::incidents::StoreMsg;
     match msg {
         StoreMsg::Tick(ts, procs, sys) => store::samples::insert_tick(conn, ts, &sys, &procs, names),
+        StoreMsg::Prehled(k) => store::prehled::zapis(conn, &k),
         // Dávku už dopsal zpracuj() — samotná zpráva nic nezapisuje.
         StoreMsg::UvolniZamek => Ok(()),
         StoreMsg::PermUse(entries) => {

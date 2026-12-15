@@ -12,10 +12,15 @@
 	//  • hover          = linka + dutá tečka s borderem v barvě zátěže
 	// Režimy: procentní (cpu/ram/gpu/sys, gradient dle zátěže) a 'net'
 	// (dvě série: download --net-down, upload --net-up, dynamická osa).
+	//
+	// `sloupce` = místo křivky sloupce objemu: values/values2 jsou bajty
+	// přijaté a odeslané v desetisekundových kbelících a sčítají se podle
+	// přiblížení. Sloupec je rozdělený v poměru stažené : odeslané.
 	import uPlot from 'uplot';
 	import 'uplot/dist/uPlot.min.css';
 	import { onMount, untrack } from 'svelte';
-	import { ZATEZ, GRADIENT_ZATEZE } from '$lib/barvy.js';
+	import { ZATEZ, GRADIENT_ZATEZE, fmtObjem } from '$lib/barvy.js';
+	import { Osa } from '$lib/osa.svelte.js';
 
 	let {
 		ts = [],
@@ -27,13 +32,29 @@
 		// Incidenty na časové ose: [{ ts, kind }] — trojúhelníček dole
 		// (zásek žlutě, pád/BSOD červeně) + tečkovaná svislice.
 		markers = [],
+		// Sdílená osa (víc grafů pod sebou, pruh sekcí); bez ní má graf svou.
+		osa = null,
+		// Přítomnost pro řady, které nemají bod každou vteřinu.
+		ted = null,
+		vyska = 240,
+		sloupce = false,
+		// Odkdy se měří (jen sloupce) — dřív je „neměřeno", ne nula.
+		mereno_od = null,
+		// Jeden z grafů pod sebou: čáru kurzoru, zámku a ukazatele kreslí
+		// společný obal, tady zůstane jen křivka.
+		vSade = false,
+		// V sadě má popsanou časovou osu jen poslední graf.
+		casovaOsa = true,
+		// Nejmenší rozsah osy sítě v bajtech.
+		yMin = 1024 * 1024,
+		// Text štítku zámku; bez něj čas.
+		popisZamku = null,
 		onhover = () => {},
 		onpin = () => {},
 		// Klik na šipku incidentu na časové ose.
 		onmarker = () => {}
 	} = $props();
 
-	const SPAN_DEFAULT = 180;
 	const SPAN_MIN = 30;
 	const SPAN_MAX = 86400; // 24 h — osa vždy pokrývá poslední den
 
@@ -43,14 +64,14 @@
 	let pinDotEl;
 	let pinLabelEl;
 
-	let span = $state(SPAN_DEFAULT);
-	let endTs = $state(null);
+	// Osa se po dobu života grafu nemění, jen její obsah.
+	const osaO = untrack(() => osa) ?? new Osa();
 
 	let panFrac = $state({ left: 0, width: 1 });
-	const isNet = $derived(mode === 'net');
-	const follow = $derived(endTs === null);
+	const isNet = $derived(mode === 'net' || sloupce);
+	const follow = $derived(osaO.konec === null);
 	const zoomT = $derived(
-		(Math.log(SPAN_MAX) - Math.log(span)) / (Math.log(SPAN_MAX) - Math.log(SPAN_MIN))
+		(Math.log(SPAN_MAX) - Math.log(osaO.span)) / (Math.log(SPAN_MAX) - Math.log(SPAN_MIN))
 	);
 
 	function cssVar(name) {
@@ -104,22 +125,98 @@
 		return `${(v / 1024).toFixed(0)} kB/s`;
 	}
 
-	const lastTs = () => (ts.length ? ts[ts.length - 1] : null);
+	const lastTs = () => ted ?? (ts.length ? ts[ts.length - 1] : null);
+
+	// ── Sloupce ──
+	// Krok, na který se kbelíky sečtou, drží sloupec široký aspoň 7 px.
+	const KROKY = [10, 30, 60, 120, 300, 600, 900, 1800, 3600];
+	let agr = { krok: 0, t: [], rx: [], soucet: [] };
+
+	function krokSloupce() {
+		const px = Math.max(u?.over.clientWidth ?? el?.clientWidth ?? 600, 60);
+		return KROKY.find((k) => k >= (osaO.span * 7) / px) ?? KROKY[KROKY.length - 1];
+	}
+
+	function secti(krok) {
+		const t = [];
+		const rx = [];
+		const soucet = [];
+		for (let i = 0; i < ts.length; i++) {
+			const k = Math.floor(ts[i] / krok) * krok;
+			if (t[t.length - 1] !== k) {
+				t.push(k);
+				rx.push(0);
+				soucet.push(0);
+			}
+			rx[rx.length - 1] += values[i];
+			soucet[soucet.length - 1] += values[i] + (values2?.[i] ?? 0);
+		}
+		return { krok, t, rx, soucet };
+	}
+
+	/// Sloupec v čase t: { od, do, rx, tx }.
+	function sloupecV(t) {
+		const od = Math.floor(t / agr.krok) * agr.krok;
+		const i = lowerBound(agr.t, od);
+		const je = agr.t[i] === od;
+		return {
+			od,
+			do: od + agr.krok,
+			rx: je ? agr.rx[i] : 0,
+			tx: je ? agr.soucet[i] - agr.rx[i] : 0
+		};
+	}
+
+	function drawSloupce(uu) {
+		const ctx = uu.ctx;
+		const { left, top, width, height } = uu.bbox;
+		const dpr = window.devicePixelRatio || 1;
+		const y0 = uu.valToPos(0, 'y', true);
+		const vybrany = pinned == null ? null : Math.floor(pinned / agr.krok) * agr.krok;
+		ctx.save();
+		ctx.beginPath();
+		ctx.rect(left, top, width, height);
+		ctx.clip();
+		const xMin = uu.scales.x.min;
+		const xMax = uu.scales.x.max;
+		for (let i = lowerBound(agr.t, xMin - agr.krok); i < agr.t.length && agr.t[i] < xMax; i++) {
+			if (!agr.soucet[i]) continue;
+			const x1 = Math.round(uu.valToPos(agr.t[i], 'x', true) + dpr);
+			const x2 = Math.round(uu.valToPos(agr.t[i] + agr.krok, 'x', true));
+			const w = Math.max(x2 - x1, dpr);
+			const yS = uu.valToPos(agr.soucet[i], 'y', true);
+			const yR = uu.valToPos(agr.rx[i], 'y', true);
+			ctx.globalAlpha = vybrany == null || vybrany === agr.t[i] ? 0.9 : 0.4;
+			ctx.fillStyle = barvy.netDown;
+			// I drobný provoz musí být vidět — aspoň jeden pixel.
+			ctx.fillRect(x1, Math.min(yR, y0 - dpr), w, Math.max(y0 - yR, dpr));
+			ctx.fillStyle = barvy.netUp;
+			if (yR - yS >= 0.5) ctx.fillRect(x1, yS, w, yR - yS);
+		}
+		ctx.restore();
+	}
 
 	function chartData() {
+		if (sloupce) {
+			agr = secti(krokSloupce());
+			return agr.t.length ? [agr.t, agr.soucet] : [[lastTs() ?? 0], [0]];
+		}
+		if (!ts.length) return isNet ? [[lastTs() ?? 0], [null], [null]] : [[lastTs() ?? 0], [null]];
 		return isNet ? [ts, values, values2 ?? []] : [ts, values];
 	}
 
 	function applyScale() {
 		const last = lastTs();
 		if (!u || last == null) return;
-		const end = endTs ?? last;
-		u.setScale('x', { min: end - span, max: end });
+		const end = osaO.konec ?? last;
+		// Jiné přiblížení = jinak široké sloupce.
+		if (sloupce && krokSloupce() !== agr.krok) u.setData(chartData(), false);
+		u.setScale('x', { min: end - osaO.span, max: end });
 
 		const histStart = last - SPAN_MAX;
 		panFrac = {
-			left: Math.max(0, (end - span - histStart) / SPAN_MAX),
-			width: Math.min(1, span / SPAN_MAX)
+			left: Math.max(0, (end - osaO.span - histStart) / SPAN_MAX),
+			width: Math.min(1, osaO.span / SPAN_MAX)
 		};
 		positionPin();
 	}
@@ -140,18 +237,19 @@
 			pinLabelEl.style.display = 'none';
 			return;
 		}
-		pinLineEl.style.display = 'block';
+		// V sadě kreslí linku se štítkem společný obal přes všechny grafy.
+		pinLineEl.style.display = vSade ? 'none' : 'block';
 		pinLineEl.style.left = `${x}px`;
 
 		// Štítek s časem zámku — přilepený k lince, u krajů se přetočí.
-		pinLabelEl.style.display = 'block';
-		pinLabelEl.textContent = `⌖ ${new Date(pinned * 1000).toLocaleTimeString('cs-CZ')}`;
-		const flip = x > u.over.clientWidth - 78;
+		pinLabelEl.style.display = vSade ? 'none' : 'block';
+		pinLabelEl.textContent = `⌖ ${popisZamku ?? new Date(pinned * 1000).toLocaleTimeString('cs-CZ')}`;
+		const flip = x > u.over.clientWidth - (popisZamku ? 130 : 78);
 		pinLabelEl.style.left = `${x}px`;
 		pinLabelEl.style.transform = flip ? 'translateX(calc(-100% - 6px))' : 'translateX(6px)';
 
 		// Tečka na hodnotě primární série (u sítě na downloadu).
-		const i = nearestIdx(pinned);
+		const i = sloupce ? null : nearestIdx(pinned);
 		const v = i != null ? values[i] : null;
 		if (v == null) {
 			pinDotEl.style.display = 'none';
@@ -177,7 +275,7 @@
 	const TECKY_DO = 120;
 
 	function ukazTecky(uu, _si, i0, i1) {
-		if (span > TECKY_DO) return false;
+		if (osaO.span > TECKY_DO) return false;
 		const sirka = uu.bbox.width / (window.devicePixelRatio || 1);
 		return (i1 - i0) * 9 <= sirka;
 	}
@@ -215,19 +313,25 @@
 	}
 
 	function drawGaps(uu) {
-		if (!ts.length) return;
 		const ctx = uu.ctx;
 		const { left, top, width, height } = uu.bbox;
 		const dpr = window.devicePixelRatio || 1;
 		const xMin = uu.scales.x.min;
 		const xMax = uu.scales.x.max;
 		const gaps = [];
-		if (ts[0] > xMin + 1) gaps.push([xMin, ts[0]]);
-		let i = Math.max(0, lowerBound(ts, xMin) - 1);
-		for (; i < ts.length - 1 && ts[i] <= xMax; i++) {
-			if (ts[i + 1] - ts[i] > 30) gaps.push([ts[i], ts[i + 1]]);
+		if (sloupce) {
+			// Řada sloupců vynechává úseky bez provozu, to díra není.
+			if (mereno_od != null && mereno_od > xMin) gaps.push([xMin, mereno_od]);
+		} else if (!ts.length) {
+			gaps.push([xMin, xMax]);
+		} else {
+			if (ts[0] > xMin + 1) gaps.push([xMin, ts[0]]);
+			let i = Math.max(0, lowerBound(ts, xMin) - 1);
+			for (; i < ts.length - 1 && ts[i] <= xMax; i++) {
+				if (ts[i + 1] - ts[i] > 30) gaps.push([ts[i], ts[i + 1]]);
+			}
+			if (ts[ts.length - 1] < xMax - 30) gaps.push([ts[ts.length - 1], xMax]);
 		}
-		if (ts[ts.length - 1] < xMax - 30) gaps.push([ts[ts.length - 1], xMax]);
 		if (!gaps.length) return;
 		ctx.save();
 		ctx.fillStyle = hatchPattern(ctx, dpr);
@@ -301,8 +405,8 @@
 		if (last == null) return;
 		// Osa reflektuje posledních 24 h — scrollovat jde i do úseků,
 		// kde se neměřilo (ty jsou vyšrafované).
-		end = Math.max(Math.min(end, last), last - SPAN_MAX + span);
-		endTs = end >= last - 0.5 ? null : end;
+		end = Math.max(Math.min(end, last), last - SPAN_MAX + osaO.span);
+		osaO.konec = end >= last - 0.5 ? null : end;
 	}
 
 	function flushView() {
@@ -311,11 +415,11 @@
 		if (last == null) return;
 		if (pendingZoom !== 0) {
 			const f = Math.pow(1.25, pendingZoom);
-			span = Math.round(Math.min(SPAN_MAX, Math.max(SPAN_MIN, span * f)));
+			osaO.span = Math.round(Math.min(SPAN_MAX, Math.max(SPAN_MIN, osaO.span * f)));
 			pendingZoom = 0;
 		}
 		if (pendingPan !== 0) {
-			setEnd((endTs ?? last) + pendingPan);
+			setEnd((osaO.konec ?? last) + pendingPan);
 			pendingPan = 0;
 		}
 		applyScale();
@@ -330,7 +434,7 @@
 		if (e.ctrlKey) {
 			pendingZoom += e.deltaY > 0 ? 1 : -1;
 		} else {
-			pendingPan += span * 0.12 * (e.deltaY > 0 ? -1 : 1);
+			pendingPan += osaO.span * 0.12 * (e.deltaY > 0 ? -1 : 1);
 		}
 		scheduleFlush();
 	}
@@ -346,7 +450,7 @@
 
 	function onMouseMove(e) {
 		if (!dragging || !u) return;
-		const secPerPx = span / Math.max(u.over.clientWidth, 1);
+		const secPerPx = osaO.span / Math.max(u.over.clientWidth, 1);
 		pendingPan -= e.movementX * secPerPx;
 		scheduleFlush();
 	}
@@ -390,6 +494,11 @@
 		// aktualizaci dat zastaralý).
 		const rect = u.over.getBoundingClientRect();
 		const t = u.posToVal(e.clientX - rect.left, 'x');
+		if (sloupce) {
+			const s = sloupecV(t);
+			onpin((s.od + s.do) / 2, s);
+			return;
+		}
 		const i = nearestIdx(t);
 		if (i != null && ts[i] != null) {
 			onpin(ts[i]);
@@ -397,7 +506,7 @@
 	}
 
 	// Tažení spodní čáry (pan indikátoru) — grab & scroll historií.
-	let trackEl;
+	let trackEl = $state();
 	// $state, protože se podle něj v šabloně schovává pan indikátor —
 	// jako obyčejná proměnná se změna při tažení nikam nepromítla.
 	let trackDrag = $state(false);
@@ -409,7 +518,7 @@
 		const frac = Math.min(1, Math.max(0, (clientX - rect.left) / rect.width));
 		// frac = střed okna v hodinové historii
 		const histStart = last - SPAN_MAX;
-		setEnd(histStart + frac * SPAN_MAX + span / 2);
+		setEnd(histStart + frac * SPAN_MAX + osaO.span / 2);
 		scheduleFlush();
 	}
 
@@ -440,14 +549,17 @@
 			danger: hexToRgb(danger),
 			warnCss: warn,
 			dangerCss: danger,
-			netDown
+			netDown,
+			netUp
 		};
 
 		u?.destroy();
 		// Tečky dědí barvu své křivky (u procent tedy gradient podle
 		// zátěže) a zůstávají duté — stejně jako tečka pod kurzorem.
 		const tecky = { show: ukazTecky, size: 5 };
-		const series = isNet
+		const series = sloupce
+			? [{}, { paths: () => null, points: { show: false } }]
+			: isNet
 			? [
 					{},
 					{
@@ -471,10 +583,11 @@
 		u = new uPlot(
 			{
 				width: el.clientWidth,
-				height: 240,
-				padding: [12, 10, 0, 0],
+				height: vyska,
+				padding: vSade ? [6, 10, casovaOsa ? 0 : 6, 0] : [12, 10, 0, 0],
 				legend: { show: false },
 				cursor: {
+					show: !vSade,
 					x: true,
 					y: false,
 					drag: { x: false, y: false },
@@ -492,11 +605,13 @@
 				},
 				scales: {
 					y: isNet
-						? { range: (_u, _min, max) => [0, Math.max((max ?? 0) * 1.15, 1024 * 1024)] }
+						? { range: (_u, _min, max) => [0, Math.max((max ?? 0) * 1.15, yMin)] }
 						: { range: [0, 100] }
 				},
 				axes: [
 					{
+						show: casovaOsa,
+						size: 38,
 						stroke: faint,
 						font: '10px "Fira Mono", monospace',
 						ticks: { show: false },
@@ -505,16 +620,23 @@
 					{
 						stroke: faint,
 						font: '10px "Fira Mono", monospace',
-						size: isNet ? 64 : 42,
+						// V sadě musí všechny grafy začínat ve stejném místě.
+						size: isNet || vSade ? 64 : 42,
+						space: vSade ? 22 : 30,
 						ticks: { show: false },
 						grid: { stroke: grid, width: 1, dash: [2, 4] },
-						values: (_u, vals) => vals.map((v) => (isNet ? fmtBps(v) : `${v} %`))
+						values: (_u, vals) => vals.map((v) => (sloupce ? fmtObjem(v) : isNet ? fmtBps(v) : `${v} %`))
 					}
 				],
 				series,
 				hooks: {
 					setCursor: [
 						(uu) => {
+							if (sloupce) {
+								const x = uu.cursor.left;
+								onhover(x == null || x < 0 ? null : sloupecV(uu.posToVal(x, 'x')));
+								return;
+							}
 							const i = uu.cursor.idx;
 							if (i == null || ts[i] == null) {
 								onhover(null);
@@ -526,8 +648,14 @@
 					draw: [
 						(uu) => {
 							drawGaps(uu);
+							if (sloupce) drawSloupce(uu);
 							drawMarkers(uu);
 							positionPin();
+							const dpr = window.devicePixelRatio || 1;
+							const levo = uu.bbox.left / dpr;
+							const sirka = uu.bbox.width / dpr;
+							if (osaO.levo !== levo) osaO.levo = levo;
+							if (osaO.sirka !== sirka) osaO.sirka = sirka;
 						}
 					]
 				}
@@ -562,7 +690,7 @@
 		build();
 		const ro = new ResizeObserver(() => {
 			if (el && u) {
-				u.setSize({ width: el.clientWidth, height: 240 });
+				u.setSize({ width: el.clientWidth, height: vyska });
 				applyScale();
 			}
 		});
@@ -597,6 +725,9 @@
 		ts[ts.length - 1];
 		values.length;
 		values2?.length;
+		ted;
+		// U sloupců se přepisuje i poslední kbelík, délka tedy nestačí.
+		if (sloupce) values;
 		untrack(() => {
 			if (!u) return;
 			u.setData(chartData(), false);
@@ -611,7 +742,14 @@
 
 	$effect(() => {
 		pinned;
-		untrack(() => positionPin());
+		untrack(() => (sloupce ? u?.redraw(false) : positionPin()));
+	});
+
+	$effect(() => {
+		// Osou může hýbat i jiný graf ze stejné sady.
+		osaO.span;
+		osaO.konec;
+		untrack(applyScale);
 	});
 
 	$effect(() => {
@@ -624,7 +762,7 @@
 <div class="wrap">
 	<div bind:this={el} class="chart"></div>
 
-	{#if isNet}
+	{#if isNet && !vSade}
 		<div class="legend label-tech">
 			<span><i class="sw down"></i> {labels[0]}</span>
 			<span><i class="sw up"></i> {labels[1]}</span>
@@ -632,14 +770,17 @@
 	{/if}
 
 	<!-- Zoom indikátor: střed = odzoomováno, plná výška = přizoomováno -->
+	{#if !vSade}
 	<div
 		class="zoom-ind"
-		class:hidden={span === SPAN_DEFAULT}
+		class:hidden={osaO.span === osaO.vychozi}
 		style:height={`${50 + 50 * zoomT}%`}
 	></div>
+	{/if}
 
 	<!-- Pan indikátor: pozice okna v hodinové historii (skrytý na živě);
 	     jde grabnout a scrollovat tažením -->
+	{#if casovaOsa}
 	<!-- svelte-ignore a11y_no_static_element_interactions -->
 	<div
 		class="pan-ind"
@@ -653,6 +794,7 @@
 			style:width={`${Math.max(panFrac.width * 100, 2)}%`}
 		></div>
 	</div>
+	{/if}
 </div>
 
 <svelte:window onmousemove={onWinMove} onmouseup={onWinUp} />

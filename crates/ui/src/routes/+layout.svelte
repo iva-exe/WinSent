@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	import '../app.css';
 	import '@fontsource/space-grotesk/400.css';
 	import '@fontsource/space-grotesk/500.css';
@@ -210,7 +211,7 @@
 
 	<!-- ── Tělo: sidebar + obsahový panel ──────────────────────── -->
 	<div class="body">
-		<nav class="sidebar">
+		<nav class="sidebar" use:posuvne={{ vyber: 'a.active', druh: 'plocha' }}>
 			<ul>
 				{#each nav as item (item.href)}
 					<li>

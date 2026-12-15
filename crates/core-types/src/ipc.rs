@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// `HardwareReport` přečte razítko času z bajtu příznaku `Option`,
 /// takže vyjde rok 1970 a nikde se nic nezhroutí. Tichý nesmysl je
 /// horší než chybová hláška, protože ho nikdo nenahlásí.
-pub const PROTOCOL_VERSION: u32 = 52;
+pub const PROTOCOL_VERSION: u32 = 53;
 
 /// Požadavek UI → služba.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,6 +170,18 @@ pub enum Request {
         recycled: u32,
         detail: String,
     },
+    /// Která aplikace systém v čase nejvíc zatěžovala (sekce na ose Tasks).
+    QueryTopHistory { from: i64, to: i64 },
+    /// Provoz jedné aplikace po 10 s (sloupcový graf v Network).
+    QueryNetHistory { identity_key: String, from: i64, to: i64 },
+    /// S kým aplikace v úseku mluvila a kolik přenesla.
+    QueryNetDetail { identity_key: String, from: i64, to: i64 },
+    /// Aplikace, které od `from` něco stáhly nebo odeslaly.
+    QueryNetApps { from: i64 },
+    /// Zátěž jedné aplikace v čase (Programs → Náhled procesů).
+    QueryAppHistory { identity_key: String, from: i64, to: i64 },
+    /// Identity, které od `from` běžely.
+    QueryRecentApps { from: i64 },
 }
 
 /// Odpověď služba → UI.
@@ -322,6 +334,23 @@ pub enum Response {
         paths: Vec<String>,
         audit_id: i64,
     },
+    /// Nejnáročnější aplikace v čase: `(identity_key, jméno)` a body
+    /// `(ts, index aplikace, SYS %)`.
+    TopHistory {
+        aplikace: Vec<(String, String)>,
+        body: Vec<(i64, u32, f32)>,
+    },
+    /// Provoz aplikace po 10 s: `(ts, přijato, odesláno)` v bajtech.
+    NetHistory {
+        /// Odkdy se provoz zapisuje — dřív je „neměřeno".
+        od: i64,
+        body: Vec<(i64, u64, u64)>,
+    },
+    NetDetail(Vec<crate::proc::NetCilRow>),
+    NetApps(Vec<crate::proc::NetAppDen>),
+    AppHistory(Vec<crate::proc::AppPoint>),
+    /// `(identity_key, kdy naposledy běžela)`.
+    RecentApps(Vec<(String, i64)>),
 }
 
 #[cfg(test)]
@@ -374,7 +403,7 @@ mod wire_shape {
     /// NIKDY nepřepisuj jen čísla tady.
     #[test]
     fn zmena_tvaru_zpravy_vyzaduje_povyseni_protokolu() {
-        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 52)
+        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 53)
         let mereno: Vec<(&str, (usize, u64), (usize, u64))> = vec![
             ("ProcRow", otisk::<ProcRow>(), (24, 17595938677206541484)),
             ("SystemSnapshot", otisk::<SystemSnapshot>(), (32, 14742943376526283089)),
@@ -404,6 +433,9 @@ mod wire_shape {
             ("PermUseRow", otisk::<PermUseRow>(), (2, 4410355863787390850)),
             ("CrashReportRow", otisk::<CrashReportRow>(), (7, 6217742025496804370)),
             ("AuditRow", otisk::<crate::action::AuditRow>(), (9, 12115489750143912336)),
+            ("AppPoint", otisk::<AppPoint>(), (9, 3207366737268441472)),
+            ("NetAppDen", otisk::<NetAppDen>(), (6, 1822209867607267965)),
+            ("NetCilRow", otisk::<NetCilRow>(), (5, 5749160846025929544)),
         ];
         let rozdily: Vec<String> = mereno
             .iter()

@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dev tools: co z vývojářské výbavy v počítači je, v jaké verzi, kde
 	// leží a kdo ho používá. Záložky nahoře: Nástroje (tady), Projekty,
 	// Knihovny a Systémové knihovny (vlastní komponenty v lib/Dev*.svelte,
@@ -385,7 +386,7 @@
 <div class="page">
 	<header class="head">
 		<h1>Dev tools</h1>
-		<div class="seg" role="tablist">
+		<div class="seg" use:posuvne role="tablist">
 			{#each ZALOZKY as z (z.id)}
 				<button
 					role="tab"
@@ -491,9 +492,9 @@
 		<p class="empty">Nelze zjistit vývojářské nástroje: {loadError}</p>
 	{:else}
 		<div class="cols">
-			<ul class="list">
+			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 				<li class="list-filtr">
-					<div class="mini-seg" role="radiogroup" aria-label="Filtr nástrojů">
+					<div class="mini-seg" use:posuvne role="radiogroup" aria-label="Filtr nástrojů">
 						<button role="radio" aria-checked={rezim === 'vse'} class:on={rezim === 'vse'} onclick={() => (rezim = 'vse')}>vše</button>
 						<button role="radio" aria-checked={rezim === 'zastarale'} class:on={rezim === 'zastarale'} onclick={() => (rezim = 'zastarale')}>
 							k aktualizaci{#if kAktualizaci}<i>{kAktualizaci}</i>{/if}

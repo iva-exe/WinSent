@@ -10,6 +10,10 @@
 	import { untrack } from 'svelte';
 	import { daemon } from '$lib/daemon.svelte.js';
 	import LiveChart from '$lib/LiveChart.svelte';
+	import SadaGrafu from '$lib/SadaGrafu.svelte';
+	import SekceOsy from '$lib/SekceOsy.svelte';
+	import { Osa } from '$lib/osa.svelte.js';
+	import { posuvne } from '$lib/posuvne.js';
 	import Sparkline from '$lib/Sparkline.svelte';
 	import Num from '$lib/Num.svelte';
 	import SystemBadge from '$lib/SystemBadge.svelte';
@@ -64,6 +68,7 @@
 	// Metrika grafu — procentní režimy mají gradient, Síť/Disk dvě série.
 	let mode = $state('sys');
 	const modes = [
+		{ id: 'prehled', label: 'Přehled' },
 		{ id: 'sys', label: 'System' },
 		{ id: 'cpu', label: 'CPU' },
 		{ id: 'ram', label: 'RAM' },
@@ -75,6 +80,69 @@
 		mode === 'cpu' ? cpu : mode === 'ram' ? mem : mode === 'gpu' ? gpu : mode === 'net' ? down : sys
 	);
 	const chartValues2 = $derived(mode === 'net' ? up : null);
+
+	// Osa je společná pro všechny záložky — přepnutí z Přehledu na CPU
+	// zůstane na místě, které si člověk našel.
+	const osa = new Osa();
+
+	// ── Sekce pod osou: která aplikace systém nejvíc zatěžovala ──
+	// Historii skládá služba po 10 s; databáze se zapisuje po dávkách,
+	// takže konec osy doplňují živé vzorky z tabulky.
+	let topHist = $state.raw([]);
+	let topZive = $state.raw([]);
+	const top = $derived.by(() => {
+		const posledni = topHist.at(-1)?.ts ?? 0;
+		return [...topHist, ...topZive.filter((b) => b.ts > posledni)];
+	});
+
+	async function nactiTop() {
+		if (document.hidden) return;
+		const ted = Math.floor(Date.now() / 1000);
+		try {
+			const r = await invoke('query_top_history', {
+				from: (topHist.at(-1)?.ts ?? ted - 86400) + 1,
+				to: ted
+			});
+			const nove = r.body.map(([ts, i, sys]) => ({
+				ts,
+				sys,
+				key: r.aplikace[i][0],
+				name: r.aplikace[i][1]
+			}));
+			if (nove.length) topHist = [...topHist.filter((b) => b.ts > ted - 90000), ...nove];
+			for (const [k] of r.aplikace) if (!iconUrls[k]) fetchIcon(k);
+		} catch {
+			/* služba mimo — osa zůstane bez sekcí */
+		}
+	}
+
+	function pridejTop() {
+		const g = displayGroups.reduce((x, y) => (x && x.sys_pct >= y.sys_pct ? x : y), null);
+		if (!g) return;
+		const ts = Math.floor(Date.now() / 1000);
+		topZive = [...topZive.slice(-180), { ts, key: g.key, name: g.app_name, sys: g.sys_pct }];
+	}
+
+	// Přehled: všechny grafy pod sebou.
+	const grafyPrehledu = $derived([
+		{ id: 'sys', nazev: 'System', mode: 'sys', ts, values: sys },
+		{ id: 'cpu', nazev: 'CPU', mode: 'cpu', ts, values: cpu },
+		{ id: 'ram', nazev: 'RAM', mode: 'ram', ts, values: mem },
+		{ id: 'gpu', nazev: 'GPU', mode: 'gpu', ts, values: gpu },
+		...(statics?.disks ?? []).map((d) => {
+			const s = diskSeries[d.index] ?? { ts: [], r: [], w: [] };
+			return {
+				id: `disk${d.index}`,
+				nazev: `Disk ${d.index} · ${d.model}`,
+				mode: 'net',
+				ts: s.ts,
+				values: s.r,
+				values2: s.w,
+				popisky: ['čtení', 'zápis']
+			};
+		}),
+		{ id: 'net', nazev: 'Síť', mode: 'net', ts, values: down, values2: up }
+	]);
 
 	// Statické info komponent (názvy, RAM moduly…) — jednou ze služby.
 	let statics = $state(null);
@@ -821,7 +889,10 @@
 		} catch {
 			procs = [];
 		}
-		if (!histProcs) refreshTable();
+		if (!histProcs) {
+			refreshTable();
+			pridejTop();
+		}
 		// Diagnostiku jen když je prázdno — jinak je to zbytečný dotaz.
 		if (!procs.length) checkHealth();
 		refreshIcons();
@@ -1007,11 +1078,15 @@
 		pollSystem();
 		pollProcs();
 		pollIncidents();
+		nactiTop();
 		const t = setInterval(() => {
 			pollSystem();
 			pollProcs();
 		}, 1000);
-		const t2 = setInterval(pollIncidents, 30000);
+		const t2 = setInterval(() => {
+			pollIncidents();
+			nactiTop();
+		}, 30000);
 		// Probuzení okna: dohnat, co se mezitím nenavzorkovalo. Při
 		// schování se zapamatuje čas — od něj se po probuzení celý úsek
 		// přeskládá z databáze služby.
@@ -1024,6 +1099,7 @@
 			pollSystem();
 			pollProcs();
 			pollIncidents();
+			nactiTop();
 		};
 		document.addEventListener('visibilitychange', probuzeni);
 		return () => {
@@ -1327,7 +1403,7 @@
 		<header class="card-head">
 			<div class="head-left">
 				<span class="label-tech">// tasks / system</span>
-				<div class="seg">
+				<div class="seg" use:posuvne={{ druh: 'plocha' }}>
 					{#each modes as m (m.id)}
 						<button class:active={mode === m.id} onclick={() => (mode = m.id)}>
 							{m.label}
@@ -1385,8 +1461,25 @@
 			{:else}
 				<p class="err">{statics ? 'žádné disky' : 'čekám na info o discích…'}</p>
 			{/each}
+		{:else if mode === 'prehled' && (daemon.alive || ts.length > 0)}
+			<SadaGrafu
+				grafy={grafyPrehledu}
+				{osa}
+				ted={ts.at(-1) ?? null}
+				{pinned}
+				markers={incidentMarkers}
+				onhover={(h) => (hover = h)}
+				onpin={(t) => (pinned = t)}
+				onmarker={(m) => m.id != null && goto("/incidents?id=" + m.id)}
+			>
+				{#snippet dole()}
+					<SekceOsy {osa} body={top} ted={ts.at(-1) ?? null} ikony={iconUrls} />
+				{/snippet}
+			</SadaGrafu>
 		{:else if daemon.alive || ts.length > 0}
+			<div class="graf-obal">
 			<LiveChart
+				{osa}
 				{ts}
 				values={chartValues}
 				values2={chartValues2}
@@ -1397,12 +1490,18 @@
 				onpin={(t) => (pinned = t)}
 				onmarker={(m) => m.id != null && goto("/incidents?id=" + m.id)}
 			/>
+			{#if mode === 'sys'}
+				<SekceOsy {osa} body={top} ted={ts.at(-1) ?? null} ikony={iconUrls} />
+			{/if}
+			</div>
 		{:else}
 			<p class="err">{error || 'služba neběží — graf čeká na data'}</p>
 		{/if}
 	</section>
 
-	<!-- ── Detail vybrané proměnné (mezi grafem a listem) ── -->
+	<!-- ── Detail vybrané proměnné (mezi grafem a listem) ──
+	     V Přehledu ne: hodnoty všech proměnných jsou přímo u grafů. -->
+	{#if mode !== 'prehled'}
 	<section class="card detail-card">
 		<header class="card-head">
 			<span class="label-tech">
@@ -1682,6 +1781,7 @@
 			</div>
 		{/if}
 	</section>
+	{/if}
 
 	<!-- ── Tabulka procesů ── -->
 	<section class="card table-card">
@@ -1703,7 +1803,7 @@
 				     Přepnutí přerovná hned — aplikace a procesy se řadí
 				     podle jiných čísel a čekat na další reorder by
 				     znamenalo pár sekund viditelně špatného pořadí. -->
-				<div class="seg">
+				<div class="seg" use:posuvne={{ druh: 'plocha' }}>
 					<button
 						class:active={viewMode === 'apps'}
 						onclick={() => {
@@ -1960,12 +2060,18 @@
 		margin-bottom: 0.7rem;
 		min-height: 26px;
 	}
+	/* Přepínač se nesmí ořezat — zalomí se raději hodnoty vpravo. */
 	.head-left {
 		display: flex;
+		flex: none;
 		align-items: center;
 		gap: 1rem;
+		margin-right: 1rem;
 	}
 
+	.graf-obal {
+		position: relative;
+	}
 	.seg {
 		display: inline-flex;
 		border: 1px solid var(--border);

@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Settings — v1 zatím jen dlaždice „Spotřeba nástroje“ (SPEC kap. 2.3):
 	// rozpočet démona musí být pro uživatele ověřitelný, ne slibovaný.
 	import { invoke } from '@tauri-apps/api/core';
@@ -562,7 +563,7 @@
 					<span class="row-err">{zoomChyba}</span>
 				{/if}
 			</span>
-			<span class="row-act zoomy">
+			<span class="row-act zoomy" use:posuvne>
 				{#each ZVETSENI as z (z.v)}
 					<button class="zoom" class:on={Math.abs(zoom - z.v) < 0.01} onclick={() => nastavZoom(z.v)}>
 						{z.popis}
@@ -578,7 +579,7 @@
 					Jako číslo, nebo pomlčkou — pak jsou na první pohled vidět jen procesy, které něco dělají.
 				</span>
 			</span>
-			<span class="row-act zoomy">
+			<span class="row-act zoomy" use:posuvne>
 				<button
 					class="zoom"
 					class:on={!prefs.nulaJakoPomlcka}

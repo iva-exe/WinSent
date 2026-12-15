@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Drivers (v10, SPEC kap. 6): co v počítači běží za ovladače, od koho
 	// to je a jak je to staré.
 	//
@@ -190,7 +191,7 @@
 	<header class="head">
 		<div class="head-top">
 			<h1>Drivers</h1>
-			<div class="seg">
+			<div class="seg" use:posuvne>
 				<button class:active={segment === 'all'} onclick={() => (segment = 'all')}>
 					Vše <i>{counts.all}</i>
 				</button>

@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dlaždice ze sekcí Network a Connection.
 	//
 	// Zásada ze SPEC 12.2 platí i tady: ukazuje se KAM a KOLIK, nikdy
@@ -145,7 +146,7 @@
 		{pocet(souhrnSpojeni.aplikaci, 'aplikace', 'aplikace', 'aplikací')} · {souhrnSpojeni.listening} naslouchá
 	</span>
 {:else if typ === 'porty'}
-	<div class="w-segs">
+	<div class="w-segs" use:posuvne>
 		<button class="w-seg" class:on={jenVenku} onclick={() => (jenVenku = true)}>Mimo tento počítač</button>
 		<button class="w-seg" class:on={!jenVenku} onclick={() => (jenVenku = false)}>Všechny</button>
 	</div>

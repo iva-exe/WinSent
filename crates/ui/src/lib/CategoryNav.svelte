@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Přepínač kategorií se scrollem — sdílený mezi Hardwarem a Ovladači.
 	//
 	// Existuje jako komponenta, ne jako zkopírovaný kus stránky: tohle
@@ -55,7 +56,7 @@
 	}
 </script>
 
-<nav class="cats">
+<nav class="cats" use:posuvne>
 	{#each sections as s (s.key ?? s.name)}
 		<button class="cat" class:on={current === s.name} onclick={() => gotoSection(s.name)}>
 			<s.icon size={17} />

@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dev tools → Knihovny: globálně nainstalované balíčky po správcích
 	// (npm, pip každého Pythonu, cargo install, Scoop, Chocolatey, vcpkg,
 	// .NET) a jejich mezipaměti na disku. Výpis jde bez sítě; „novější
@@ -154,9 +155,9 @@
 	<p class="empty">Knihovny nejde zjistit: {knihovny.chyba}</p>
 {:else}
 	<div class="cols">
-		<ul class="list">
+		<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 			<li class="list-filtr">
-				<div class="mini-seg" role="radiogroup" aria-label="Filtr knihoven">
+				<div class="mini-seg" use:posuvne role="radiogroup" aria-label="Filtr knihoven">
 					{#each REZIMY as r (r.id)}
 						<button
 							role="radio"

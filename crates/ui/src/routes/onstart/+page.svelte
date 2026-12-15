@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Po spuštění (v6, SPEC kap. 7): co startuje s Windows. Přepínač je
 	// první REÁLNÁ mutace — jde přes validační vrstvu (třída T0: rychlá,
 	// plně vratná, bez potvrzování). Nic se nemaže; Windows má na to
@@ -345,7 +346,7 @@
 <div class="page">
 	<header class="head">
 		<h1>Po spuštění</h1>
-		<div class="seg">
+		<div class="seg" use:posuvne>
 			<button class:active={segment === 'all'} onclick={() => (segment = 'all')}>
 				Vše <i>{visibleItems.length}</i>
 			</button>

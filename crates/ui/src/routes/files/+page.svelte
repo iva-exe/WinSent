@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Files (v4E): úklid a zdraví disků. Služba po startu sama zindexuje
 	// všechny NTFS svazky (progres níže) a najde duplicity, 0bajtové
 	// soubory a temp junk. Rychlé hledání je bonus dole. Jen čtení —
@@ -386,7 +387,7 @@
 		<section class="card">
 			<div class="c-head">
 				<span class="label-tech">// co zabírá nejvíc místa</span>
-				<div class="vol-seg">
+				<div class="vol-seg" use:posuvne={{ druh: 'plocha' }}>
 					{#each bigVolumes as l (l)}
 						<button class:active={bigShown === l} onclick={() => (bigVolume = l)}>{l}:</button>
 					{/each}

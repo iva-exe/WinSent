@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Vyhledávání — jádro sekce Vyhledávání i spotlight lišty.
 	//
 	// Jedna komponenta pro obojí schválně: kdyby si lišta kreslila
@@ -895,7 +896,7 @@
 	<div class="fs-tools">
 		<span class="fs-tab" title="Přepnout filtr klávesou Tab">TAB</span>
 		<div class="fs-chips" bind:this={chipyEl}>
-			<div class="fs-chips-in">
+			<div class="fs-chips-in" use:posuvne={{ vyber: '.fs-chip.on' }}>
 				{#each filtry as f (f.id)}
 					<button
 						class="fs-chip"

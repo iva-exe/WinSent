@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dev tools → Systémové knihovny: Visual C++, .NET, DirectX, Vulkan,
 	// zvuk a vstup, WebView2… Jen přehled toho, co v systému je a v jaké
 	// verzi — z registru a z verzí knihoven v System32 (64bitové)
@@ -33,7 +34,7 @@
 	<p class="empty">Systémové knihovny nejde zjistit: {systemove.chyba}</p>
 {:else}
 	<div class="cols">
-		<ul class="list">
+		<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 			{#if !kategorie.length}
 				<li class="empty-row label-tech">čtu registr a verze knihoven…</li>
 			{:else}

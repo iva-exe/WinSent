@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Network (v9, SPEC kap. 12) — spojení per aplikace.
 	//
 	// „Chrome má 40 spojení, kam vedou" — Task Manager tohle per
@@ -23,6 +24,8 @@
 		Network as NetIcon
 	} from 'lucide-svelte';
 	import AppIcon from '$lib/AppIcon.svelte';
+	import SitGraf from '$lib/SitGraf.svelte';
+	import { fmtObjem } from '$lib/barvy.js';
 
 	let rows = $state([]);
 	// Předvyplněné hledání z jiné sekce (pravý klik → Najít zde).
@@ -71,7 +74,21 @@
 		}
 	}
 
+	// Aplikace, které za posledních 24 h něco přenesly. Zůstávají
+	// v seznamu, i když už neběží.
+	let den = $state([]);
+	async function nactiDen() {
+		if (document.hidden) return;
+		try {
+			den = await invoke('query_net_apps', { from: Math.floor(Date.now() / 1000) - 86400 });
+			for (const r of den) fetchIcon(r.identity_key);
+		} catch {
+			/* služba mimo — seznam ukáže aspoň to, co běží */
+		}
+	}
+
 	async function load() {
+		if (document.hidden) return;
 		try {
 			rows = await invoke('query_network');
 			loadError = '';
@@ -83,16 +100,44 @@
 
 	onMount(() => {
 		load();
+		nactiDen();
 		// Snapshot tabulky spojení po 2 s je levný (SPEC 12.3); PTR
 		// jména se doplňují postupně, jak je resolver na pozadí stíhá.
 		const t = setInterval(load, 2000);
-		return () => clearInterval(t);
+		const t2 = setInterval(nactiDen, 10000);
+		return () => {
+			clearInterval(t);
+			clearInterval(t2);
+		};
+	});
+
+	// Živé aplikace tak, jak je řadí služba, pod nimi ty, které dnes něco
+	// přenesly a teď žádné spojení nemají — největší objem první.
+	let vsechny = $derived.by(() => {
+		const podle = new Map(den.map((d) => [d.identity_key, d]));
+		const zive = rows.map((r) => ({ ...r, den: podle.get(r.identity_key) ?? null }));
+		const znam = new Set(rows.map((r) => r.identity_key));
+		const starsi = den
+			.filter((d) => !znam.has(d.identity_key))
+			.map((d) => ({
+				identity_key: d.identity_key,
+				app_name: d.app_name,
+				publisher: d.publisher,
+				proc_count: 0,
+				established: 0,
+				listening: 0,
+				rx_bps: 0,
+				tx_bps: 0,
+				conns: [],
+				den: d
+			}));
+		return [...zive, ...starsi];
 	});
 
 	let shown = $derived.by(() => {
 		const q = filter.trim().toLowerCase();
-		if (!q) return rows;
-		return rows.filter(
+		if (!q) return vsechny;
+		return vsechny.filter(
 			(r) =>
 				r.app_name.toLowerCase().includes(q) ||
 				(r.publisher ?? '').toLowerCase().includes(q) ||
@@ -102,7 +147,7 @@
 		);
 	});
 
-	let selected = $derived(rows.find((r) => r.identity_key === selectedKey) ?? null);
+	let selected = $derived(vsechny.find((r) => r.identity_key === selectedKey) ?? null);
 
 	// „N procesů" → Tasks se zaskrolováním a trvalým zvýrazněním řádku.
 	// Stejný kontrakt jako v Programs: identity_key sem chodí z téhož
@@ -120,11 +165,13 @@
 			hledat: [r.app_name, r.publisher],
 			kontext: 'aplikace',
 			items: [
-				{
-					label: `Zobrazit ${r.proc_count} procesů`,
-					icon: 'cpu',
-					run: () => gotoRunning(r.identity_key)
-				},
+				r.proc_count
+					? {
+							label: `Zobrazit ${r.proc_count} procesů`,
+							icon: 'cpu',
+							run: () => gotoRunning(r.identity_key)
+						}
+					: null,
 				{
 					label: 'Najít v Programech',
 					icon: 'app',
@@ -148,7 +195,7 @@
 	// Spojení, jejichž PID sampler nezná, dostávají v collector-net
 	// náhradní klíč `pid:<pid>`. Pod tím v Tasks žádná aplikace není,
 	// takže tam odkaz neslibujeme a necháme prostý text.
-	let hasIdentity = $derived(!!selected && !selected.identity_key.startsWith('pid:'));
+	let hasIdentity = $derived(!!selected?.proc_count && !selected.identity_key.startsWith('pid:'));
 
 	// Skloňování na jednom místě — text se používá v odkazu i v jeho
 	// neklikatelné variantě a nesmí se lišit ani o písmeno.
@@ -232,14 +279,14 @@
 
 	<p class="note">
 		Ukazujeme <strong>kam a kolik</strong> — obsah přenosů se nečte nikdy. Jména serverů jsou
-		z reverzního DNS a doplňují se postupně.
+		z reverzního DNS a doplňují se postupně. Historie se drží 24 hodin a jen v tomhle počítači.
 	</p>
 
 	{#if loadError}
 		<p class="empty">Nelze načíst spojení: {loadError}</p>
 	{:else}
 		<div class="cols">
-			<ul class="list">
+			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 				{#each shown as r (r.identity_key)}
 					<li>
 						<button
@@ -281,6 +328,11 @@
 										<Ear size={14} />{r.listening}
 									</span>
 								{/if}
+								{#if !r.conns.length && r.den}
+									<span class="stat dim" title="přeneseno za posledních 24 h — teď bez spojení">
+										{fmtObjem(r.den.rx + r.den.tx)}
+									</span>
+								{/if}
 							</span>
 						</button>
 					</li>
@@ -319,7 +371,7 @@
 										<ExternalLink size={12} />
 									</button>
 								{:else}
-									{procLabel(selected.proc_count)}
+									{selected.proc_count ? procLabel(selected.proc_count) : 'teď neběží nebo nemá spojení'}
 								{/if}
 								· {selected.conns.length}
 								{selected.conns.length === 1
@@ -334,6 +386,8 @@
 							</p>
 						</div>
 					</div>
+
+					<SitGraf klic={selected.identity_key} />
 
 					{#if remoteGroups.length}
 						<h3 class="label-tech">// kam se připojuje ({remoteGroups.length})</h3>

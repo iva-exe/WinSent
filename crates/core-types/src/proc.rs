@@ -472,6 +472,42 @@ pub struct HistProcRow {
     pub publisher: Option<String>,
 }
 
+/// Bod zátěže jedné aplikace (součet přes její procesy).
+#[derive(Default, Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct AppPoint {
+    pub ts: i64,
+    pub cpu_pct: f32,
+    pub ws_bytes: u64,
+    /// None = vzorek z doby, kdy se GPU procesů ještě neukládalo.
+    pub gpu_pct: Option<f32>,
+    pub disk_r_bps: u64,
+    pub disk_w_bps: u64,
+}
+
+/// Kolik aplikace za poslední den přenesla.
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetAppDen {
+    pub identity_key: String,
+    pub app_name: String,
+    pub publisher: Option<String>,
+    pub rx: u64,
+    pub tx: u64,
+    pub last_ts: i64,
+}
+
+/// Protějšek aplikace v úseku času: kam a kolik, nikdy co.
+#[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NetCilRow {
+    /// Prázdná = součet drobných protějšků nad strop řádků.
+    pub adresa: String,
+    /// Jméno z reverzního DNS; None = zatím neznáme.
+    pub jmeno: Option<String>,
+    /// 0 = náhodný port klienta.
+    pub port: u16,
+    pub rx: u64,
+    pub tx: u64,
+}
+
 /// Základní deska, firmware a stroj (v9, SPEC kap. 15.1).
 /// Prázdný řetězec = deska to nehlásí; nic se nedopočítává.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]

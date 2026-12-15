@@ -10,6 +10,7 @@ mod console;
 mod daemon;
 mod incidents;
 mod integrity;
+mod prehled;
 mod service;
 
 fn main() {

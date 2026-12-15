@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Historie zásahů do systému (audit, SPEC 17.6) — vlastní stránka.
 	// Každá akce, kterou Winsent provedl NEBO zamítl, nechává stopu:
 	// bezpečnostní model stojí na tom, že to uživatel vidí.
@@ -107,7 +108,7 @@
 	<header class="head">
 		<h1>Historie</h1>
 		<span class="sub">co Winsent v systému udělal — a co zamítl</span>
-		<div class="seg">
+		<div class="seg" use:posuvne>
 			<button class:active={filter === 'all'} onclick={() => (filter = 'all')}>
 				Vše <i>{audit.length + dev.length}</i>
 			</button>

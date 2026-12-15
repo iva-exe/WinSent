@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dev tools → Projekty. Seznam místních projektů (hledá je hostitel
 	// v indexu souborů služby — žádné procházení disku) a detail: stav
 	// gitu, strom souborů se značkami změn a graf historie. Všechno jen
@@ -292,9 +293,9 @@
 	<p class="empty">Projekty nejde najít: {projekty.chyba}</p>
 {:else}
 	<div class="cols">
-		<ul class="list">
+		<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 			<li class="list-filtr">
-				<div class="mini-seg" role="radiogroup" aria-label="Filtr projektů">
+				<div class="mini-seg" use:posuvne role="radiogroup" aria-label="Filtr projektů">
 					{#each REZIMY as r (r.id)}
 						<button
 							role="radio"

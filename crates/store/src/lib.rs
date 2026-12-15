@@ -18,6 +18,7 @@ pub mod events;
 pub mod history;
 pub mod migrations;
 pub mod permuse;
+pub mod prehled;
 pub mod retention;
 pub mod samples;
 

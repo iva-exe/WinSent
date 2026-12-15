@@ -20,7 +20,8 @@
 		Globe,
 		Package,
 		Cpu,
-		HardDrive
+		HardDrive,
+		ChartLine
 	} from 'lucide-svelte';
 
 	// Jméno ikony → komponenta. Sekce posílají jen jméno, aby si
@@ -40,7 +41,8 @@
 		web: Globe,
 		app: Package,
 		cpu: Cpu,
-		disk: HardDrive
+		disk: HardDrive,
+		graf: ChartLine
 	};
 
 	let el = $state(null);

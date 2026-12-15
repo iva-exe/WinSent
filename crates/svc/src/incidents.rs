@@ -39,6 +39,8 @@ impl PermUseEntry {
 /// kanálem, aby DB měla jediného zapisovatele.
 pub enum StoreMsg {
     Tick(i64, Vec<ProcRow>, SystemSnapshot),
+    /// Hotové kbelíky přehledu (provoz sítě, nejnáročnější aplikace).
+    Prehled(Vec<store::prehled::Kbelik>),
     /// Jiný zapisovatel (audit akcí) potřebuje zámek databáze. Zpráva
     /// nic nezapisuje, jen hned probudí zapisovací vlákno, ať dopíše
     /// otevřenou dávku vzorků (viz Davka::zadost v daemonu).

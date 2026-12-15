@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Incidenty (v3, SPEC kap. 16): záseky, pády aplikací a BSOD pod
 	// jedním modelem. Seznam + detail s křivkou okna T-5min..T+30s.
 	import { onMount } from 'svelte';
@@ -756,7 +757,7 @@
 
 	{:else}
 		<div class="cols">
-			<ul class="list">
+			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 				{#each timeline as row (row.key)}
 					{@const i = row.incident}
 					{@const k = i ? kindOf(i.kind) : kinds.app_crash}

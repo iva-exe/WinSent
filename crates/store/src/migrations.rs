@@ -265,6 +265,37 @@ const MIGRATIONS: &[&str] = &[
     // teplotu CPU ztratil, zatímco teplotu GPU vedle ukazuje.
     "ALTER TABLE system_10s ADD COLUMN cpu_temp_c REAL;
     ALTER TABLE system_1m  ADD COLUMN cpu_temp_c REAL;",
+    // → přehled po 10 s: provoz sítě per aplikace a protějšek, a která
+    // aplikace systém v tu chvíli nejvíc zatěžovala. Drží se jen den.
+    //
+    // Klíč začíná časem schválně: zápis je tak vždy na konec tabulky.
+    // S aplikací na začátku by každých deset sekund přepsal jinou
+    // stránku pro každý program. cil_id 0 = „ostatní" (nad strop řádků).
+    "CREATE TABLE prov_app (
+        id           INTEGER PRIMARY KEY,
+        identity_key TEXT NOT NULL UNIQUE,
+        app_name     TEXT NOT NULL,
+        publisher    TEXT
+    );
+    CREATE TABLE prov_cil (
+        id     INTEGER PRIMARY KEY,
+        adresa TEXT NOT NULL UNIQUE
+    );
+    CREATE TABLE sit_10s (
+        ts     INTEGER NOT NULL,
+        app_id INTEGER NOT NULL,
+        cil_id INTEGER NOT NULL,
+        port   INTEGER NOT NULL,
+        rx     INTEGER NOT NULL,
+        tx     INTEGER NOT NULL,
+        PRIMARY KEY (ts, app_id, cil_id, port)
+    ) WITHOUT ROWID;
+    CREATE TABLE top_10s (
+        ts     INTEGER PRIMARY KEY,
+        app_id INTEGER NOT NULL,
+        sys_pm INTEGER NOT NULL
+    ) WITHOUT ROWID;
+    INSERT OR REPLACE INTO meta (key, value) VALUES ('sit_od', strftime('%s','now'));",
 ];
 
 /// Aplikuje všechny dosud neaplikované migrace. Bezpečné volat při

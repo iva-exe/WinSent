@@ -1,4 +1,5 @@
 <script>
+	import { posuvne } from '$lib/posuvne.js';
 	// Dlaždice ze sekce Tasks — všechno, co se mění každou sekundu.
 	//
 	// Jedna komponenta na celou skupinu: widgety sdílejí tytéž pomocné
@@ -200,7 +201,7 @@
 		{#if siroka}<MiniGraf values={serie.gpu} vyska={34} zatez />{/if}
 	{/if}
 {:else if typ === 'graf'}
-	<div class="w-segs">
+	<div class="w-segs" use:posuvne>
 		{#each METRIKY as m (m.id)}
 			<button class="w-seg" class:on={metrika === m.id} onclick={() => (metrika = m.id)}>
 				{m.label}
@@ -243,7 +244,7 @@
 		<span class="w-empty">Zátěž jader se ještě nenačetla.</span>
 	{/if}
 {:else if typ === 'zrouti'}
-	<div class="w-segs">
+	<div class="w-segs" use:posuvne>
 		{#each ZROUTI as z (z.id)}
 			<button class="w-seg" class:on={podle === z.id} onclick={() => (podle = z.id)}>{z.label}</button>
 		{/each}
