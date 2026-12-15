@@ -284,7 +284,7 @@
 	/// Úklid nikdy neběží sám: příkaz se jen předvyplní do konzole projektu
 	/// a spustí se až Enterem (pracovní složka = kořen projektu).
 	function uklidit(s) {
-		if (vybrany && s.command) otevritKonzoliProjektu(vybrany, s.command);
+		if (vybrany && s.command) otevritKonzoliProjektu(vybrany, s.command, true);
 	}
 </script>
 

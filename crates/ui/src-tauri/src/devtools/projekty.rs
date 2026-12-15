@@ -1221,6 +1221,22 @@ fn projekty(force: bool) -> ProjektyDto {
     p
 }
 
+/// Projekty, které nástroj používají (id, jméno, cesta) — z cache, nic
+/// se nehledá. None = seznam projektů ještě nikdo nenačetl.
+pub(super) fn pouzivajici(tool: &str) -> Option<Vec<(String, String, String)>> {
+    s_cache(|c| {
+        Some(
+            c.projekty
+                .as_ref()?
+                .projects
+                .iter()
+                .filter(|p| p.tools.iter().any(|t| t == tool))
+                .map(|p| (p.id.clone(), p.name.clone(), p.path.clone()))
+                .collect(),
+        )
+    })
+}
+
 /// Kořen projektu z cache — jediný zdroj cest pro git a strom.
 pub(super) fn koren_projektu(id: &str) -> Result<(PathBuf, bool), String> {
     let p = s_cache(|c| {

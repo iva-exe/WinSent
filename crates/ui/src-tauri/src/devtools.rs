@@ -40,9 +40,18 @@ use win_sys::registry::{self, RegKey, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
 // bez okna s limitem a Job objectem (`spust_syrove`) a výsledek detekce
 // (kde je git, npm, python…) — a jako potomci k tomu vidí bez toho,
 // aby se cokoli z tohohle modulu otevíralo zbytku aplikace.
+mod beh;
+mod cesty;
+pub mod historie;
 pub mod knihovny;
+mod npm;
+pub mod odinstalace;
 pub mod projekty;
+mod straz;
 pub mod system;
+mod vysledek;
+
+use beh::{posli_stdin, spust_plan, spust_text, zastav, Krok, Odesilatel, Plan, Udalost};
 
 // ─────────────────────────────── DTO ───────────────────────────────
 
@@ -88,9 +97,16 @@ pub struct DevInstall {
     pub path_pos: Option<u32>,
     /// Ta složka PATH.
     pub path_dir: Option<String>,
-    /// Nabízí se „Aktualizovat vše“ (správce balíčků / toolchain — jedním
-    /// příkazem všechno, co spravuje). Příkaz sestaví až `prikaz_vse_pro`.
+    /// Nabízí se „Aktualizovat balíčky“ (správce balíčků / toolchain —
+    /// jedním příkazem všechno, co spravuje). Příkaz sestaví až
+    /// `prikaz_vse_pro`.
     pub update_all: bool,
+    /// Instalace je rozbitá (npm, které na svém Node.js nepoběží; složka
+    /// nvm bez node.exe…) — česky, celou větou. Aktualizace se pak
+    /// nenabízí, nebo se nabízí opravný příkaz.
+    pub problem: Option<String>,
+    /// Jde instalaci odinstalovat (koš u řádku) a čím; vyplní `sloz`.
+    pub uninstall: Option<odinstalace::OdinstInfo>,
     /// Položka „Aplikace a funkce“, pod kterou instalace leží (jméno,
     /// verze) — kontrola podle ní páruje řádek `winget list`, když ID
     /// z katalogu nesedí.
@@ -102,6 +118,28 @@ pub struct DevInstall {
     /// Kořen instalace — proti němu se páruje PATH, proměnné, procesy.
     #[serde(skip)]
     root: PathBuf,
+    /// Odinstalátor z „Aplikací a funkcí“ — jen když pod položkou leží
+    /// právě tahle instalace (ne víc instalací téhož nástroje).
+    #[serde(skip)]
+    arp_odinst: Option<odinstalace::ArpOdinst>,
+    /// Co k instalaci říkají „Aplikace a funkce“ kromě odinstalátoru —
+    /// podle toho se pozná, jestli ji správce smí odebrat.
+    #[serde(skip)]
+    arp_stav: odinstalace::ArpStav,
+    /// Jméno řádku `winget list`, ze kterého kontrola vzala winget ID.
+    #[serde(skip)]
+    winget_nazev: Option<String>,
+    /// Jak opravit rozbité npm: node.exe a npm-cli.js přibalené k Node.js,
+    /// který ho spouští, a verze npm, která s ním poběží jistě.
+    #[serde(skip)]
+    oprava_npm: Option<npm::OpravaNpm>,
+    /// npm: kam ukládá globální balíčky, když to není jeho vlastní složka
+    /// (npmrc přibalené k Node.js posílá `npm -g` do %APPDATA%\npm).
+    #[serde(skip)]
+    npm_prefix: Option<PathBuf>,
+    /// NVM_SYMLINK ukazuje na složku téhle (ne-nvm) instalace Node.js.
+    #[serde(skip)]
+    nvm_symlink: bool,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -121,15 +159,25 @@ pub struct DevCommand {
     pub display: String,
     pub cwd: Option<String>,
     pub note: Option<String>,
+    /// Co se tímhle během neaktualizuje a proč („21.0.0 (…): rozbitá…“).
+    pub skipped: Vec<String>,
+    /// Spouští instalátor (winget, MSI, setup.exe…): najednou smí běžet
+    /// jen jeden a ne, když pracuje Windows Installer (`straz`).
+    #[serde(skip)]
+    instalator: bool,
 }
 
 /// Událost `devtool-output`.
 #[derive(Debug, Clone, Serialize)]
 pub struct OutputEvent {
     pub run_id: u32,
-    /// "out" | "err"
+    /// "out" | "err" | "sys" (hlášení WinSentu, ne výstup procesu)
     pub stream: &'static str,
     pub line: String,
+    /// Řádek vypadá jako chyba (`vysledek::je_chybovy_radek`) — UI ho
+    /// zvýrazní. Ne každý řádek na stderr je chyba (rustup-init, git
+    /// a winget tam píšou i průběh).
+    pub chyba: bool,
 }
 
 /// Událost `devtool-exit`.
@@ -138,6 +186,13 @@ pub struct ExitEvent {
     pub run_id: u32,
     /// None = proces ukončen zvenku (Zastavit) nebo kód nejde zjistit.
     pub code: Option<i32>,
+    /// Podle kódu (ne podle stderr): 0, „žádná použitelná aktualizace“
+    /// winget nebo „hotovo, nutný restart“ jsou úspěch.
+    pub ok: bool,
+    /// Co kód znamená, česky (winget/MSI/VS Installer); None u nuly.
+    pub vyznam: Option<String>,
+    /// Záznam v historii Dev tools (výstup se dá stáhnout).
+    pub historie: Option<u64>,
 }
 
 // ───────────────────────────── katalog ─────────────────────────────
@@ -2205,11 +2260,51 @@ fn najdi_wsl(env: &Prostredi) -> Vec<Nalez> {
     Vec::new()
 }
 
-/// Položka „Aplikace a funkce“ (Uninstall) se složkou instalace.
+/// Položka „Aplikace a funkce“ (Uninstall). `misto` je prázdné, když
+/// instalátor složku nezapsal.
 struct Arp {
     nazev: String,
     verze: Option<String>,
     misto: String,
+    /// Totéž tak, jak to zapsal instalátor (pro okno odinstalace).
+    misto_puvodni: String,
+    /// Proč ji Windows nedovolí odebrat samostatně.
+    zamek: Option<String>,
+    /// Jméno podklíče (u MSI GUID produktu).
+    produkt: String,
+    uninstall: Option<String>,
+    /// SystemComponent=1: Windows položku v seznamu neukazují — součást
+    /// něčeho jiného, samostatně se neodinstalovává.
+    system: bool,
+    /// WindowsInstaller=1: odinstaluje se `msiexec /x {GUID}`.
+    msi: bool,
+}
+
+/// Položka, kterou samostatně odebrat nejde: `NoRemove`, nebo aktualizace
+/// jiného programu. Stejná pravidla i slova jako na stránce Programs
+/// (`validate::uninstall_lock_reason`) — tam rozhoduje služba, tady se
+/// podle nich jen zašedne koš.
+fn zamek_arp(
+    nazev: &str,
+    no_remove: bool,
+    rodic: Option<&str>,
+    druh: Option<&str>,
+) -> Option<String> {
+    let nazev = nazev.trim();
+    if no_remove {
+        return Some(format!(
+            "„{nazev}“ odinstalaci nedovoluje (NoRemove) — Windows ji nenabízejí ani v Nastavení; odebírá se instalátorem toho programu"
+        ));
+    }
+    let aktualizace = rodic.is_some_and(|r| !r.trim().is_empty())
+        || druh.is_some_and(|d| {
+            ["update", "security update", "hotfix", "service pack"]
+                .iter()
+                .any(|x| d.trim().eq_ignore_ascii_case(x))
+        });
+    aktualizace.then(|| {
+        format!("„{nazev}“ je aktualizace jiného programu — odebírá se s ním, ne samostatně")
+    })
 }
 
 fn nacti_arp(env: &Prostredi) -> Vec<Arp> {
@@ -2246,20 +2341,37 @@ fn nacti_arp(env: &Prostredi) -> Vec<Arp> {
     for (root, klic) in vetve {
         for sub in registry::enum_subkeys(root, klic) {
             let k = format!(r"{klic}\{sub}");
-            let Some(misto) = registry::read_string(root, &k, "InstallLocation") else {
-                continue;
-            };
-            let misto = norm(Path::new(misto.trim_matches('"')));
-            if misto.len() < 4 || zakazane.contains(&misto) {
-                continue;
-            }
+            // MSI Node.js, python.org a .NET složku nezapisují — prázdné
+            // místo se s ničím nespáruje (`pod`), ale odinstalátor se podle
+            // jména a verze najde (`odinstalace::arp_pro`).
+            let misto_puvodni = registry::read_string(root, &k, "InstallLocation")
+                .map(|m| m.trim_matches('"').trim_end_matches(['\\', '/']).to_string())
+                .filter(|m| {
+                    let m = norm(Path::new(m));
+                    m.len() >= 4 && !zakazane.contains(&m)
+                })
+                .unwrap_or_default();
+            let misto = norm(Path::new(&misto_puvodni));
             let Some(nazev) = registry::read_string(root, &k, "DisplayName") else {
                 continue;
             };
+            let cislo = |v: &str| registry::read_u64(root, &k, v).is_some_and(|x| x == 1);
+            let text = |v: &str| registry::read_string(root, &k, v);
             out.push(Arp {
+                zamek: zamek_arp(
+                    &nazev,
+                    cislo("NoRemove"),
+                    text("ParentKeyName").as_deref(),
+                    text("ReleaseType").as_deref(),
+                ),
+                misto_puvodni,
                 nazev,
                 verze: registry::read_string(root, &k, "DisplayVersion"),
                 misto,
+                produkt: sub.clone(),
+                uninstall: registry::read_string(root, &k, "UninstallString"),
+                system: cislo("SystemComponent"),
+                msi: cislo("WindowsInstaller"),
             });
         }
     }
@@ -2466,6 +2578,14 @@ fn bezici_procesy() -> Vec<String> {
         .collect()
 }
 
+/// „Git 2.34.1“ — do historie, souhrnů a hlášení.
+fn nazev_instalace(t: &DevTool, i: &DevInstall) -> String {
+    match &i.version {
+        Some(v) => format!("{} {v}", t.name),
+        None => t.name.clone(),
+    }
+}
+
 fn ted() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -2617,6 +2737,20 @@ fn detekuj() -> DevToolsDto {
                     usage.push(format!("Právě běží: {}", s.join(", ")));
                 }
             }
+            // nvm-windows přepíná verze odkazem NVM_SYMLINK. Když míří na
+            // složku, kterou spravuje instalátor Node.js (MSI), `nvm use`
+            // ji přepíše odkazem a MSI pak aktualizuje/odinstaluje něco,
+            // co už není jeho — perou se o tutéž složku.
+            let nvm_symlink = d.id == "node"
+                && zdroj.as_deref() != Some("nvm")
+                && env
+                    .prom("NVM_SYMLINK")
+                    .is_some_and(|s| norm(Path::new(&s)) == r);
+            if nvm_symlink {
+                usage.push(
+                    "Pozor: NVM_SYMLINK ukazuje na tuhle složku — nvm (nvm use) a instalátor Node.js se o ni perou".into(),
+                );
+            }
             installs.push(DevInstall {
                 key: n.klic.clone().unwrap_or_else(|| hash(&norm(&n.path))),
                 version: n.verze.clone(),
@@ -2628,9 +2762,17 @@ fn detekuj() -> DevToolsDto {
                 path_pos,
                 path_dir,
                 update_all: false,
+                problem: None,
+                uninstall: None,
                 arp: arp_nalezu(n, &ctx),
                 exe: n.exe.clone(),
                 root: n.root.clone(),
+                arp_odinst: odinstalace::arp_pro(n, &moje, &ctx),
+                arp_stav: odinstalace::arp_stav(n, &moje, &ctx),
+                winget_nazev: None,
+                oprava_npm: None,
+                npm_prefix: None,
+                nvm_symlink,
             });
         }
         // Aktivní nahoru, pak od nejnovější verze.
@@ -2653,6 +2795,7 @@ fn detekuj() -> DevToolsDto {
         });
     }
     propoj(&mut tools);
+    npm::zkontroluj_npm(&mut tools, &env);
     DevToolsDto {
         tools,
         scanned_ts: ted(),
@@ -2868,6 +3011,48 @@ fn podle_rustupu(cur: Option<&str>, r: &RustupRadek) -> UpdateInfo {
     info
 }
 
+/// Stav podle řádku `winget list`. Sloupec „Available“ sám nestačí:
+/// když se program aktualizoval mimo winget (`bun upgrade`, vlastní
+/// aktualizátor), winget pořád eviduje starou verzi a „dostupná“ může
+/// být starší než to, co je na disku — instalace pak svítila jako
+/// zastaralá navždy. Když verze z detekce nesedí s tou, kterou eviduje
+/// winget, rozhoduje porovnání s nainstalovanou.
+fn podle_wingetu(cur: Option<&str>, radek: &WingetRadek) -> UpdateInfo {
+    let outdated = match (radek.dostupna.as_deref(), cur) {
+        (None, _) => false,
+        (Some(_), None) => true,
+        (Some(d), Some(c)) => {
+            verze_sedi(c, &radek.verze) || porovnej(c, d) == std::cmp::Ordering::Less
+        }
+    };
+    let mut note = format!("Podle winget ({})", radek.id);
+    let latest = if outdated {
+        radek.dostupna.clone()
+    } else {
+        match cur {
+            Some(c) if !verze_sedi(c, &radek.verze) && radek.dostupna.is_some() => {
+                note.push_str(&format!(
+                    "; winget eviduje starší verzi {} — nainstalovaná je novější (aktualizovaná mimo winget)",
+                    radek.verze
+                ));
+                Some(c.to_string())
+            }
+            _ => Some(
+                radek
+                    .dostupna
+                    .clone()
+                    .unwrap_or_else(|| radek.verze.clone()),
+            ),
+        }
+    };
+    UpdateInfo {
+        latest,
+        outdated,
+        command: None,
+        note: Some(note),
+    }
+}
+
 /// `choco outdated -r`: „git|2.45.1|2.47.1|false“ → balík → (současná, nová).
 fn parse_choco_outdated(text: &str) -> HashMap<String, (String, String)> {
     text.lines()
@@ -3022,6 +3207,8 @@ struct Zaznam {
     info: UpdateInfo,
     /// Kontrola zjistila lepší zdroj (winget spáruje i ručně instalovaný Git).
     zdroj: Option<String>,
+    /// Jméno řádku winget, ze kterého `zdroj` je (důkaz pro odinstalaci).
+    winget_nazev: Option<String>,
 }
 
 type Mapa = HashMap<(String, String), Zaznam>;
@@ -3068,6 +3255,11 @@ fn podle(current: Option<&str>, latest: Option<String>, note: Option<String>) ->
 /// Verze „rodiče“ instalace (Node.js k npm, Python k pipu): ten se
 /// stejným kořenem. npm z `%APPDATA%\npm` žádný vlastní Node nemá —
 /// spustí ho ten, který je na PATH první.
+///
+/// Složka verze nvm (`nvm\v14.16.1`) ale svůj Node.js mít MUSÍ: když
+/// node.exe chybí (osiřelá složka), npm z ní by sice spustil Node.js
+/// z PATH, jenže verzi pro ni nelze odvodit od aktivního Node — cíl
+/// „npm 10.5.0 pro v14“ podle Node 21 byl přesně ta chyba z diagnózy.
 fn verze_rodice(tools: &[DevTool], rodic: &str, i: &DevInstall) -> Option<String> {
     let t = tools.iter().find(|t| t.id == rodic)?;
     let r = norm(&i.root);
@@ -3075,7 +3267,7 @@ fn verze_rodice(tools: &[DevTool], rodic: &str, i: &DevInstall) -> Option<String
         .iter()
         .find(|p| norm(&p.root) == r)
         .or_else(|| {
-            (rodic == "node")
+            (rodic == "node" && i.source.as_deref() != Some("nvm"))
                 .then(|| t.installs.iter().find(|p| p.active))
                 .flatten()
         })
@@ -3117,18 +3309,8 @@ fn npm_info(tools: &[DevTool], t: &DevTool, i: &DevInstall, v: &Vysledky) -> Upd
     let node = verze_rodice(tools, "node", i);
     // npm přibalené k nejnovějšímu vydání téže řady Node.js — to s ním
     // poběží jistě.
-    let pribalene = || -> Option<(String, String)> {
-        let hl = node.as_deref().and_then(hlavni)?;
-        let idx = match &v.node {
-            Some(Ok(idx)) => idx,
-            _ => return None,
-        };
-        idx.iter()
-            .find(|r| hlavni(&r.verze) == Some(hl) && r.npm.is_some())
-            .map(|r| (r.npm.clone().unwrap_or_default(), r.verze.clone()))
-    };
     let podle_rady = |proc: String| -> UpdateInfo {
-        match pribalene() {
+        match npm_rady(v, node.as_deref()) {
             Some((npm, s_node)) => {
                 // Uživatel už může mít novější npm, než je přibalené.
                 let latest = match cur {
@@ -3144,9 +3326,24 @@ fn npm_info(tools: &[DevTool], t: &DevTool, i: &DevInstall, v: &Vysledky) -> Upd
                     )),
                 )
             }
-            None => neznamo(&format!(
-                "{proc}; které npm unese tenhle Node.js, se nepodařilo zjistit"
-            )),
+            None => match npm_rady_kandidat(v, node.as_deref()) {
+                // Ani npm z nejnovějšího vydání téže řady tady nepoběží
+                // (npm 10.8.2 na Node 20.0.0): nechat současné.
+                Some((npm, s_node))
+                    if v.npm_engines.get(&npm).is_some_and(|e| e.is_some()) =>
+                {
+                    podle(
+                        cur,
+                        cur.map(str::to_string),
+                        Some(format!(
+                            "{proc}; ani npm {npm} (přibalené k Node.js {s_node}) na něm nepoběží — nejdřív aktualizuj Node.js"
+                        )),
+                    )
+                }
+                _ => neznamo(&format!(
+                    "{proc}; které npm unese tenhle Node.js, se nepodařilo zjistit"
+                )),
+            },
         }
     };
     let jmeno = t.name.as_str();
@@ -3201,6 +3398,84 @@ fn npm_info(tools: &[DevTool], t: &DevTool, i: &DevInstall, v: &Vysledky) -> Upd
     }
 }
 
+/// Jiné npm ve složce, kam tohle ukládá globální balíčky: přibalené
+/// `npm.cmd` mu předá každý příkaz, takže `npm install -g npm` změní
+/// jen to druhé a přibalené by svítilo jako zastaralé navždy.
+fn npm_v_prefixu<'a>(t: &'a DevTool, i: &DevInstall) -> Option<&'a DevInstall> {
+    let p = norm(i.npm_prefix.as_ref()?);
+    t.installs
+        .iter()
+        .find(|o| t.id == "npm" && o.key != i.key && norm(&o.root) == p)
+}
+
+/// npm přibalené k nejnovějšímu vydání řady, ve které Node.js je. Jen
+/// kandidát: v rámci řady se požadavky zpřísňují (npm 10.8.2 z Node 20.19
+/// chce aspoň 20.5). (npm, Node.js)
+fn npm_rady_kandidat(v: &Vysledky, node: Option<&str>) -> Option<(String, String)> {
+    let hl = node.and_then(hlavni)?;
+    let Some(Ok(idx)) = &v.node else {
+        return None;
+    };
+    idx.iter()
+        .find(|r| hlavni(&r.verze) == Some(hl) && r.npm.is_some())
+        .map(|r| (r.npm.clone().unwrap_or_default(), r.verze.clone()))
+}
+
+/// Totéž, ale jen když na TOMHLE Node.js opravdu poběží: je přibalené
+/// právě k němu, nebo to říká jeho vlastní `engines.node`.
+fn npm_rady(v: &Vysledky, node: Option<&str>) -> Option<(String, String)> {
+    let nv = node?;
+    npm_rady_kandidat(v, node).filter(|(npm, s_node)| {
+        porovnej(s_node, nv) == std::cmp::Ordering::Equal
+            || v.npm_engines
+                .get(npm)
+                .and_then(|e| e.as_deref())
+                .is_some_and(|e| splnuje_semver(nv, e) == Some(true))
+    })
+}
+
+/// Verze npm, u kterých je potřeba zjistit `engines.node`, než se nabídnou.
+fn npm_k_overeni(tools: &[DevTool], v: &Vysledky) -> Vec<String> {
+    let mut out: Vec<String> = tools
+        .iter()
+        .filter(|t| t.id == "npm")
+        .flat_map(|t| &t.installs)
+        .filter_map(|i| verze_rodice(tools, "node", i))
+        .filter(|nv| npm_rady(v, Some(nv)).is_none())
+        .filter_map(|nv| npm_rady_kandidat(v, Some(&nv)))
+        .map(|(npm, _)| npm)
+        .filter(|n| cista_verze(n))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// Rozbité npm: „nejnovější“ je verze, která na jeho Node.js poběží —
+/// klidně nižší než ta nainstalovaná.
+fn oprava_npm_info(tools: &[DevTool], i: &DevInstall, v: &Vysledky) -> UpdateInfo {
+    let Some(o) = &i.oprava_npm else {
+        return neznamo("Rozbitá instalace — není s čím porovnávat");
+    };
+    let node = verze_rodice(tools, "node", i);
+    let cil = npm_rady(v, node.as_deref())
+        .map(|(npm, _)| npm)
+        .filter(|n| cista_verze(n) && porovnej(n, &o.verze) == std::cmp::Ordering::Greater)
+        .unwrap_or_else(|| o.verze.clone());
+    oprava_npm_na(&cil)
+}
+
+fn oprava_npm_na(cil: &str) -> UpdateInfo {
+    UpdateInfo {
+        latest: Some(cil.to_string()),
+        outdated: true,
+        command: None,
+        note: Some(format!(
+            "Oprava nainstaluje npm {cil}, které na tomhle Node.js poběží"
+        )),
+    }
+}
+
 /// balík → (současná, nová)
 type ChocoMapa = HashMap<String, (String, String)>;
 #[derive(Debug, Clone, PartialEq)]
@@ -3237,6 +3512,8 @@ struct Vysledky {
     choco: Option<Result<ChocoMapa, String>>,
     rustup: Option<Result<RustupMapa, String>>,
     npm: HashMap<&'static str, Result<NpmVydani, String>>,
+    /// verze npm → její `engines.node` (None = nezjištěno).
+    npm_engines: HashMap<String, Option<String>>,
     pip: HashMap<String, Result<String, String>>,
     git: Option<Result<String, String>>,
     node: Option<Result<NodeIndex, String>>,
@@ -3292,7 +3569,16 @@ fn zkontroluj(tools: &[DevTool], jen: Option<&HashSet<String>>) -> Mapa {
     let choco = exe_nastroje(tools, "choco").filter(|_| zdroj_zacina("choco"));
     let rustup = exe_nastroje(tools, "rustup")
         .filter(|_| ["rust", "cargo", "rustup"].iter().any(|i| chci(i)));
-    let npm = exe_nastroje(tools, "npm");
+    // Rozbité npm se obejde přes npm přibalené k Node.js — i tak jde zjistit,
+    // na jakou verzi ho opravit.
+    let npm = npm::hlavni_npm(tools).and_then(|i| {
+        npm::volani(tools, i).or_else(|| {
+            Some(npm::Volani {
+                node: i.exe.clone().filter(|_| i.problem.is_none())?,
+                cli: None,
+            })
+        })
+    });
     let pipy: Vec<(String, PathBuf)> = tools
         .iter()
         .filter(|t| t.id == "pip" && chci("pip"))
@@ -3317,6 +3603,7 @@ fn zkontroluj(tools: &[DevTool], jen: Option<&HashSet<String>>) -> Mapa {
         choco: None,
         rustup: None,
         npm: HashMap::new(),
+        npm_engines: HashMap::new(),
         pip: HashMap::new(),
         git: None,
         node: None,
@@ -3380,7 +3667,7 @@ fn zkontroluj(tools: &[DevTool], jen: Option<&HashSet<String>>) -> Mapa {
                         // té které instalace běžet.
                         let balik = format!("{b}@latest");
                         let args = ["view", &balik, "version", "engines.node", "--json"];
-                        chyba_spusteni("npm", spust(&npm, &args, lim(20), env)).and_then(|v| {
+                        chyba_spusteni("npm", npm.spust(&args, lim(20), env)).and_then(|v| {
                             parse_npm_view(&v.out)
                                 .ok_or_else(|| "npm view nevrátil verzi".to_string())
                         })
@@ -3466,6 +3753,23 @@ fn zkontroluj(tools: &[DevTool], jen: Option<&HashSet<String>>) -> Mapa {
             .filter_map(|(k, h)| h.map(|h| (k, j(h.join()))))
             .collect();
     });
+
+    // Na jakou verzi npm nabídnout aktualizaci nebo opravu: ověřit proti
+    // Node.js té instalace, až když je index — obvykle jeden dotaz.
+    if let Some(npm) = npm.as_ref().filter(|_| ma("npm")) {
+        let env = &env;
+        vys.npm_engines = paralelne(npm_k_overeni(tools, &vys), 4, |v| {
+            let balik = format!("npm@{v}");
+            let args = ["view", &balik, "version", "engines.node", "--json"];
+            let e = npm
+                .spust(&args, lim(20), env)
+                .and_then(|x| parse_npm_view(&x.out))
+                .and_then(|n| n.engines);
+            (v, e)
+        })
+        .into_iter()
+        .collect();
+    }
 
     // Starý pip bez `pip index` (< 21.2): nejnovější verze z PyPI (jednou).
     // `pip index` sám bere jen verze, které daný Python unese; tady se to
@@ -3678,28 +3982,19 @@ fn vyhodnot(tools: &[DevTool], v: &Vysledky, jen: Option<&HashSet<String>>) -> M
                     None => neznamo("Chocolatey nebyl nalezen"),
                 }
             } else if let (Some(radek), true) = (w, zdroj != "rustup" || t.id == "rustup") {
-                let rustup_radek = match &v.rustup {
-                    Some(Ok(m)) if t.id == "rustup" => m.get("rustup").cloned(),
-                    _ => None,
-                };
-                match rustup_radek {
-                    // rustup sám hlásí stav sebe — přednost před wingetem.
-                    Some(r) => podle_rustupu(cur, &r),
-                    None => {
-                        novy_zdroj = Some(format!("winget:{}", radek.id));
-                        UpdateInfo {
-                            latest: Some(
-                                radek
-                                    .dostupna
-                                    .clone()
-                                    .unwrap_or_else(|| radek.verze.clone()),
-                            ),
-                            outdated: radek.dostupna.is_some(),
-                            command: None,
-                            note: Some(format!("Podle winget ({})", radek.id)),
-                        }
-                    }
+                // Rustup, který spravuje winget, má `rustup self update`
+                // vypnutý — aktualizuje ho jen winget. Dvě cesty („rustup
+                // check“ a winget) by nabízely dva příkazy, z nichž jeden
+                // nic neudělá; platí winget.
+                novy_zdroj = Some(format!("winget:{}", radek.id));
+                let mut info = podle_wingetu(cur, radek);
+                if t.id == "rustup" {
+                    info.note = Some(format!(
+                        "{} · rustup spravuje winget (rustup self update je vypnutý); toolchainy aktualizuje rustup update",
+                        info.note.unwrap_or_default()
+                    ));
                 }
+                info
             } else if zdroj == "rustup" && matches!(t.id.as_str(), "rust" | "cargo" | "rustup") {
                 match &v.rustup {
                     Some(Ok(m)) => {
@@ -3742,6 +4037,19 @@ fn vyhodnot(tools: &[DevTool], v: &Vysledky, jen: Option<&HashSet<String>>) -> M
                     Some(Err(e)) => neznamo(e),
                     None => neznamo("rustup nebyl nalezen"),
                 }
+            } else if t.id == "npm" && i.problem.is_some() {
+                oprava_npm_info(tools, i, v)
+            } else if let Some(jine) = npm_v_prefixu(t, i) {
+                UpdateInfo {
+                    latest: None,
+                    outdated: false,
+                    command: None,
+                    note: Some(format!(
+                        "Přibalené k Node.js — mění se jen s ním. Příkaz npm předává práci npm {} ve složce {}; aktualizuje se to",
+                        jine.version.as_deref().unwrap_or("?"),
+                        jine.root.display()
+                    )),
+                }
             } else if matches!(t.id.as_str(), "npm" | "pnpm" | "yarn") && zdroj != "corepack" {
                 npm_info(tools, t, i, v)
             } else if t.id == "pip" {
@@ -3769,15 +4077,38 @@ fn vyhodnot(tools: &[DevTool], v: &Vysledky, jen: Option<&HashSet<String>>) -> M
                             .find(|r| hl.is_some() && hlavni(&r.verze) == hl)
                             .map(|r| r.verze.clone());
                         let lts = idx.iter().find(|r| r.lts.is_some());
-                        let note = lts.map(|r| {
-                            format!(
-                                "Nejnovější LTS: {} ({}); porovnáno v rámci řady {}",
-                                r.verze,
-                                r.lts.clone().unwrap_or_default(),
-                                hl.unwrap_or(0)
-                            )
+                        // Lichá řada po vydání další LTS skončila: opravy
+                        // už nedostane a winget ji ani nenabízí. U nvm
+                        // rozhoduje uživatel, které řady si drží.
+                        let skoncila = lts.filter(|r| {
+                            zdroj != "nvm"
+                                && hl.is_some_and(|h| {
+                                    h % 2 == 1 && hlavni(&r.verze).is_some_and(|l| l > h)
+                                })
                         });
-                        podle(cur, rada, note)
+                        match (skoncila, lts) {
+                            (Some(r), _) => podle(
+                                cur,
+                                Some(r.verze.clone()),
+                                Some(format!(
+                                    "Řada {} už není podporovaná (liché řady žijí půl roku) — náhradou je LTS {} ({})",
+                                    hl.unwrap_or(0),
+                                    r.verze,
+                                    r.lts.clone().unwrap_or_default()
+                                )),
+                            ),
+                            (None, Some(r)) => podle(
+                                cur,
+                                rada,
+                                Some(format!(
+                                    "Nejnovější LTS: {} ({}); porovnáno v rámci řady {}",
+                                    r.verze,
+                                    r.lts.clone().unwrap_or_default(),
+                                    hl.unwrap_or(0)
+                                )),
+                            ),
+                            (None, None) => podle(cur, rada, None),
+                        }
                     }
                     Some(Err(e)) => neznamo(e),
                     None => neznamo("Nejnovější verzi se nepodařilo zjistit"),
@@ -3825,6 +4156,7 @@ fn vyhodnot(tools: &[DevTool], v: &Vysledky, jen: Option<&HashSet<String>>) -> M
                 Zaznam {
                     verze: i.version.clone(),
                     info,
+                    winget_nazev: w.filter(|_| novy_zdroj.is_some()).map(|r| r.nazev.clone()),
                     zdroj: novy_zdroj,
                 },
             );
@@ -3897,8 +4229,34 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
         if !platne_id(id) {
             return None;
         }
+        // Build Tools přes winget končily 0x8A150006 bez vysvětlení
+        // (instalátor VS zakazuje zvýšená práva a neřekne, kdo drží soubory).
+        if tool.id == "msvc" {
+            return None;
+        }
         let w = exe_nastroje(tools, "winget")?;
-        (vec![cesta(w), s("upgrade"), s("--id"), s(id), s("-e")], uac)
+        // Oracle starou Javu odebere dřív, než nainstaluje novou.
+        let note = if id.starts_with("Oracle.JavaRuntimeEnvironment") {
+            uac.map(|u| format!("{u} Pozor: balíček Oracle nejdřív odinstaluje starou Javu a pak instaluje novou — když instalace selže nebo ji přerušíš, zůstane počítač bez téhle Javy."))
+        } else {
+            uac
+        };
+        // --source winget: bez něj winget hledá i ve Storu a ten se
+        // napřed ptá na souhlas s podmínkami. Souhlas s čímkoli
+        // (--accept-…-agreements) WinSent za uživatele nedává — winget
+        // se zeptá v konzoli.
+        (
+            vec![
+                cesta(w),
+                s("upgrade"),
+                s("--id"),
+                s(id),
+                s("-e"),
+                s("--source"),
+                s("winget"),
+            ],
+            note,
+        )
     } else if let Some(app) = zdroj.strip_prefix("scoop:") {
         if !platne_id(app) {
             return None;
@@ -3940,15 +4298,41 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
                 .filter(|v| cista_verze(v))
         };
         match tool.id.as_str() {
+            "npm" if inst.problem.is_some() => {
+                // Rozbité npm se samo neopraví: spustit npm přibalené
+                // k Node.js přímo přes node.exe.
+                let o = inst.oprava_npm.as_ref()?;
+                let v = presna().unwrap_or_else(|| o.verze.clone());
+                (
+                    vec![
+                        cesta(o.node.clone()),
+                        cesta(o.cli.clone()),
+                        s("install"),
+                        s("-g"),
+                        format!("npm@{v}"),
+                    ],
+                    Some(format!(
+                        "Oprava: npm {} přibalené k Node.js (spuštěné přímo, ne přes rozbité npm) nainstaluje npm {v}.",
+                        o.verze
+                    )),
+                )
+            }
+            "npm" if npm_v_prefixu(tool, inst).is_some() => return None,
             "npm" => {
                 let e = inst.exe.clone()?;
                 let v = presna()?;
-                let pozn = je_v_program_files(&e)
-                    .then(|| s("npm v Program Files potřebuje zápis do Program Files — bez práv správce skončí chybou EPERM."));
+                let pozn = match &inst.npm_prefix {
+                    Some(p) => Some(format!(
+                        "npm ukládá globální balíčky do {}, takže nová verze přibude tam a přibalená zůstane; příkaz npm pak spustí tu novou.",
+                        p.display()
+                    )),
+                    None => je_v_program_files(&e)
+                        .then(|| s("npm v Program Files potřebuje zápis do Program Files — bez práv správce skončí chybou EPERM.")),
+                };
                 (vec![cesta(e), s("install"), s("-g"), format!("npm@{v}")], pozn)
             }
             "pnpm" if zdroj == "npm" => {
-                let npm = exe_nastroje(tools, "npm")?;
+                let npm = npm::zdrave(tools)?;
                 let v = presna()?;
                 (vec![cesta(npm), s("install"), s("-g"), format!("pnpm@{v}")], None)
             }
@@ -3957,7 +4341,7 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
                 (vec![cesta(inst.exe.clone()?), s("self-update"), v], None)
             }
             "yarn" if zdroj == "npm" => {
-                let npm = exe_nastroje(tools, "npm")?;
+                let npm = npm::zdrave(tools)?;
                 let v = presna()?;
                 (vec![cesta(npm), s("install"), s("-g"), format!("yarn@{v}")], None)
             }
@@ -3971,7 +4355,7 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
                 Some(s("Stáhne a spustí instalátor Git for Windows; ten se může zeptat na práva správce.")),
             ),
             "bun" if zdroj == "npm" => {
-                let npm = exe_nastroje(tools, "npm")?;
+                let npm = npm::zdrave(tools)?;
                 let v = presna()?;
                 (vec![cesta(npm), s("install"), s("-g"), format!("bun@{v}")], None)
             }
@@ -4005,12 +4389,26 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
             }
             "node" if matches!(zdroj, "installer" | "standalone") => {
                 // winget tuhle instalaci nezná (jinak by zdroj byl winget:…).
-                // Sudá řada = LTS, lichá = Current.
+                // Sudá řada = LTS, lichá = Current — dokud žije. Skončené
+                // liché řadě kontrola za cíl dala LTS (vyšší sudou).
                 let w = exe_nastroje(tools, "winget")?;
-                let lts = inst.version.as_deref().and_then(hlavni).is_none_or(|m| m % 2 == 0);
+                let cil = presna().as_deref().and_then(hlavni);
+                let lts = inst
+                    .version
+                    .as_deref()
+                    .and_then(hlavni)
+                    .is_none_or(|m| m % 2 == 0 || cil.is_some_and(|c| c > m && c % 2 == 0));
                 let id = if lts { "OpenJS.NodeJS.LTS" } else { "OpenJS.NodeJS" };
                 (
-                    vec![cesta(w), s("install"), s("--id"), s(id), s("-e")],
+                    vec![
+                        cesta(w),
+                        s("install"),
+                        s("--id"),
+                        s(id),
+                        s("-e"),
+                        s("--source"),
+                        s("winget"),
+                    ],
                     Some(format!(
                         "winget tuhle instalaci Node.js nezná, takže ji neumí aktualizovat. Tenhle příkaz nainstaluje {} přes winget: instalaci z nodejs.org (MSI) nahradí a dál ji bude spravovat winget; přenosnou verzi (zip) nenahradí — vznikne druhá instalace. Je-li nainstalovaná novější verze, instalátor skončí chybou. {}",
                         if lts { "nejnovější LTS" } else { "nejnovější Current" },
@@ -4024,17 +4422,47 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
     // `python -m` dává pracovní složku na začátek sys.path: `pip.py` nebo
     // `pip\` v profilu (kam smí psát kdokoli s právy uživatele) by se
     // spustil místo pipu. System32 nic takového nemá — stejně jako u sond.
+    let mut c = hotovy_prikaz(tools, tool, argv, note);
+    if inst.nvm_symlink {
+        let pozor = "Pozor: NVM_SYMLINK ukazuje na stejnou složku, do které instaluje instalátor Node.js. Po nvm use by tu místo instalace byl odkaz nvm — používej jen jedno z toho.";
+        c.note = Some(match c.note {
+            Some(n) => format!("{n} {pozor}"),
+            None => pozor.into(),
+        });
+    }
+    Some(c)
+}
+
+fn hotovy_prikaz(
+    tools: &[DevTool],
+    tool: &DevTool,
+    argv: Vec<String>,
+    note: Option<String>,
+) -> DevCommand {
     let cwd = if tool.id == "pip" {
         proc_env("SystemRoot").join("System32")
     } else {
         proc_env("USERPROFILE")
     };
-    Some(DevCommand {
+    DevCommand {
         display: zobraz_kratce(tools, &argv),
+        instalator: je_instalator(&argv),
         argv,
         cwd: Some(cwd.to_string_lossy().to_string()).filter(|s| !s.is_empty() && s != "System32"),
         note,
-    })
+        skipped: Vec::new(),
+    }
+}
+
+/// Spustí příkaz instalátor (MSI, setup.exe)? Takový smí běžet jen jeden.
+fn je_instalator(argv: &[String]) -> bool {
+    let jm = argv
+        .first()
+        .and_then(|e| Path::new(e).file_stem())
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    matches!(jm.as_str(), "winget" | "choco" | "msiexec" | "wsl")
+        || argv.iter().any(|a| a == "update-git-for-windows")
 }
 
 /// Proč pro nástroj příkaz není (pro UpdateInfo.note, když je zastaralý).
@@ -4044,7 +4472,9 @@ fn bez_prikazu(tool: &DevTool, inst: &DevInstall) -> &'static str {
             "Verzi Node.js přepíná nvm: nvm install <verze> a nvm use <verze> (nvm.exe se nenašlo)"
         }
         (_, Some("corepack")) => "Spravuje ho Corepack: corepack use <nástroj>@latest v projektu",
-        ("msvc", _) => "Aktualizuje ho Visual Studio Installer",
+        ("msvc", _) => "Aktualizuje ho Visual Studio Installer — otevři ho tlačítkem u instalace",
+        ("npm", _) if inst.problem.is_some() => "Rozbitá instalace",
+        (_, Some("npm")) => "npm je rozbité — nejdřív oprav npm",
         ("node", _) => "Node.js bez winget: nainstaluj winget, nebo novou verzi z nodejs.org",
         ("python", Some("Microsoft Store")) => "Python ze Storu aktualizuje Microsoft Store",
         _ => "Tenhle nástroj aktualizuje jeho vlastní instalátor",
@@ -4073,7 +4503,7 @@ fn dotnet_ma_nastroje(inst: &DevInstall) -> bool {
         })
 }
 
-/// Nabízí se u instalace „Aktualizovat vše“? Správci celého počítače
+/// Nabízí se u instalace „Aktualizovat balíčky“? Správci celého počítače
 /// (winget, Scoop, rustup…) jen u instalace, kterou spustí terminál;
 /// npm, pnpm a pip mají globální balíčky každá instalace své.
 fn ma_vse(_tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> bool {
@@ -4085,11 +4515,13 @@ fn ma_vse(_tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> bool {
             .or_else(|| tool.installs.iter().find(|i| i.exe.is_some()))
             .is_some_and(|i| i.key == inst.key)
     };
-    if inst.exe.is_none() {
+    if inst.exe.is_none() || inst.problem.is_some() {
         return false;
     }
     match tool.id.as_str() {
-        "npm" | "pip" => true,
+        // Přibalené npm by aktualizovalo tytéž balíčky jako npm v prefixu.
+        "npm" => npm_v_prefixu(tool, inst).is_none(),
+        "pip" => true,
         "pnpm" => zdroj != "corepack",
         "winget" | "scoop" | "choco" | "rustup" | "cargo" => hlavni_inst(),
         "bun" | "deno" => zdroj != "npm" && hlavni_inst(),
@@ -4098,9 +4530,12 @@ fn ma_vse(_tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> bool {
     }
 }
 
-/// Co „Aktualizovat vše“ potřebuje vědět mimo detekci.
+/// Co „Aktualizovat balíčky“ potřebuje vědět mimo detekci.
 #[derive(Default)]
 struct Doplnky {
+    /// Globální balíčky npm a verze, které Node.js unese; None = ještě
+    /// nezjištěno.
+    npm: Option<Vec<npm::Polozka>>,
     /// Zastaralé balíčky pipu té instalace (`pip list --outdated`); None =
     /// ještě nezjištěno.
     pip: Option<Vec<String>>,
@@ -4110,9 +4545,54 @@ struct Doplnky {
     cargo: Vec<String>,
 }
 
-/// Jediné místo, kde vzniká příkaz „Aktualizovat vše“. Stejná pravidla
-/// jako `sestav_prikaz`: pevné šablony, cesty ze skenu, jména balíčků
-/// jen přes `platne_id`.
+/// Balíčky npm po jednom: `npm install -g <balík>@<verze>`. Nikdy
+/// `npm update -g` — ten nainstaluje i to, co na tomhle Node.js nepoběží,
+/// včetně npm samotného.
+#[allow(clippy::type_complexity)]
+fn sestav_balicky_npm(
+    tools: &[DevTool],
+    tool: &DevTool,
+    inst: &DevInstall,
+    plan: &[npm::Polozka],
+) -> Result<(Vec<(String, DevCommand)>, Vec<String>), String> {
+    let e = inst
+        .exe
+        .as_ref()
+        .ok_or("npm se nenašlo")?
+        .to_string_lossy()
+        .to_string();
+    let (mut kroky, mut preskoceno) = (Vec::new(), Vec::new());
+    for p in plan.iter().filter(|p| npm::platny_balik(&p.balik)) {
+        match &p.cil {
+            Ok(v) if cista_verze(v) => {
+                let argv = vec![
+                    e.clone(),
+                    "install".into(),
+                    "-g".into(),
+                    format!("{}@{v}", p.balik),
+                ];
+                kroky.push((
+                    format!("{} {v}", p.balik),
+                    hotovy_prikaz(tools, tool, argv, None),
+                ));
+            }
+            Ok(_) => {}
+            Err(duvod) => preskoceno.push(format!("{}: {duvod}", p.balik)),
+        }
+    }
+    if kroky.is_empty() {
+        return Err(if preskoceno.is_empty() {
+            "Všechny globální balíčky npm jsou aktuální — není co aktualizovat. (npm samo se aktualizuje vlastním tlačítkem.)".into()
+        } else {
+            format!("Není co aktualizovat. {}", preskoceno.join("; "))
+        });
+    }
+    Ok((kroky, preskoceno))
+}
+
+/// Jediné místo, kde vzniká příkaz „Aktualizovat balíčky“ (npm viz
+/// `sestav_balicky_npm`). Stejná pravidla jako `sestav_prikaz`: pevné
+/// šablony, cesty ze skenu, jména balíčků jen přes `platne_id`.
 fn sestav_prikaz_vse(
     tools: &[DevTool],
     tool: &DevTool,
@@ -4120,7 +4600,7 @@ fn sestav_prikaz_vse(
     dopl: &Doplnky,
 ) -> Result<DevCommand, String> {
     if !ma_vse(tools, tool, inst) {
-        return Err("Pro tenhle nástroj WinSent „Aktualizovat vše“ nemá".into());
+        return Err("Pro tenhle nástroj WinSent „Aktualizovat balíčky“ nemá".into());
     }
     let s = |x: &str| x.to_string();
     let exe = inst.exe.clone().ok_or("Spustitelný soubor nenalezen")?;
@@ -4129,8 +4609,8 @@ fn sestav_prikaz_vse(
         |b: &[String]| -> Vec<String> { b.iter().filter(|x| platne_id(x)).cloned().collect() };
     let (argv, note): (Vec<String>, Option<String>) = match tool.id.as_str() {
         "winget" => (
-            vec![e, s("upgrade"), s("--all")],
-            Some(s("Aktualizuje všechno, co winget aktualizovat umí — i programy mimo vývojářské nástroje. Instalátory se mohou zeptat na práva správce (UAC).")),
+            vec![e, s("upgrade"), s("--all"), s("--source"), s("winget")],
+            Some(s("Aktualizuje všechno, co winget aktualizovat umí — i programy mimo vývojářské nástroje (aplikace ze Storu aktualizuje Store). Instalátory se mohou zeptat na práva správce (UAC).")),
         ),
         "scoop" => (
             vec![e, s("update"), s("*")],
@@ -4139,11 +4619,6 @@ fn sestav_prikaz_vse(
         "choco" => (
             vec![e, s("upgrade"), s("all"), s("-y")],
             Some(s("Chocolatey potřebuje práva správce — bez nich skončí chybou. -y odsouhlasí všechny balíčky předem.")),
-        ),
-        "npm" => (
-            vec![e, s("update"), s("-g")],
-            je_v_program_files(&exe)
-                .then(|| s("Globální balíčky téhle instalace npm. V Program Files potřebuje práva správce — bez nich skončí chybou EPERM.")),
         ),
         "pnpm" => (vec![e, s("update"), s("-g")], None),
         "pip" => {
@@ -4178,34 +4653,47 @@ fn sestav_prikaz_vse(
                 Some(s("Jen programy z crates.io nainstalované bez vlastních voleb. Ty s --features, --no-default-features, připnutou verzí, jiným profilem nebo cílem tu nejsou — cargo install by je přeložil s výchozími volbami a ty by se ztratily; zachová je cargo-update (cargo install cargo-update). Program nainstalovaný jen s některými --bin cargo přeloží znovu se všemi.")),
             )
         }
-        "rustup" => (
-            vec![e, s("update")],
-            Some(s("Aktualizuje všechny toolchainy (a rustup, pokud to nemá vypnuté).")),
-        ),
+        "rustup" => {
+            // Rustup od winget aktualizuje winget — druhá cesta by se
+            // s ním jen přetahovala.
+            let mut a = vec![e, s("update")];
+            let winget = inst
+                .source
+                .as_deref()
+                .is_some_and(|z| z.starts_with("winget:"));
+            if winget {
+                a.push(s("--no-self-update"));
+            }
+            (
+                a,
+                Some(s(if winget {
+                    "Aktualizuje všechny toolchainy. Samotný rustup spravuje winget."
+                } else {
+                    "Aktualizuje všechny toolchainy (a rustup, pokud to nemá vypnuté)."
+                })),
+            )
+        }
         "bun" | "deno" => (vec![e, s("upgrade")], None),
         "dotnet" => (
             vec![e, s("tool"), s("update"), s("-g"), s("--all")],
             Some(s("Aktualizuje globální nástroje .NET (dotnet tool install -g).")),
         ),
-        _ => return Err("Pro tenhle nástroj WinSent „Aktualizovat vše“ nemá".into()),
+        _ => return Err("Pro tenhle nástroj WinSent „Aktualizovat balíčky“ nemá".into()),
     };
-    let cwd = if tool.id == "pip" {
-        proc_env("SystemRoot").join("System32")
-    } else {
-        proc_env("USERPROFILE")
-    };
-    Ok(DevCommand {
-        display: zobraz_kratce(tools, &argv),
-        argv,
-        cwd: Some(cwd.to_string_lossy().to_string()).filter(|s| !s.is_empty() && s != "System32"),
-        note,
-    })
+    Ok(hotovy_prikaz(tools, tool, argv, note))
 }
 
 /// Zastaralé balíčky pipu podle klíče instalace — zjištěné na kliknutí
-/// „Aktualizovat vše“. Spuštění bere seznam odsud (bez sítě), takže
+/// „Aktualizovat balíčky“. Spuštění bere seznam odsud (bez sítě), takže
 /// poběží přesně ten příkaz, který uživatel viděl.
 static PIP_ZASTARALE: Mutex<Option<HashMap<String, Vec<String>>>> = Mutex::new(None);
+/// Totéž pro globální balíčky npm.
+static NPM_PLANY: Mutex<Option<HashMap<String, Vec<npm::Polozka>>>> = Mutex::new(None);
+
+fn npm_plany<R>(f: impl FnOnce(&mut HashMap<String, Vec<npm::Polozka>>) -> R) -> R {
+    let mut g = NPM_PLANY.lock().unwrap_or_else(|e| e.into_inner());
+    f(g.get_or_insert_with(HashMap::new))
+}
 
 fn pip_zastarale<R>(f: impl FnOnce(&mut HashMap<String, Vec<String>>) -> R) -> R {
     let mut g = PIP_ZASTARALE.lock().unwrap_or_else(|e| e.into_inner());
@@ -4215,10 +4703,24 @@ fn pip_zastarale<R>(f: impl FnOnce(&mut HashMap<String, Vec<String>>) -> R) -> R
 /// Doplňky pro příkaz. `zjistit` = smí jít na síť (pip list --outdated,
 /// jen při otevření konzole) a zjišťuje vždy znovu; při spuštění jen
 /// z paměti, ať poběží přesně to, co uživatel viděl.
-fn doplnky(tool: &DevTool, inst: &DevInstall, zjistit: bool) -> Result<Doplnky, String> {
+fn doplnky(
+    tools: &[DevTool],
+    tool: &DevTool,
+    inst: &DevInstall,
+    zjistit: bool,
+) -> Result<Doplnky, String> {
     let mut d = Doplnky::default();
     let env = Prostredi::nacti();
     match tool.id.as_str() {
+        "npm" if !zjistit => d.npm = npm_plany(|m| m.get(&inst.key).cloned()),
+        "npm" => {
+            let v = npm::volani(tools, inst).ok_or("npm se nepodařilo najít")?;
+            let node = verze_rodice(tools, "node", inst)
+                .ok_or("Nezjistil jsem verzi Node.js, na které npm běží")?;
+            let p = npm::zjisti_plan(&v, &node, &env)?;
+            npm_plany(|m| m.insert(inst.key.clone(), p.clone()));
+            d.npm = Some(p);
+        }
         "pip" if !zjistit => {
             d.pip = pip_zastarale(|m| m.get(&inst.key).cloned());
         }
@@ -4336,9 +4838,10 @@ fn sloz(dto: &DevToolsDto, mapa: Option<&Mapa>) -> DevToolsDto {
                 if let Some(z) = m.get(&(t.id.clone(), i.key.clone())) {
                     if z.zdroj.is_some() {
                         i.source = z.zdroj.clone();
+                        i.winget_nazev = z.winget_nazev.clone();
                     }
                     let mut info = z.info.clone();
-                    if z.verze != i.version {
+                    if z.verze != i.version && i.problem.is_none() {
                         info.outdated = match (&i.version, &info.latest) {
                             (Some(v), Some(l)) => porovnej(v, l) == std::cmp::Ordering::Less,
                             _ => false,
@@ -4349,12 +4852,23 @@ fn sloz(dto: &DevToolsDto, mapa: Option<&Mapa>) -> DevToolsDto {
             }
         }
     }
+    // Rozbité npm, které umíme opravit, se nabídne i bez kontroly verzí —
+    // ví se to z disku.
+    for i in out.tools.iter_mut().flat_map(|t| t.installs.iter_mut()) {
+        if let Some(o) = &i.oprava_npm {
+            if !i.update.as_ref().is_some_and(|u| u.outdated) {
+                i.update = Some(oprava_npm_na(&o.verze));
+            }
+        }
+    }
     // Příkazy až po přepsání zdrojů (winget ID z kontroly).
+    let mista = cesty::Mista::nacti();
     let kopie = out.tools.clone();
     for t in out.tools.iter_mut() {
         let tc = t.clone();
         for i in t.installs.iter_mut() {
             i.update_all = ma_vse(&kopie, &tc, i);
+            i.uninstall = Some(odinstalace::info(&kopie, &tc, i, &mista));
             if i.update.is_none() {
                 continue;
             }
@@ -4406,6 +4920,7 @@ fn kontrola(force: bool) -> DevToolsDto {
     } else {
         // Ruční kontrola: starý seznam zastaralých balíčků pipu neplatí.
         pip_zastarale(|m| m.clear());
+        npm_plany(|m| m.clear());
     }
     let m = zkontroluj(&d.tools, None);
     let out = sloz(&d, Some(&m));
@@ -4413,30 +4928,83 @@ fn kontrola(force: bool) -> DevToolsDto {
     out
 }
 
-/// Najde instalaci v cache (s přepsanými zdroji) a sestaví pro ni příkaz.
-fn prikaz_pro(tool_id: &str, install_key: &str) -> Result<Option<DevCommand>, String> {
-    let st = stav();
-    let Some(d) = st.detekce.as_ref() else {
-        return Err("Seznam nástrojů ještě není načtený".into());
-    };
-    let d = sloz(d, st.kontrola.as_ref().map(|(_, m)| m));
-    drop(st);
-    let t = d
-        .tools
-        .iter()
-        .find(|t| t.id == tool_id)
-        .ok_or("Neznámý nástroj")?;
-    let i = t
-        .installs
-        .iter()
-        .find(|i| i.key == install_key)
-        .ok_or("Neznámá instalace")?;
-    Ok(sestav_prikaz(&d.tools, t, i))
+/// Co má běh aktualizovat.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Rozsah {
+    /// Jednu instalaci nástroje.
+    Instalace,
+    /// Všechno, co instalace spravuje (balíčky, toolchainy).
+    Balicky,
+    /// Všechny instalace nástroje, které to potřebují.
+    Vsechny,
 }
 
-/// „Aktualizovat vše“ pro instalaci z cache. `zjistit` = smí doplnit, co
-/// chybí (pip list --outdated), jen při otevření konzole.
-fn prikaz_vse_pro(tool_id: &str, install_key: &str, zjistit: bool) -> Result<DevCommand, String> {
+impl Rozsah {
+    fn z_textu(s: Option<&str>) -> Result<Rozsah, String> {
+        match s {
+            None | Some("install") => Ok(Rozsah::Instalace),
+            Some("packages") => Ok(Rozsah::Balicky),
+            Some("installs") => Ok(Rozsah::Vsechny),
+            Some(_) => Err("Neznámý rozsah aktualizace".into()),
+        }
+    }
+}
+
+/// (čeho se týká, klíč instalace, příkaz)
+type KrokPrikazu = (String, String, DevCommand);
+
+/// Sestavený běh: co vidí uživatel a z čeho se skládá.
+struct Sestaveno {
+    /// Příkaz pro konzoli; u víc kroků spojený ` && `.
+    ukaz: DevCommand,
+    kroky: Vec<KrokPrikazu>,
+    nazev: String,
+    misto: Option<String>,
+}
+
+/// Všechny instalace nástroje, které potřebují aktualizovat — po jedné,
+/// v pořadí seznamu. Co se vynechá, má důvod.
+fn sestav_vsechny(
+    tools: &[DevTool],
+    t: &DevTool,
+) -> Result<(Vec<KrokPrikazu>, Vec<String>), String> {
+    let mut kroky: Vec<KrokPrikazu> = Vec::new();
+    let mut preskoceno = Vec::new();
+    for i in &t.installs {
+        let kdo = format!("{} ({})", i.version.as_deref().unwrap_or("?"), i.path);
+        let mut vynech = |duvod: &str| preskoceno.push(format!("{kdo}: {duvod}"));
+        let prikaz = sestav_prikaz(tools, t, i);
+        match (&i.update, prikaz) {
+            (_, None) if i.problem.is_some() => {
+                vynech(i.problem.as_deref().unwrap_or_default());
+            }
+            (None, _) => vynech("verze ještě není ověřená"),
+            (Some(u), _) if !u.outdated => match &u.latest {
+                Some(_) => vynech("je aktuální"),
+                None => vynech(u.note.as_deref().unwrap_or("nejde ověřit")),
+            },
+            (Some(_), None) => vynech(bez_prikazu(t, i)),
+            // Dva toolchainy rustupu aktualizuje jeden `rustup update`.
+            (Some(_), Some(c)) if kroky.iter().any(|(_, _, k)| k.argv == c.argv) => {
+                vynech("aktualizuje ji stejný příkaz jako předchozí");
+            }
+            (Some(_), Some(c)) => kroky.push((nazev_instalace(t, i), i.key.clone(), c)),
+        }
+    }
+    if kroky.is_empty() {
+        return Err(format!("Není co aktualizovat. {}", preskoceno.join("; ")));
+    }
+    Ok((kroky, preskoceno))
+}
+
+/// Běh pro instalaci z cache. `zjistit` = smí doplnit, co chybí (pip list
+/// --outdated, npm outdated — jde na síť), jen při otevření konzole.
+fn sestav_beh(
+    tool_id: &str,
+    install_key: &str,
+    rozsah: Rozsah,
+    zjistit: bool,
+) -> Result<Option<Sestaveno>, String> {
     let st = stav();
     let Some(d) = st.detekce.as_ref() else {
         return Err("Seznam nástrojů ještě není načtený".into());
@@ -4453,11 +5021,232 @@ fn prikaz_vse_pro(tool_id: &str, install_key: &str, zjistit: bool) -> Result<Dev
         .iter()
         .find(|i| i.key == install_key)
         .ok_or("Neznámá instalace")?;
-    if !ma_vse(&d.tools, t, i) {
-        return Err("Pro tenhle nástroj WinSent „Aktualizovat vše“ nemá".into());
+    let jeden = |c: DevCommand| vec![(nazev_instalace(t, i), i.key.clone(), c)];
+    let (kroky, preskoceno, nazev) = match rozsah {
+        Rozsah::Instalace => match sestav_prikaz(&d.tools, t, i) {
+            Some(c) => (jeden(c), Vec::new(), nazev_instalace(t, i)),
+            None => return Ok(None),
+        },
+        Rozsah::Vsechny => {
+            let (k, p) = sestav_vsechny(&d.tools, t)?;
+            (k, p, format!("{} — všechny instalace", t.name))
+        }
+        Rozsah::Balicky => {
+            let nazev = format!("{} — balíčky", nazev_instalace(t, i));
+            if !ma_vse(&d.tools, t, i) {
+                return Err("Pro tenhle nástroj WinSent „Aktualizovat balíčky“ nemá".into());
+            }
+            let dopl = doplnky(&d.tools, t, i, zjistit)?;
+            if t.id == "npm" {
+                let plan = dopl
+                    .npm
+                    .as_deref()
+                    .ok_or("Zastaralé balíčky npm ještě nejsou zjištěné")?;
+                let (k, p) = sestav_balicky_npm(&d.tools, t, i, plan)?;
+                let k = k
+                    .into_iter()
+                    .map(|(n, c)| (n, i.key.clone(), c))
+                    .collect();
+                (k, p, nazev)
+            } else {
+                let c = sestav_prikaz_vse(&d.tools, t, i, &dopl)?;
+                (jeden(c), Vec::new(), nazev)
+            }
+        }
+    };
+    let mut poznamky: Vec<String> = Vec::new();
+    if kroky.len() > 1 {
+        poznamky.push(format!(
+            "{} příkazů po sobě; když jeden selže, další běží dál.",
+            kroky.len()
+        ));
     }
-    let dopl = doplnky(t, i, zjistit)?;
-    sestav_prikaz_vse(&d.tools, t, i, &dopl)
+    for n in kroky.iter().filter_map(|(_, _, c)| c.note.clone()) {
+        if !poznamky.contains(&n) {
+            poznamky.push(n);
+        }
+    }
+    let ukaz = DevCommand {
+        argv: kroky[0].2.argv.clone(),
+        display: kroky
+            .iter()
+            .map(|(_, _, c)| c.display.as_str())
+            .collect::<Vec<_>>()
+            .join(" && "),
+        cwd: kroky[0].2.cwd.clone(),
+        note: Some(poznamky.join(" ")).filter(|s| !s.is_empty()),
+        skipped: preskoceno,
+        instalator: kroky.iter().any(|(_, _, c)| c.instalator),
+    };
+    Ok(Some(Sestaveno {
+        ukaz,
+        kroky,
+        nazev,
+        misto: (rozsah != Rozsah::Vsechny).then(|| i.path.clone()),
+    }))
+}
+
+/// Po aktualizaci ověřit, že správce ještě jde spustit. U npm skutečným
+/// čtecím příkazem — `npm -v` projde i na rozbitém.
+fn krok_overeni(tools: &[DevTool], t: &DevTool, i: &DevInstall) -> Option<Krok> {
+    let exe = i.exe.clone()?;
+    let args: &[&str] = match t.id.as_str() {
+        "npm" => &["ls", "-g", "--depth=0", "--json"],
+        "pip" => &["-m", "pip", "--version"],
+        "scoop" => return None,
+        _ => &["--version"],
+    };
+    // I s cestou: u „Aktualizovat vše“ se ověřuje každá instalace zvlášť.
+    let (npm, jmeno) = (t.id == "npm", format!("{} ({})", t.name, i.path));
+    let (inst, nody) = (i.clone(), npm::nody(tools));
+    Some(Krok::vnitrni("ověření", false, move |hlas, _| {
+        let env = Prostredi::nacti();
+        let odpovedelo = spust(&exe, args, Duration::from_secs(60), &env);
+        // Bez odpovědi se nic netvrdí: npm mohlo být jen pomalé.
+        let vime = odpovedelo.is_some();
+        let vysl = match odpovedelo {
+            None => Err(format!("{jmeno} po aktualizaci neodpovídá")),
+            Some(v) if npm => npm::over_vystup_ls(&v.out, &v.err),
+            Some(v) if v.kod == Some(0) => Ok(()),
+            Some(v) => Err(format!(
+                "{jmeno} po aktualizaci nejde spustit: {}",
+                v.vse()
+                    .lines()
+                    .map(str::trim)
+                    .find(|r| !r.is_empty())
+                    .unwrap_or("bez výstupu")
+            )),
+        };
+        if npm && vime {
+            npm::zapis_overeni(&inst, &vysl);
+        }
+        match vysl {
+            Ok(()) => {
+                hlas.sys(format!("Ověřeno: {jmeno} se po aktualizaci spustí."));
+                Ok(())
+            }
+            Err(e) if npm && npm::nabidne_opravu(&inst, &nody, &env) => {
+                Err(format!("{e}. U npm v seznamu teď bude tlačítko Opravit."))
+            }
+            Err(e) if npm => Err(match npm::prikaz_opravy(&inst, &nody) {
+                Some(p) => format!("{e}. Kdyby npm opravdu nešlo, opraví ho: {p}"),
+                None => format!("{e}. Opraví ho nová instalace Node.js z nodejs.org."),
+            }),
+            Err(e) => Err(e),
+        }
+    }))
+}
+
+/// Koho se dotkne „Aktualizovat balíčky“ správce celého počítače: zastaralé
+/// nástroje, které spravuje.
+fn hlidat_spravce(tools: &[DevTool], spravce: &str, env: &Prostredi) -> Vec<straz::Hlidat> {
+    if !matches!(spravce, "winget" | "choco" | "scoop") {
+        return Vec::new();
+    }
+    let pre = format!("{spravce}:");
+    let mut out: Vec<straz::Hlidat> = Vec::new();
+    for t in tools {
+        for i in &t.installs {
+            let jeho = i
+                .source
+                .as_deref()
+                .is_some_and(|s| s == spravce || s.starts_with(&pre));
+            if !jeho || !i.update.as_ref().is_some_and(|u| u.outdated) {
+                continue;
+            }
+            if let Some(mut h) = straz::hlidat_pro(t, i, env) {
+                // Správce aktualizuje i desítky jiných programů — kvůli
+                // jednomu zamčenému se celý běh nezastaví, jen se to řekne.
+                h.blokuje = false;
+                if t.id == "msvc" {
+                    h.rada = "Build Tools raději aktualizuj ve Visual Studio Installeru";
+                }
+                if !out.contains(&h) {
+                    out.push(h);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Před hromadnou aktualizací správce říct, kdo drží soubory nástrojů,
+/// které se chystá přepsat. Nic nezastavuje.
+fn krok_upozorneni(tools: &[DevTool], spravce: &str, env: &Prostredi) -> Option<Krok> {
+    let hlidat = hlidat_spravce(tools, spravce, env);
+    (!hlidat.is_empty()).then(|| {
+        Krok::vnitrni("kontrola běžících programů", false, move |hlas, _| {
+            let procesy = straz::bezici();
+            for h in &hlidat {
+                if let Some((_, zprava)) = straz::zkontroluj(h, &procesy) {
+                    hlas.sys(format!("{}: {zprava}", h.co));
+                }
+            }
+            Ok(())
+        })
+    })
+}
+
+/// Plán ke spuštění ze sestaveného běhu.
+fn plan_behu(tools: &[DevTool], tool_id: &str, rozsah: Rozsah, b: Sestaveno) -> Plan {
+    let env = Prostredi::nacti();
+    let t = tools.iter().find(|t| t.id == tool_id);
+    let inst = |klic: &str| t.and_then(|t| t.installs.iter().find(|i| i.key == klic));
+    let prikazy = b.kroky.iter().map(|(_, _, c)| c.display.clone()).collect();
+    // Kolikátý krok je pro kterou instalaci poslední — za ním se ověří.
+    let overit: Vec<Option<String>> = {
+        let klice: Vec<&String> = b.kroky.iter().map(|(_, k, _)| k).collect();
+        let chce = rozsah == Rozsah::Balicky || tool_id == "npm";
+        klice
+            .iter()
+            .enumerate()
+            .map(|(n, k)| (chce && !klice[n + 1..].contains(k)).then(|| k.to_string()))
+            .collect()
+    };
+    let vic = b.kroky.len() > 1;
+    let mut kroky: Vec<Krok> = Vec::new();
+    if rozsah == Rozsah::Balicky {
+        kroky.extend(krok_upozorneni(tools, tool_id, &env));
+    }
+    for ((nazev, klic, c), over) in b.kroky.into_iter().zip(overit) {
+        let mut k = Krok::program(nazev, c.display, &c.argv, c.cwd);
+        k.instalator = c.instalator;
+        // choco, msiexec a instalátor Gitu vracejí kódy Windows
+        // Installeru: 3010 je „hotovo, po restartu“, ne chyba.
+        if c.instalator && k.rodina != vysledek::Rodina::Winget {
+            k.rodina = vysledek::Rodina::Instalator;
+        }
+        // Balíčky správce přepisují svoje soubory, ne soubory nástroje
+        // — kromě rustupu, ten mění toolchainy.
+        if rozsah != Rozsah::Balicky || tool_id == "rustup" {
+            k.hlidat = t
+                .zip(inst(&klic))
+                .and_then(|(t, i)| straz::hlidat_pro(t, i, &env));
+        }
+        kroky.push(k);
+        // Hned po své instalaci: souhrnná kontrola na konci by ověřila
+        // jen tu poslední a o rozbité první by se nikdo nedozvěděl.
+        kroky.extend(
+            over.and_then(|k| t.zip(inst(&k)))
+                .and_then(|(t, i)| krok_overeni(tools, t, i)),
+        );
+    }
+    Plan {
+        kroky,
+        ohlasit: vic,
+        popis: historie::Popis {
+            druh: if rozsah == Rozsah::Instalace {
+                "update"
+            } else {
+                "update_all"
+            },
+            nazev: b.nazev,
+            misto: b.misto,
+            prikazy,
+        },
+        nastroje: souvisejici(tools, &[tool_id.to_string()]),
+        preskoceno: b.ukaz.skipped,
+    }
 }
 
 /// Nástroje, kterých se příkaz v konzoli nástroje mohl dotknout: on sám,
@@ -4505,9 +5294,9 @@ fn obnov(ids: &[String]) -> DevToolsDto {
     let d = detekce(true);
     let _g = KONTROLA_BEZI.lock().unwrap_or_else(|e| e.into_inner());
     let chci = souvisejici(&d.tools, ids);
-    if chci.contains("pip") || chci.contains("python") {
-        pip_zastarale(|m| m.clear());
-    }
+    // Po příkazu se zastaralé balíčky zjistí znovu.
+    pip_zastarale(|m| m.clear());
+    npm_plany(|m| m.clear());
     if !chci.is_empty() && stav().kontrola.is_some() {
         let m = zkontroluj(&d.tools, Some(&chci));
         let mut st = stav();
@@ -4521,113 +5310,6 @@ fn obnov(ids: &[String]) -> DevToolsDto {
 }
 
 // ─────────────────────────────── konzole ───────────────────────────────
-
-/// Cokoli, kam konzole posílá události (Tauri AppHandle; v testech kanál).
-type Odesilatel = Arc<dyn Fn(Udalost) + Send + Sync>;
-
-#[derive(Debug, Clone)]
-enum Udalost {
-    Radek(OutputEvent),
-    Konec(ExitEvent),
-}
-
-struct Beh {
-    id: u32,
-    /// Mimo zámek `BEHY`: zápis do roury, kterou nikdo nečte, se po zaplnění
-    /// bufferu zasekne — a Zastavit i konec běhu musí projít i tehdy.
-    stdin: Option<Arc<Mutex<ChildStdin>>>,
-    job: Option<Arc<Job>>,
-    pid: u32,
-    /// Nástroje, kterých se aktualizace dotkne (`souvisejici`); u ručně
-    /// napsaného příkazu prázdné.
-    nastroje: HashSet<String>,
-}
-
-/// Co je běh zač: aktualizace z konzole nástroje, nebo ručně napsaný řádek.
-struct Ucel {
-    /// Konec až s celým stromem procesů: spouštěč aktualizace (git.exe,
-    /// cmd) skončí dřív než instalátor, který pustil. Ručně napsaný řádek
-    /// končí se skončením cmd (výstup se dočítá nejvýš 3 s) — démon nebo okno, které
-    /// příkaz nechal běžet (`code .`, Gradle, MSBuild), konzoli nedrží
-    /// a konec běhu ani WinSentu je nezabije.
-    cely_strom: bool,
-    /// Souběh se během, který sahá na tytéž nástroje, se odmítne.
-    nastroje: HashSet<String>,
-}
-
-/// Běžící příkazy. Každá konzole (nástroj, projekt) má nejvýš jeden —
-/// to hlídá UI —, a všech dohromady nejvýš `MAX_BEHU`: víc souběžných
-/// instalací by se praly o tytéž soubory a nikdo by je neuhlídal.
-static BEHY: Mutex<Vec<Beh>> = Mutex::new(Vec::new());
-static DALSI_BEH: AtomicU32 = AtomicU32::new(1);
-const MAX_BEHU: usize = 4;
-
-fn behy() -> std::sync::MutexGuard<'static, Vec<Beh>> {
-    BEHY.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Nejdelší příkaz, který konzole vezme z řádku. cmd.exe unese 8191
-/// znaků; tolik nikdo ručně nenapíše a delší text bývá vlepený omyl.
-const MAX_DELKA_PRIKAZU: usize = 2000;
-
-/// Ručně napsaný příkaz z konzole: jeden neprázdný řádek bez řídicích
-/// znaků. Nový řádek by cmd.exe vzal jako konec příkazu a zbytek by
-/// potichu zahodil; NUL by řádku utrhl uprostřed.
-fn over_text_prikazu(text: &str) -> Result<&str, String> {
-    let t = text.trim();
-    if t.is_empty() {
-        return Err("Prázdný příkaz".into());
-    }
-    if t.chars().count() > MAX_DELKA_PRIKAZU {
-        return Err(format!("Příkaz je delší než {MAX_DELKA_PRIKAZU} znaků"));
-    }
-    if t.chars().any(|c| c.is_control()) {
-        return Err("Příkaz smí být jen jeden řádek bez řídicích znaků".into());
-    }
-    Ok(t)
-}
-
-/// `cmd.exe /d /s /c "<text>"` — přesně jako řádek napsaný do terminálu.
-/// `/d` vypne AutoRun z registru (cizí skript by běžel před každým
-/// příkazem), `/s` řekne, že vnější uvozovky jsou jen obal a zbytek se
-/// bere doslova. cmd.exe vždy z System32, nikdy z PATH ani z pracovní
-/// složky. NoDefaultCurrentDirectoryInExePath: holé jméno (`cargo`,
-/// `git`) cmd.exe hledá jen na PATH, ne nejdřív v pracovní složce — v
-/// kořeni cizího repozitáře by jinak vyhrál jeho `cargo.bat`. Výslovné
-/// `.\x` funguje dál.
-fn prikaz_cmd(text: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut c = Command::new(proc_env("SystemRoot").join(r"System32\cmd.exe"));
-    c.raw_arg(format!("/d /s /c \"{text}\""));
-    c.env("NoDefaultCurrentDirectoryInExePath", "1");
-    c
-}
-
-/// Záznam spuštěných příkazů konzole (%APPDATA%\Winsent\devtools-konzole.log).
-/// UI nemá konzoli, tohle je jediná stopa po tom, co se z ní kdy pustilo.
-/// Nad 512 kB se starý záznam přesune do `.old`, ať soubor neroste bez konce.
-fn zapis_do_protokolu(kontext: &str, prikaz: &str) {
-    // Testy do skutečného protokolu uživatele nepíšou.
-    if cfg!(test) {
-        return;
-    }
-    let Some(base) = std::env::var_os("APPDATA") else {
-        return;
-    };
-    let dir = PathBuf::from(base).join("Winsent");
-    let _ = std::fs::create_dir_all(&dir);
-    let soubor = dir.join("devtools-konzole.log");
-    if std::fs::metadata(&soubor).is_ok_and(|m| m.len() > 512 * 1024) {
-        let _ = std::fs::rename(&soubor, dir.join("devtools-konzole.log.old"));
-    }
-    if let Ok(mut f) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&soubor)
-    {
-        let _ = writeln!(f, "{} [{kontext}] {prikaz}", ted());
-    }
-}
 
 const MAX_DELKA_RADKU: usize = 4000;
 
@@ -4747,254 +5429,6 @@ impl Skladac {
     }
 }
 
-/// Spustí příkaz v konzoli. `argv` pochází VÝHRADNĚ ze `sestav_prikaz`.
-/// `nastroje` = čeho se dotkne (`souvisejici`).
-fn spust_konzoli(
-    argv: &[String],
-    cwd: Option<&str>,
-    posli: Odesilatel,
-    nastroje: HashSet<String>,
-) -> Result<u32, String> {
-    let (exe, args) = argv.split_first().ok_or("Prázdný příkaz")?;
-    let mut cmd = Command::new(exe);
-    cmd.args(args);
-    spust_proces(
-        cmd,
-        cwd,
-        posli,
-        Ucel {
-            cely_strom: true,
-            nastroje,
-        },
-    )
-}
-
-/// Spustí řádek, který uživatel napsal do konzole, přes cmd.exe — pod
-/// jeho účtem, bez zvyšování práv, jako v jeho vlastním terminálu.
-/// `cwd` určuje hostitel (profil, nebo kořen projektu z cache), nikdy UI.
-fn spust_text(text: &str, cwd: &Path, kontext: &str, posli: Odesilatel) -> Result<u32, String> {
-    let t = over_text_prikazu(text)?;
-    zapis_do_protokolu(kontext, t);
-    let ucel = Ucel {
-        cely_strom: false,
-        nastroje: HashSet::new(),
-    };
-    spust_proces(prikaz_cmd(t), Some(&cwd.to_string_lossy()), posli, ucel)
-}
-
-fn spust_proces(
-    mut cmd: Command,
-    cwd: Option<&str>,
-    posli: Odesilatel,
-    ucel: Ucel,
-) -> Result<u32, String> {
-    use std::os::windows::process::CommandExt;
-    let mut bezi = behy();
-    if bezi.len() >= MAX_BEHU {
-        return Err(format!(
-            "Běží už {MAX_BEHU} příkazy — počkej, až některý doběhne, nebo ho zastav."
-        ));
-    }
-    // Dvě aktualizace téhož (rustup update + cargo install, winget --all +
-    // winget --id) by se praly o tytéž soubory.
-    if bezi.iter().any(|b| !b.nastroje.is_disjoint(&ucel.nastroje)) {
-        return Err(
-            "Běží související příkaz (v konzoli jiného nástroje) — počkej, až doběhne, nebo ho zastav."
-                .into(),
-        );
-    }
-    let cely_strom = ucel.cely_strom;
-    let env = Prostredi::nacti();
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .creation_flags(CREATE_NO_WINDOW);
-    if let Some(d) = cwd.filter(|d| Path::new(d).is_dir()) {
-        cmd.current_dir(d);
-    }
-    env.aplikuj(&mut cmd);
-    for (k, v) in KONZOLE_ENV {
-        cmd.env(k, v);
-    }
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Příkaz se nepodařilo spustit: {e}"))?;
-    let job = Job::nova_konzole().map(Arc::new);
-    // Hned po spuštění — dřív, než stihne založit vlastní potomky.
-    let job = job.filter(|j| j.pridej(&child));
-    let id = DALSI_BEH.fetch_add(1, AtomOrd::Relaxed);
-    let pid = child.id();
-    // stdin zůstává tady (odpovědi z UI); `child` si odnese čekací vlákno.
-    let stdin = child.stdin.take().map(|s| Arc::new(Mutex::new(s)));
-    let job_cekani = job.clone();
-
-    enum Zprava {
-        Data(&'static str, Vec<u8>),
-        Konec,
-    }
-    let (tx, rx) = mpsc::channel::<Zprava>();
-    let mut ctenari = 0;
-    for (proud, r) in [
-        (
-            "out",
-            child
-                .stdout
-                .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
-        ),
-        (
-            "err",
-            child
-                .stderr
-                .take()
-                .map(|s| Box::new(s) as Box<dyn Read + Send>),
-        ),
-    ] {
-        let Some(mut r) = r else { continue };
-        ctenari += 1;
-        let tx = tx.clone();
-        std::thread::spawn(move || {
-            let mut b = [0u8; 4096];
-            loop {
-                match r.read(&mut b) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => {
-                        if tx.send(Zprava::Data(proud, b[..n].to_vec())).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-            let _ = tx.send(Zprava::Konec);
-        });
-    }
-    drop(tx);
-
-    // Zpracování výstupu: řádky, otázky bez konce řádku, zbytek na konci.
-    let (hotovo_tx, hotovo_rx) = mpsc::channel::<()>();
-    let posli_vystup = posli.clone();
-    std::thread::spawn(move || {
-        let mut sk = [Skladac::novy(), Skladac::novy()];
-        let proudy = ["out", "err"];
-        let mut zbyva = ctenari;
-        let radek = |stream: &'static str, line: String| {
-            posli_vystup(Udalost::Radek(OutputEvent {
-                run_id: id,
-                stream,
-                line,
-            }));
-        };
-        while zbyva > 0 {
-            match rx.recv_timeout(Duration::from_millis(150)) {
-                Ok(Zprava::Data(p, d)) => {
-                    let k = usize::from(p == "err");
-                    for l in sk[k].pridej(&d) {
-                        radek(proudy[k], l);
-                    }
-                }
-                Ok(Zprava::Konec) => zbyva -= 1,
-                Err(mpsc::RecvTimeoutError::Timeout) => {}
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-            for (k, s) in sk.iter_mut().enumerate() {
-                if let Some(l) = s.otazka() {
-                    radek(proudy[k], l);
-                }
-            }
-        }
-        for (k, s) in sk.iter_mut().enumerate() {
-            if let Some(l) = s.zbytek() {
-                radek(proudy[k], l);
-            }
-        }
-        let _ = hotovo_tx.send(());
-    });
-
-    // Čekání na konec: kód, dočtení výstupu (nejvýš 3 s — vnuk, který
-    // zdědil rouru, by ji jinak držel otevřenou), pak `devtool-exit`.
-    std::thread::spawn(move || {
-        let kod = child.wait().ok().and_then(|s| s.code());
-        // Aktualizace končí, až skončí celý strom: spouštěč (git.exe, cmd)
-        // může skončit dřív než instalátor, který pustil. Do té doby konzole
-        // ukazuje „běží“ a Zastavit funguje; jinak by job s KILL_ON_JOB_CLOSE
-        // zabil dobíhající instalátor hned po uvolnění. Ručně napsaný řádek
-        // končí s cmd (viz `Ucel`); co v jobu zbylo, se po dočtení pustí.
-        // Na EOF výstupu spoléhat nejde: démon pustěný přes cmd zdědí
-        // i jeho roury a držel by je otevřené.
-        if cely_strom {
-            if let Some(j) = &job_cekani {
-                while j.aktivnich().is_some_and(|n| n > 0) {
-                    std::thread::sleep(Duration::from_millis(250));
-                }
-            }
-        }
-        let _ = hotovo_rx.recv_timeout(Duration::from_secs(3));
-        if let Some(j) = job_cekani.as_ref().filter(|_| !cely_strom) {
-            if j.aktivnich().is_some_and(|n| n > 0) {
-                j.pust();
-            }
-        }
-        drop(job_cekani);
-        behy().retain(|b| b.id != id);
-        posli(Udalost::Konec(ExitEvent {
-            run_id: id,
-            code: kod,
-        }));
-    });
-
-    bezi.push(Beh {
-        id,
-        stdin,
-        job,
-        pid,
-        nastroje: ucel.nastroje,
-    });
-    Ok(id)
-}
-
-fn posli_stdin(run_id: u32, text: &str) -> Result<(), String> {
-    let stdin = {
-        let behy = behy();
-        let b = behy
-            .iter()
-            .find(|b| b.id == run_id)
-            .ok_or("Příkaz už neběží")?;
-        b.stdin.clone().ok_or("Příkaz nepřijímá vstup")?
-    };
-    // Předchozí odpověď ještě visí v plné rouře (příkaz stdin nečte):
-    // druhé vlákno by viselo taky. Zastavit rouru uvolní.
-    let mut stdin = stdin
-        .try_lock()
-        .map_err(|_| "Příkaz zatím nepřečetl předchozí vstup")?;
-    // Jeden řádek odpovědi; delší text do odpovědi na otázku nepatří.
-    let t: String = text
-        .chars()
-        .filter(|c| *c != '\r' && *c != '\n')
-        .take(1000)
-        .collect();
-    stdin
-        .write_all(format!("{t}\r\n").as_bytes())
-        .and_then(|_| stdin.flush())
-        .map_err(|e| format!("Vstup se nepodařilo poslat: {e}"))
-}
-
-fn zastav(run_id: u32) -> Result<(), String> {
-    let behy = behy();
-    let b = behy
-        .iter()
-        .find(|b| b.id == run_id)
-        .ok_or("Příkaz už neběží")?;
-    match &b.job {
-        Some(j) => j.ukonci(),
-        // Job se nepodařilo přiřadit (proces v cizím jobu bez nesting):
-        // aspoň přímý potomek.
-        None => {
-            let _ = win_sys::procinfo::terminate(b.pid);
-        }
-    }
-    Ok(())
-}
-
 // ─────────────────────────────── ikony ───────────────────────────────
 
 /// Ikona = 32×32 RGBA z PE zdrojů spustitelného souboru nástroje.
@@ -5099,19 +5533,20 @@ pub async fn check_devtool_updates(force: Option<bool>) -> Result<DevToolsDto, S
 }
 
 /// Aktualizační příkaz pro instalaci; `null` = WinSent ho nespouští.
-/// `all` = příkaz „Aktualizovat vše“ (u pipu napoprvé zjistí zastaralé
-/// balíčky — jde na síť, jen na kliknutí).
+/// `scope`: "install" (výchozí) = tahle instalace, "packages" = balíčky,
+/// které spravuje (zastaralé zjistí na síti, jen na kliknutí),
+/// "installs" = všechny instalace nástroje, které to potřebují.
 #[tauri::command]
 pub async fn devtool_update_command(
     tool_id: String,
     install_key: String,
-    all: Option<bool>,
+    scope: Option<String>,
 ) -> Result<Option<DevCommand>, String> {
-    if all.unwrap_or(false) {
-        return super::v_poolu(move || prikaz_vse_pro(&tool_id, &install_key, true).map(Some))
-            .await?;
-    }
-    super::v_poolu(move || prikaz_pro(&tool_id, &install_key)).await?
+    super::v_poolu(move || {
+        let rozsah = Rozsah::z_textu(scope.as_deref())?;
+        Ok(sestav_beh(&tool_id, &install_key, rozsah, true)?.map(|b| b.ukaz))
+    })
+    .await?
 }
 
 /// Po příkazu v konzoli nástroje: znovu najít nástroje a znovu ověřit
@@ -5125,22 +5560,18 @@ pub async fn devtool_refresh(tool_ids: Vec<String>) -> Result<DevToolsDto, Strin
 /// uživatel v konzoli viděl. Mezi otevřením konzole a kliknutím na
 /// Spustit se cache může změnit (kontrola, obnovení, aktualizace jiného
 /// nástroje) a z `winget upgrade` by se potichu stalo něco jiného.
-fn prikaz_ke_spusteni(
+fn beh_ke_spusteni(
     tool_id: &str,
     install_key: &str,
     videny: &str,
-    vse: bool,
-) -> Result<DevCommand, String> {
-    let c = if vse {
-        prikaz_vse_pro(tool_id, install_key, false)?
-    } else {
-        prikaz_pro(tool_id, install_key)?
-            .ok_or("Pro tenhle nástroj WinSent aktualizaci nespouští")?
-    };
-    if c.display != videny {
+    rozsah: Rozsah,
+) -> Result<Sestaveno, String> {
+    let b = sestav_beh(tool_id, install_key, rozsah, false)?
+        .ok_or("Pro tenhle nástroj WinSent aktualizaci nespouští")?;
+    if b.ukaz.display != videny {
         return Err("Příkaz se mezitím změnil — otevři konzoli znovu.".into());
     }
-    Ok(c)
+    Ok(b)
 }
 
 /// Spustí aktualizační příkaz (znovu sestavený tady, ne převzatý z UI).
@@ -5151,48 +5582,70 @@ pub async fn devtool_run(
     tool_id: String,
     install_key: String,
     display: String,
-    all: Option<bool>,
+    scope: Option<String>,
 ) -> Result<u32, String> {
     super::v_poolu(move || {
-        let c = prikaz_ke_spusteni(&tool_id, &install_key, &display, all.unwrap_or(false))?;
-        let nastroje = souvisejici(&dotaz(false).tools, std::slice::from_ref(&tool_id));
-        zapis_do_protokolu(&tool_id, &c.display);
-        spust_konzoli(&c.argv, c.cwd.as_deref(), odesilatel(app), nastroje)
+        let rozsah = Rozsah::z_textu(scope.as_deref())?;
+        let b = beh_ke_spusteni(&tool_id, &install_key, &display, rozsah)?;
+        let plan = plan_behu(&dotaz(false).tools, &tool_id, rozsah, b);
+        spust_plan(plan, odesilatel(app))
     })
     .await?
 }
 
-/// Kde poběží ručně napsaný příkaz: konzole nástroje → profil uživatele,
-/// konzole projektu → kořen projektu z cache. Cesta z UI nikdy — UI
-/// posílá jen klíče, které vydal hostitel.
+/// Kde poběží ručně napsaný příkaz a pod čím bude v historii: konzole
+/// nástroje → profil uživatele, konzole projektu → kořen projektu
+/// z cache. Cesta z UI nikdy — UI posílá jen klíče, které vydal hostitel.
 fn slozka_textu(
     tool_id: Option<&str>,
     install_key: Option<&str>,
     project_id: Option<&str>,
-) -> Result<(PathBuf, String), String> {
+) -> Result<(PathBuf, historie::Popis), String> {
+    let popis = |nazev: String, misto: String| historie::Popis {
+        druh: "command",
+        nazev,
+        misto: Some(misto),
+        prikazy: Vec::new(),
+    };
     match (tool_id, install_key, project_id) {
         (_, _, Some(p)) => {
             let (root, _) = projekty::koren_projektu(p)?;
-            Ok((root, format!("projekt {}", kratke_id(p))))
+            let jm = root
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default();
+            let misto = zobraz_cestu(&root);
+            Ok((root, popis(format!("projekt {jm}"), misto)))
         }
         (Some(t), Some(k), None) => {
-            // Jen ověření, že konzole patří instalaci, kterou detekce zná.
-            prikaz_pro(t, k)?;
-            Ok((proc_env("USERPROFILE"), t.to_string()))
+            // Konzole musí patřit nástroji, který hostitel zná. Instalace
+            // mezitím zmizet mohla (právě se tu odinstalovala).
+            let d = detekce(false);
+            let i = d
+                .tools
+                .iter()
+                .find(|x| x.id == t)
+                .and_then(|x| Some((x, x.installs.iter().find(|i| i.key == k)?)));
+            let profil = proc_env("USERPROFILE");
+            if let Some((x, i)) = i {
+                return Ok((profil, popis(nazev_instalace(x, i), i.path.clone())));
+            }
+            let znamy = KATALOG
+                .iter()
+                .find(|x| x.id == t)
+                .ok_or("Neznámý nástroj")?;
+            let misto = zobraz_cestu(&profil);
+            Ok((profil, popis(znamy.nazev.to_string(), misto)))
         }
         _ => Err("Konzole nepatří žádnému nástroji ani projektu".into()),
     }
 }
 
-/// Id projektu do protokolu (hash, žádná cesta s jménem uživatele).
-fn kratke_id(id: &str) -> String {
-    id.chars().take(16).collect()
-}
-
 /// Spustí řádek, který uživatel napsal do konzole (nebo nechal
 /// předvyplněný úklidový příkaz projektu): `cmd.exe /d /s /c <text>` pod
 /// jeho účtem, bez zvyšování práv, bez okna, ve stejném Job objectu
-/// a se stejným výstupem jako aktualizace. Text se zapíše do protokolu.
+/// a se stejným výstupem jako aktualizace. Text i výstup jdou do historie.
+/// `cleanup` = jde o nezměněný úklidový příkaz (jen štítek v historii).
 #[tauri::command]
 pub async fn devtool_run_text(
     app: tauri::AppHandle,
@@ -5200,9 +5653,10 @@ pub async fn devtool_run_text(
     install_key: Option<String>,
     project_id: Option<String>,
     text: String,
+    cleanup: Option<bool>,
 ) -> Result<u32, String> {
     super::v_poolu(move || {
-        let (cwd, kontext) = slozka_textu(
+        let (cwd, mut popis) = slozka_textu(
             tool_id.as_deref(),
             install_key.as_deref(),
             project_id.as_deref(),
@@ -5210,7 +5664,47 @@ pub async fn devtool_run_text(
         if !cwd.is_dir() {
             return Err("Pracovní složka konzole neexistuje".into());
         }
-        spust_text(&text, &cwd, &kontext, odesilatel(app))
+        if cleanup.unwrap_or(false) {
+            popis.druh = "cleanup";
+        }
+        spust_text(&text, &cwd, popis, odesilatel(app))
+    })
+    .await?
+}
+
+/// Otevře Visual Studio Installer — jediná cesta, kterou WinSent pro
+/// Build Tools nabízí: umí je aktualizovat i odebrat a řekne, co mu brání.
+/// Vrací upozornění, když nástroje VS právě běží (instalátor by skončil
+/// chybou 0x80131500 a zámek sám nepojmenuje).
+#[tauri::command]
+pub async fn devtool_open_vs_installer() -> Result<Option<String>, String> {
+    super::v_poolu(|| {
+        let exe =
+            proc_env("ProgramFiles(x86)").join(r"Microsoft Visual Studio\Installer\setup.exe");
+        if !exe.is_file() {
+            return Err("Visual Studio Installer se na obvyklém místě nenašel".to_string());
+        }
+        let env = Prostredi::nacti();
+        let d = detekce(false);
+        let procesy = straz::bezici();
+        let zprava = d
+            .tools
+            .iter()
+            .filter(|t| t.id == "msvc")
+            .flat_map(|t| t.installs.iter().map(move |i| (t, i)))
+            .filter_map(|(t, i)| straz::hlidat_pro(t, i, &env))
+            .find_map(|h| {
+                let z = straz::zamykajici(&h, &procesy);
+                (!z.is_empty()).then(|| {
+                    format!(
+                        "Než v instalátoru spustíš aktualizaci: soubory teď používá {}. {}.",
+                        straz::vypis(&z),
+                        h.rada
+                    )
+                })
+            });
+        crate::launch::spust(&exe.to_string_lossy(), exe.parent())?;
+        Ok(zprava)
     })
     .await?
 }
@@ -5239,7 +5733,12 @@ pub async fn devtool_stop(run_id: u32) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    use super::beh::{MAX_BEHU, MAX_DELKA_PRIKAZU};
     use super::*;
+
+    /// Seznam běhů je společný a testy zkoušejí i jeho strop.
+    static ZAMEK_KONZOLE: Mutex<()> = Mutex::new(());
+
 
     // Skutečný výstup `winget list` (zkrácený, winget 1.30, anglická hlavička).
     const WINGET_EN: &str = "\r   - \r   \\ \r                                                                                                                        \rName                                            Id                                                      Version        Available Source\r\n------------------------------------------------------------------------------------------------------------------------------------\r\nAdoptOpenJDK JDK with Hotspot 15.0.2+7 (x64)    AdoptOpenJDK.OpenJDK.15                                 15.0.2.7                 winget\r\nBattle.net                                      Blizzard.BattleNet                                      Unknown        2.0.0.4232 winget\r\nEclipse Temurin JDK with Hotspot 17.0.8+7 (x64) ARP\\Machine\\X64\\{98C36A01-9BF9-4C90-B9B6-CEBD03F99972}   17.0.8.7\r\nGit                                             Git.Git                                                 2.34.1         2.56.1.2   winget\r\nInstalační program aplikací                     Microsoft.AppInstaller                                  1.30.320.0               winget\r\nJava 8 Update 503 (64-bit)                      Oracle.JavaRuntimeEnvironment                           8.0.5030.1     8.0.5130.4 winget\r\nRustup: the Rust toolchain installer            Rustlang.Rustup                                         1.29.0         1.29.3     winget\r\nVisual Studio Build Tools 2022                  Microsoft.VisualStudio.2022.BuildTools                  17.14.35       17.14.46   winget\r\nNěco starého                                    Vendor.Old                                              < 1.2.0        1.3.0      winget\r\n";
@@ -5592,7 +6091,7 @@ mod tests {
         assert_eq!(dekoduj("žluťoučký".as_bytes()), "žluťoučký");
     }
 
-    fn inst(key: &str, exe: &str, source: Option<&str>, version: Option<&str>) -> DevInstall {
+    pub(super) fn inst(key: &str, exe: &str, source: Option<&str>, version: Option<&str>) -> DevInstall {
         DevInstall {
             key: key.into(),
             version: version.map(str::to_string),
@@ -5604,13 +6103,33 @@ mod tests {
             path_pos: None,
             path_dir: None,
             update_all: false,
+            problem: None,
+            uninstall: None,
+            arp_odinst: None,
+            arp_stav: Default::default(),
+            winget_nazev: None,
+            oprava_npm: None,
+            npm_prefix: None,
+            nvm_symlink: false,
             arp: None,
             exe: Some(PathBuf::from(exe)),
             root: PathBuf::from(exe).parent().unwrap().to_path_buf(),
         }
     }
 
-    fn nastroj(id: &str, installs: Vec<DevInstall>) -> DevTool {
+    /// engines.node skutečných vydání npm, která testy nabízejí.
+    fn engines_npm() -> HashMap<String, Option<String>> {
+        [
+            ("6.14.18", "6 >=6.2.0 || 8 || >=9.3.0"),
+            ("10.5.0", "^18.17.0 || >=20.5.0"),
+            ("10.8.2", "^18.17.0 || >=20.5.0"),
+        ]
+        .into_iter()
+        .map(|(v, e)| (v.to_string(), Some(e.to_string())))
+        .collect()
+    }
+
+    pub(super) fn nastroj(id: &str, installs: Vec<DevInstall>) -> DevTool {
         DevTool {
             id: id.into(),
             category: "pm".into(),
@@ -5619,7 +6138,7 @@ mod tests {
         }
     }
 
-    fn vzorove_nastroje() -> Vec<DevTool> {
+    pub(super) fn vzorove_nastroje() -> Vec<DevTool> {
         vec![
             nastroj(
                 "winget",
@@ -5739,7 +6258,7 @@ mod tests {
         let w = r"C:\Users\X\AppData\Local\Microsoft\WindowsApps\winget.exe";
         assert_eq!(
             p("git", "g1").unwrap(),
-            [w, "upgrade", "--id", "Git.Git", "-e"]
+            [w, "upgrade", "--id", "Git.Git", "-e", "--source", "winget"]
         );
         assert_eq!(
             p("git", "g2").unwrap(),
@@ -5821,6 +6340,8 @@ mod tests {
             "upgrade",
             "--id",
             "-e",
+            "--source",
+            "winget",
             "update",
             "-y",
             "install",
@@ -5960,11 +6481,11 @@ mod tests {
         assert!(nvm.note.as_deref().unwrap().contains("nvm use 20.18.1"));
         assert_eq!(
             p("node", "msi").unwrap().argv,
-            s(&[w, "install", "--id", "OpenJS.NodeJS.LTS", "-e"])
+            s(&[w, "install", "--id", "OpenJS.NodeJS.LTS", "-e", "--source", "winget"])
         );
         assert_eq!(
             p("node", "cur").unwrap().argv,
-            s(&[w, "install", "--id", "OpenJS.NodeJS", "-e"])
+            s(&[w, "install", "--id", "OpenJS.NodeJS", "-e", "--source", "winget"])
         );
         assert_eq!(
             p("bun", "b").unwrap().argv,
@@ -6079,6 +6600,10 @@ mod tests {
         assert!(jmeno_winget_sedi("Git", "git") && !jmeno_winget_sedi("Gi…", "Git for Windows"));
     }
 
+    fn prikaz_pro(tool: &str, klic: &str) -> Result<Option<DevCommand>, String> {
+        Ok(sestav_beh(tool, klic, Rozsah::Instalace, false)?.map(|b| b.ukaz))
+    }
+
     #[test]
     fn prikaz_jen_pro_znamy_klic_z_cache() {
         // Klíč i ID nástroje z UI jsou jen klíče do cache — cokoli jiného
@@ -6096,7 +6621,7 @@ mod tests {
         // Spustí se jen příkaz, který uživatel viděl. Mezitím se zdroj Gitu
         // změnil (kontrola winget tentokrát selhala) → odmítnout.
         let videny = prikaz_pro("git", "g1").unwrap().unwrap().display;
-        assert!(prikaz_ke_spusteni("git", "g1", &videny, false).is_ok());
+        assert!(beh_ke_spusteni("git", "g1", &videny, Rozsah::Instalace).is_ok());
         stav()
             .detekce
             .as_mut()
@@ -6109,9 +6634,11 @@ mod tests {
             .source = Some("installer".into());
         let novy = prikaz_pro("git", "g1").unwrap().unwrap().display;
         assert!(novy.ends_with("update-git-for-windows"), "{novy}");
-        let e = prikaz_ke_spusteni("git", "g1", &videny, false).unwrap_err();
+        let e = beh_ke_spusteni("git", "g1", &videny, Rozsah::Instalace)
+            .err()
+            .unwrap();
         assert!(e.contains("změnil"), "{e}");
-        assert!(prikaz_ke_spusteni("git", "g1", &novy, false).is_ok());
+        assert!(beh_ke_spusteni("git", "g1", &novy, Rozsah::Instalace).is_ok());
         stav().detekce = None;
     }
 
@@ -6136,6 +6663,7 @@ mod tests {
             )]
             .into_iter()
             .collect(),
+            npm_engines: engines_npm(),
             pip: [("p".to_string(), Ok("24.3.1".to_string()))]
                 .into_iter()
                 .collect(),
@@ -6166,8 +6694,11 @@ mod tests {
         assert!(g("pip", "p").info.outdated);
         assert!(g("scoop", "s").info.outdated);
         assert_eq!(g("choco", "c").info.latest.as_deref(), Some("2.4.1"));
-        // rustup hlásí sám sebe aktuální — winget (1.29.3) nemá přednost.
-        assert!(!g("rustup", "r").info.outdated);
+        // rustup spravovaný přes winget: rozhoduje winget (1.29.3), ne to,
+        // co o sobě říká `rustup check` — jinak by se nabízely dvě cesty.
+        let rustup = g("rustup", "r");
+        assert!(rustup.info.outdated);
+        assert_eq!(rustup.info.latest.as_deref(), Some("1.29.3"));
         let node = g("node", "nd");
         assert_eq!(node.info.latest.as_deref(), Some("21.7.3"));
         assert!(node.info.outdated);
@@ -6273,7 +6804,7 @@ mod tests {
         );
     }
 
-    fn kontext_testovy() -> KontextZdroje {
+    pub(super) fn kontext_testovy() -> KontextZdroje {
         KontextZdroje {
             scoop: vec![norm(Path::new(r"C:\Users\IVA\scoop"))],
             choco: norm(Path::new(r"C:\ProgramData\chocolatey")),
@@ -6469,6 +7000,7 @@ mod tests {
             ]
             .into_iter()
             .collect(),
+            npm_engines: engines_npm(),
             pip: HashMap::new(),
             git: None,
             node: Some(Ok(parse_node_index(
@@ -6538,6 +7070,7 @@ mod tests {
     #[test]
     fn konzole_vystup_vstup_a_zastaveni() {
         // Neškodné příkazy (cmd /c, ping na localhost) — žádná aktualizace.
+        let _zamek = ZAMEK_KONZOLE.lock().unwrap_or_else(|e| e.into_inner());
         let cmd =
             std::env::var("ComSpec").unwrap_or_else(|_| r"C:\Windows\System32\cmd.exe".into());
         let (tx, rx) = mpsc::channel::<Udalost>();
@@ -6545,18 +7078,7 @@ mod tests {
         let posli: Odesilatel = Arc::new(move |u| {
             let _ = tx.lock().unwrap().send(u);
         });
-        let cekej_konec = |rx: &mpsc::Receiver<Udalost>| -> (Vec<OutputEvent>, ExitEvent) {
-            let mut radky = Vec::new();
-            loop {
-                match rx
-                    .recv_timeout(Duration::from_secs(20))
-                    .expect("konzole neodpověděla")
-                {
-                    Udalost::Radek(r) => radky.push(r),
-                    Udalost::Konec(k) => return (radky, k),
-                }
-            }
-        };
+        let popis = historie::Popis::default;
 
         // stdout + stderr + kód.
         let argv = vec![
@@ -6565,7 +7087,7 @@ mod tests {
             "/c".into(),
             "echo ahoj& echo chyba 1>&2& exit 3".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
+        let id = spust_konzoli(&argv, posli.clone(), HashSet::new()).unwrap();
         let (radky, konec) = cekej_konec(&rx);
         assert_eq!(konec.run_id, id);
         assert_eq!(konec.code, Some(3));
@@ -6588,7 +7110,7 @@ mod tests {
             "/c".into(),
             "set /p A=Pokracovat? [Y/n]: & echo dostal !A!".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
+        let id = spust_konzoli(&argv, posli.clone(), HashSet::new()).unwrap();
         match rx.recv_timeout(Duration::from_secs(10)).unwrap() {
             Udalost::Radek(r) => assert!(r.line.contains("[Y/n]"), "{r:?}"),
             u => panic!("{u:?}"),
@@ -6605,7 +7127,7 @@ mod tests {
             "/c".into(),
             "ping -n 60 127.0.0.1 >nul".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
+        let id = spust_konzoli(&argv, posli.clone(), HashSet::new()).unwrap();
         std::thread::sleep(Duration::from_millis(300));
         let t = Instant::now();
         zastav(id).unwrap();
@@ -6622,7 +7144,7 @@ mod tests {
             "/c".into(),
             "ping -n 60 127.0.0.1 >nul".into(),
         ];
-        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
+        let id = spust_konzoli(&argv, posli.clone(), HashSet::new()).unwrap();
         let pisar = std::thread::spawn(move || {
             let dlouhy = "x".repeat(1000);
             for _ in 0..200 {
@@ -6651,7 +7173,7 @@ mod tests {
             "start /b ping -n 4 127.0.0.1 >nul 2>nul".into(),
         ];
         let t = Instant::now();
-        let id = spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap();
+        let id = spust_konzoli(&argv, posli.clone(), HashSet::new()).unwrap();
         let (_, konec) = cekej_konec(&rx);
         assert_eq!(konec.run_id, id);
         assert!(
@@ -6663,7 +7185,7 @@ mod tests {
         // Ručně napsaný řádek jde přes cmd.exe doslova (jako v terminálu,
         // včetně & a uvozovek) a v zadané složce.
         let slozka = std::env::temp_dir();
-        let id = spust_text(r#"echo "a b"& cd& exit 5"#, &slozka, "test", posli.clone()).unwrap();
+        let id = spust_text(r#"echo "a b"& cd& exit 5"#, &slozka, popis(), posli.clone()).unwrap();
         let (radky, konec) = cekej_konec(&rx);
         assert_eq!((konec.run_id, konec.code), (id, Some(5)));
         assert!(radky.iter().any(|r| r.line == "\"a b\""), "{radky:?}");
@@ -6681,7 +7203,7 @@ mod tests {
             &"x".repeat(MAX_DELKA_PRIKAZU + 1),
         ] {
             assert!(
-                spust_text(zly, &slozka, "test", posli.clone()).is_err(),
+                spust_text(zly, &slozka, popis(), posli.clone()).is_err(),
                 "{zly:?}"
             );
         }
@@ -6694,10 +7216,10 @@ mod tests {
             "ping -n 60 127.0.0.1 >nul".into(),
         ];
         let ids: Vec<u32> = (0..MAX_BEHU)
-            .map(|_| spust_konzoli(&argv, None, posli.clone(), HashSet::new()).unwrap())
+            .map(|_| spust_konzoli(&argv, posli.clone(), HashSet::new()).unwrap())
             .collect();
         assert!(
-            spust_konzoli(&argv, None, posli.clone(), HashSet::new()).is_err(),
+            spust_konzoli(&argv, posli.clone(), HashSet::new()).is_err(),
             "nad strop už nic"
         );
         for id in &ids {
@@ -6718,13 +7240,12 @@ mod tests {
         };
         let a = spust_konzoli(
             &argv,
-            None,
             posli.clone(),
             set(&["rust", "cargo", "rustup"]),
         )
         .unwrap();
-        assert!(spust_konzoli(&argv, None, posli.clone(), set(&["cargo"])).is_err());
-        let b = spust_konzoli(&argv, None, posli.clone(), set(&["git"])).unwrap();
+        assert!(spust_konzoli(&argv, posli.clone(), set(&["cargo"])).is_err());
+        let b = spust_konzoli(&argv, posli.clone(), set(&["git"])).unwrap();
         for id in [a, b] {
             zastav(id).unwrap();
         }
@@ -6741,7 +7262,7 @@ mod tests {
         let id = spust_text(
             r#"start /b "" ping -n 8 127.0.0.1 >nul 2>nul <nul"#,
             &slozka,
-            "test",
+            popis(),
             posli.clone(),
         )
         .unwrap();
@@ -6749,7 +7270,7 @@ mod tests {
         assert_eq!(konec.run_id, id);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
 
-        assert!(spust_text("exit 0", &slozka, "test", posli).is_ok());
+        assert!(spust_text("exit 0", &slozka, popis(), posli).is_ok());
     }
 
     /// Skutečná detekce a kontrola na tomhle stroji (síť, winget list…),
@@ -6793,6 +7314,19 @@ mod tests {
                 for l in &i.usage {
                     println!("      · {l}");
                 }
+                if let Some(p) = &i.problem {
+                    println!("      ! {p}");
+                }
+                // Jen plán (čtení), nic se nespouští ani nepřesouvá.
+                match &i.uninstall {
+                    Some(u) if u.mozne => {
+                        match odinstalace::plan(&tool.id, &i.key) {
+                            Ok(p) => println!("      KOŠ {}", serde_json::to_string(&p).unwrap()),
+                            Err(e) => println!("      KOŠ chyba: {e}"),
+                        }
+                    }
+                    u => println!("      KOŠ {u:?}"),
+                }
             }
         }
         assert!(!d.tools.is_empty());
@@ -6823,10 +7357,14 @@ mod tests {
         };
         let argv = |tid: &str, key: &str, d: &Doplnky| p(tid, key, d).map(|c| c.argv).unwrap();
         let w = r"C:\Users\X\AppData\Local\Microsoft\WindowsApps\winget.exe";
-        assert_eq!(argv("winget", "w", &nic), [w, "upgrade", "--all"]);
+        assert_eq!(
+            argv("winget", "w", &nic),
+            [w, "upgrade", "--all", "--source", "winget"]
+        );
         assert_eq!(argv("scoop", "s", &nic)[1..], ["update", "*"]);
         assert_eq!(argv("choco", "c", &nic)[1..], ["upgrade", "all", "-y"]);
-        assert_eq!(argv("npm", "n", &nic)[1..], ["update", "-g"]);
+        // Holé `npm update -g` nikdy (viz sestav_balicky_npm).
+        assert!(p("npm", "n", &nic).is_err());
         assert_eq!(argv("rustup", "r", &nic)[1..], ["update"]);
         // Zobrazený text = to, co poběží (bez aktivní instalace na PATH plná cesta).
         let c = p("winget", "w", &nic).unwrap();
@@ -6950,5 +7488,479 @@ mod tests {
         assert_eq!(s(&["winget"]).len(), tools.len());
         // Neznámé id nic nepřidá.
         assert!(s(&["neexistuje"]).is_empty());
+    }
+
+    fn spust_konzoli(
+        argv: &[String],
+        posli: Odesilatel,
+        nastroje: HashSet<String>,
+    ) -> Result<u32, String> {
+        let k = Krok::program("test".into(), zobraz_prikaz(argv), argv, None);
+        spust_plan(plan_testu(vec![k], nastroje), posli)
+    }
+
+    fn plan_testu(kroky: Vec<Krok>, nastroje: HashSet<String>) -> Plan {
+        Plan {
+            kroky,
+            ohlasit: false,
+            popis: historie::Popis::default(),
+            nastroje,
+            preskoceno: Vec::new(),
+        }
+    }
+
+    fn cekej_konec(rx: &mpsc::Receiver<Udalost>) -> (Vec<OutputEvent>, ExitEvent) {
+        let mut radky = Vec::new();
+        loop {
+            match rx
+                .recv_timeout(Duration::from_secs(20))
+                .expect("konzole neodpověděla")
+            {
+                Udalost::Radek(r) => radky.push(r),
+                Udalost::Konec(k) => return (radky, k),
+            }
+        }
+    }
+
+    /// Balíčky npm po jednom, s verzí, kterou Node.js unese; ostatní
+    /// s důvodem.
+    #[test]
+    fn balicky_npm_po_jednom() {
+        let tools = vzorove_nastroje();
+        let t = tools.iter().find(|t| t.id == "npm").unwrap();
+        let polozka = |b: &str, cil: Result<&str, &str>| npm::Polozka {
+            balik: b.into(),
+            ted: Some("1.0.0".into()),
+            cil: cil.map(str::to_string).map_err(str::to_string),
+        };
+        let plan = [
+            polozka("typescript", Ok("5.6.2")),
+            polozka("@scope/cli", Ok("2.0.1")),
+            polozka("eslint", Err("vyžaduje Node.js >=24")),
+            polozka("zlo & calc", Ok("1.0.0")),
+            polozka("jine", Ok("1 && calc")),
+        ];
+        let (k, p) = sestav_balicky_npm(&tools, t, &t.installs[0], &plan).unwrap();
+        let argv: Vec<&[String]> = k.iter().map(|(_, c)| &c.argv[1..]).collect();
+        assert_eq!(
+            argv,
+            [
+                ["install", "-g", "typescript@5.6.2"],
+                ["install", "-g", "@scope/cli@2.0.1"]
+            ]
+        );
+        assert_eq!(p, ["eslint: vyžaduje Node.js >=24"]);
+        let e = sestav_balicky_npm(&tools, t, &t.installs[0], &plan[2..3]).unwrap_err();
+        assert!(e.contains("eslint"), "{e}");
+    }
+
+    #[test]
+    fn aktualizace_vsech_instalaci() {
+        let w = r"C:\W\winget.exe";
+        let upd = |mut i: DevInstall, latest: &str, outdated: bool| {
+            i.update = Some(UpdateInfo {
+                latest: Some(latest.into()),
+                outdated,
+                command: None,
+                note: None,
+            });
+            i
+        };
+        let mut rozbita = upd(
+            inst("r", r"C:\nvm\v14\node.exe", Some("nvm"), None),
+            "14.21.3",
+            true,
+        );
+        rozbita.problem = Some("chybí node.exe".into());
+        let node = nastroj(
+            "node",
+            vec![
+                // Skončená lichá řada → LTS, ne Current.
+                upd(
+                    inst("a", r"C:\A\node.exe", Some("installer"), Some("21.0.0")),
+                    "24.1.0",
+                    true,
+                ),
+                upd(
+                    inst("b", r"C:\B\node.exe", Some("installer"), Some("24.1.0")),
+                    "24.1.0",
+                    false,
+                ),
+                rozbita,
+                inst("c", r"C:\C\node.exe", Some("installer"), Some("18.0.0")),
+                // Týž příkaz jako první: podruhé ne.
+                upd(
+                    inst("d", r"C:\D\node.exe", Some("installer"), Some("22.0.0")),
+                    "22.9.0",
+                    true,
+                ),
+            ],
+        );
+        let tools = vec![
+            nastroj("winget", vec![inst("w", w, None, None)]),
+            node.clone(),
+        ];
+        let (k, p) = sestav_vsechny(&tools, &node).unwrap();
+        assert_eq!(k.len(), 1, "{:?}", k.iter().map(|x| &x.0).collect::<Vec<_>>());
+        assert!(k[0].2.argv.contains(&"OpenJS.NodeJS.LTS".to_string()));
+        assert!(k[0].2.instalator);
+        assert_eq!(p.len(), 4, "{p:?}");
+        for (text, kdo) in [
+            ("je aktuální", r"C:\B"),
+            ("chybí node.exe", r"C:\nvm"),
+            ("není ověřená", r"C:\C"),
+            ("stejný příkaz", r"C:\D"),
+        ] {
+            assert!(
+                p.iter().any(|x| x.contains(text) && x.contains(kdo)),
+                "{text}: {p:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn opravy_prikazu_podle_diagnozy() {
+        let w = r"C:\W\winget.exe";
+        let mut tools = vec![nastroj("winget", vec![inst("w", w, None, None)])];
+        // Build Tools: jen Visual Studio Installer.
+        let vs = nastroj(
+            "msvc",
+            vec![inst(
+                "v",
+                r"C:\VS\cl.exe",
+                Some("winget:Microsoft.VisualStudio.2022.BuildTools"),
+                Some("17.0"),
+            )],
+        );
+        assert_eq!(sestav_prikaz(&tools, &vs, &vs.installs[0]), None);
+        // Oracle JRE: upozornění, že se stará Java odebere napřed.
+        let java = nastroj(
+            "java",
+            vec![inst(
+                "j",
+                r"C:\J\java.exe",
+                Some("winget:Oracle.JavaRuntimeEnvironment"),
+                Some("1.8.0_503"),
+            )],
+        );
+        let c = sestav_prikaz(&tools, &java, &java.installs[0]).unwrap();
+        assert!(c.note.unwrap().contains("odinstaluje starou"));
+        assert!(!c.argv.iter().any(|a| a.contains("agreements")));
+        // Rozbité npm: přímo node.exe + npm-cli.js, a i bez kontroly verzí.
+        let mut n = inst("n", r"C:\P\npm.cmd", Some("npm"), Some("12.2.3"));
+        n.problem = Some("nepoběží".into());
+        assert_eq!(
+            sestav_prikaz(&tools, &nastroj("npm", vec![n.clone()]), &n),
+            None,
+            "bez čeho opravit žádný příkaz"
+        );
+        n.oprava_npm = Some(npm::OpravaNpm {
+            node: r"C:\N\node.exe".into(),
+            cli: r"C:\N\node_modules\npm\bin\npm-cli.js".into(),
+            verze: "10.2.0".into(),
+        });
+        tools.push(nastroj("npm", vec![n.clone()]));
+        tools.push(nastroj(
+            "pnpm",
+            vec![{
+                let mut p = inst("p", r"C:\P\pnpm.cmd", Some("npm"), Some("8.0.0"));
+                p.update = Some(UpdateInfo {
+                    latest: Some("9.0.0".into()),
+                    outdated: true,
+                    command: None,
+                    note: None,
+                });
+                p
+            }],
+        ));
+        let d = sloz(
+            &DevToolsDto {
+                tools,
+                scanned_ts: 0,
+            },
+            None,
+        );
+        let npm = &d.tools[1].installs[0];
+        let c = sestav_prikaz(&d.tools, &d.tools[1], npm).unwrap();
+        assert_eq!(
+            c.argv,
+            [
+                r"C:\N\node.exe",
+                r"C:\N\node_modules\npm\bin\npm-cli.js",
+                "install",
+                "-g",
+                "npm@10.2.0"
+            ]
+        );
+        assert!(npm.update.as_ref().unwrap().outdated);
+        assert!(!npm.update_all, "rozbitým npm se balíčky neaktualizují");
+        // pnpm přes rozbité npm ne — nejdřív oprava.
+        assert_eq!(
+            sestav_prikaz(&d.tools, &d.tools[2], &d.tools[2].installs[0]),
+            None
+        );
+    }
+
+    #[test]
+    fn skoncena_rada_node_a_pribalene_npm() {
+        let mut pribalene = inst(
+            "p",
+            r"C:\N\npm.cmd",
+            Some("installer"),
+            Some("10.2.0"),
+        );
+        pribalene.npm_prefix = Some(r"C:\P".into());
+        let tools = vec![
+            nastroj(
+                "node",
+                vec![inst(
+                    "n",
+                    r"C:\N\node.exe",
+                    Some("installer"),
+                    Some("21.0.0"),
+                )],
+            ),
+            nastroj(
+                "npm",
+                vec![
+                    pribalene,
+                    inst("g", r"C:\P\npm.cmd", Some("npm"), Some("10.9.0")),
+                ],
+            ),
+        ];
+        let v = Vysledky {
+            winget: None,
+            scoop: None,
+            choco: None,
+            rustup: None,
+            npm: HashMap::new(),
+            npm_engines: engines_npm(),
+            pip: HashMap::new(),
+            git: None,
+            node: Some(Ok(parse_node_index(
+                r#"[{"version":"v25.1.0","npm":"11.6.0","lts":false},{"version":"v24.9.0","npm":"11.5.0","lts":"Krypton"},{"version":"v21.7.3","npm":"10.5.0","lts":false}]"#,
+            ))),
+            github: HashMap::new(),
+        };
+        let m = vyhodnot(&tools, &v, None);
+        let node = &m[&("node".to_string(), "n".to_string())].info;
+        assert_eq!(node.latest.as_deref(), Some("24.9.0"));
+        assert!(node.note.as_deref().unwrap().contains("není podporovaná"));
+        // Přibalené npm jen předává práci druhému: zastaralé být nemůže.
+        let npm = &m[&("npm".to_string(), "p".to_string())].info;
+        assert!(!npm.outdated && npm.latest.is_none(), "{npm:?}");
+        assert!(!ma_vse(&tools, &tools[1], &tools[1].installs[0]));
+        assert!(ma_vse(&tools, &tools[1], &tools[1].installs[1]));
+    }
+
+    /// npm z nejnovějšího vydání řady na starším Node.js téže řady nemusí
+    /// běžet: Node 20.0.0 (npm 9.6.4) × npm 10.8.2, které chce aspoň 20.5.
+    #[test]
+    fn npm_rady_jen_kdyz_na_node_pobezi() {
+        let tools = |node: &str| {
+            vec![
+                nastroj("node", vec![inst("n", r"C:\N\node.exe", Some("installer"), Some(node))]),
+                nastroj("npm", vec![inst("m", r"C:\N\npm.cmd", Some("installer"), Some("9.6.4"))]),
+            ]
+        };
+        let mut v = Vysledky {
+            winget: None,
+            scoop: None,
+            choco: None,
+            rustup: None,
+            npm: [(
+                "npm",
+                Ok(NpmVydani {
+                    verze: "12.2.3".into(),
+                    engines: Some("^22.22.2 || ^24.15.0 || >=26.0.0".into()),
+                }),
+            )]
+            .into_iter()
+            .collect(),
+            npm_engines: engines_npm(),
+            pip: HashMap::new(),
+            git: None,
+            node: Some(Ok(parse_node_index(
+                r#"[{"version":"v20.19.0","npm":"10.8.2","lts":"Iron"},{"version":"v20.0.0","npm":"9.6.4","lts":false}]"#,
+            ))),
+            github: HashMap::new(),
+        };
+        let klic = ("npm".to_string(), "m".to_string());
+        let i = &vyhodnot(&tools("20.0.0"), &v, None)[&klic].info;
+        assert!(!i.outdated, "{i:?}");
+        assert_eq!(i.latest.as_deref(), Some("9.6.4"));
+        assert!(i.note.as_deref().unwrap().contains("nejdřív aktualizuj Node.js"));
+        let i = &vyhodnot(&tools("20.6.0"), &v, None)[&klic].info;
+        assert_eq!((i.latest.as_deref(), i.outdated), (Some("10.8.2"), true));
+        // Oprava rozbitého: na 20.0.0 jen přibalená verze.
+        let mut roz = tools("20.0.0");
+        roz[1].installs[0].problem = Some("rozbité".into());
+        roz[1].installs[0].oprava_npm = Some(npm::OpravaNpm {
+            node: r"C:\N\node.exe".into(),
+            cli: r"C:\N\node_modules\npm\bin\npm-cli.js".into(),
+            verze: "9.6.4".into(),
+        });
+        let i = &vyhodnot(&roz, &v, None)[&klic].info;
+        assert_eq!(i.latest.as_deref(), Some("9.6.4"));
+        // Požadavky nezjištěné: nic se neslibuje.
+        v.npm_engines.clear();
+        assert_eq!(npm_k_overeni(&tools("20.0.0"), &v), ["10.8.2"]);
+        let i = &vyhodnot(&tools("20.6.0"), &v, None)[&klic].info;
+        assert!(!i.outdated && i.latest.is_none());
+    }
+
+    /// Plán běhu: kódy instalátorů u choco, ověření za každou instalací
+    /// npm a upozornění na běžící programy u hromadné aktualizace.
+    #[test]
+    fn plan_behu_rodina_overeni_a_upozorneni() {
+        let prikaz = |argv: &[&str], instalator| DevCommand {
+            argv: argv.iter().map(|s| s.to_string()).collect(),
+            display: argv.join(" "),
+            cwd: None,
+            note: None,
+            skipped: vec![],
+            instalator,
+        };
+        let beh = |kroky: Vec<(&str, DevCommand)>| Sestaveno {
+            ukaz: kroky[0].1.clone(),
+            kroky: kroky
+                .into_iter()
+                .map(|(k, c)| (k.to_string(), k.to_string(), c))
+                .collect(),
+            nazev: "x".into(),
+            misto: None,
+        };
+        let mut git = inst("g", r"D:\Git\cmd\git.exe", Some("winget:Git.Git"), Some("2.34.1"));
+        git.root = r"D:\Git".into();
+        let zastarale = UpdateInfo {
+            latest: Some("2.56.0".into()),
+            outdated: true,
+            command: None,
+            note: None,
+        };
+        let tools = vec![
+            nastroj("winget", vec![inst("w", r"C:\W\winget.exe", None, Some("1.30"))]),
+            nastroj("git", vec![git.clone()]),
+            nastroj(
+                "npm",
+                vec![
+                    inst("a", r"C:\A\npm.cmd", Some("npm"), Some("10.2.0")),
+                    inst("b", r"C:\B\npm.cmd", Some("nvm"), Some("6.14.12")),
+                ],
+            ),
+        ];
+        let choco = prikaz(&["choco", "upgrade", "git", "-y"], true);
+        let p = plan_behu(&tools, "git", Rozsah::Instalace, beh(vec![("g", choco)]));
+        assert_eq!(p.kroky[0].rodina, vysledek::Rodina::Instalator);
+        assert!(vysledek::vyznam(Some(3010), p.kroky[0].rodina, None).ok);
+        let w = || prikaz(&["winget", "upgrade", "--all"], true);
+        let p = plan_behu(&tools, "git", Rozsah::Instalace, beh(vec![("g", w())]));
+        assert_eq!(p.kroky[0].rodina, vysledek::Rodina::Winget);
+
+        // Dvě instalace npm: každá se ověří hned po svém příkazu.
+        let n = |d: &str| prikaz(&[d, "install", "-g", "npm@1.2.3"], false);
+        let b = beh(vec![("a", n(r"C:\A\npm.cmd")), ("b", n(r"C:\B\npm.cmd"))]);
+        let p = plan_behu(&tools, "npm", Rozsah::Vsechny, b);
+        let nazvy: Vec<&str> = p.kroky.iter().map(|k| k.nazev.as_str()).collect();
+        assert_eq!(nazvy, ["a", "ověření", "b", "ověření"]);
+        // Balíčky: ověření jen jedno, na konci.
+        let b = beh(vec![("a", n(r"C:\A\npm.cmd")), ("a", n(r"C:\A\npm.cmd"))]);
+        let p = plan_behu(&tools, "npm", Rozsah::Balicky, b);
+        assert_eq!(p.kroky.len(), 3);
+
+        // winget upgrade --all: hlídají se jen zastaralé nástroje z wingetu.
+        let env = Prostredi::z_hodnot(Vec::new(), Vec::new());
+        assert!(hlidat_spravce(&tools, "winget", &env).is_empty());
+        let mut tools = tools;
+        tools[1].installs[0].update = Some(zastarale);
+        let h = hlidat_spravce(&tools, "winget", &env);
+        assert_eq!(h.len(), 1);
+        assert!(!h[0].blokuje && h[0].koreny == [r"d:\git"]);
+        assert!(hlidat_spravce(&tools, "choco", &env).is_empty());
+        let p = plan_behu(&tools, "winget", Rozsah::Balicky, beh(vec![("w", w())]));
+        assert_eq!(p.kroky[0].nazev, "kontrola běžících programů");
+    }
+
+    /// Víc kroků: selhání další nezastaví, navazující krok po selhání
+    /// neběží, a naráz smí běžet jen jeden instalátor.
+    #[test]
+    fn plan_vice_kroku_a_jeden_instalator() {
+        let _zamek = ZAMEK_KONZOLE.lock().unwrap_or_else(|e| e.into_inner());
+        let (tx, rx) = mpsc::channel();
+        let tx = Mutex::new(tx);
+        let posli: Odesilatel = Arc::new(move |u| {
+            let _ = tx.lock().unwrap().send(u);
+        });
+        let cmd = proc_env("SystemRoot")
+            .join(r"System32\cmd.exe")
+            .to_string_lossy()
+            .to_string();
+        let krok = |nazev: &str, co: &str| {
+            let argv = [cmd.clone(), "/d".into(), "/c".into(), co.to_string()];
+            Krok::program(nazev.into(), co.into(), &argv, None)
+        };
+        let mut plan = plan_testu(
+            vec![
+                krok("první", "exit 3"),
+                krok("druhý", "echo dva"),
+                Krok::vnitrni("úklid", true, |hlas, _| {
+                    hlas.sys("uklizeno");
+                    Ok(())
+                }),
+            ],
+            HashSet::new(),
+        );
+        plan.ohlasit = true;
+        plan.preskoceno = vec!["třetí: je aktuální".into()];
+        spust_plan(plan, posli.clone()).unwrap();
+        let (radky, konec) = cekej_konec(&rx);
+        let ma = |t: &str| radky.iter().any(|r| r.line.contains(t));
+        assert!(!konec.ok);
+        assert_eq!(konec.code, Some(3));
+        assert!(konec.vyznam.as_deref().unwrap().contains("první"));
+        assert!(ma("Přeskočeno: třetí") && ma("dva") && !ma("uklizeno"), "{radky:?}");
+
+        // Druhý instalátor se nespustí, dokud první běží. Krok čeká uvnitř,
+        // takže se žádný skutečný instalátor ani MSI netýká.
+        let mut a = plan_testu(
+            vec![Krok::vnitrni("a", false, |_, zastavit| {
+                while !zastavit.load(AtomOrd::Relaxed) {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Ok(())
+            })],
+            HashSet::from(["git".to_string()]),
+        );
+        a.kroky[0].instalator = true;
+        let id = spust_plan(a, posli.clone()).unwrap();
+        let mut b = plan_testu(
+            vec![krok("b", "exit 0")],
+            HashSet::from(["node".to_string()]),
+        );
+        b.kroky[0].instalator = true;
+        let e = spust_plan(b, posli.clone()).unwrap_err();
+        assert!(e.contains("jen jednu instalaci"), "{e}");
+        zastav(id).unwrap();
+        let (_, konec) = cekej_konec(&rx);
+        assert!(!konec.ok);
+        assert_eq!(konec.vyznam.as_deref(), Some("zastaveno uživatelem"));
+    }
+
+    #[test]
+    fn cekani_na_windows_installer() {
+        use std::sync::atomic::AtomicBool;
+        let posli: Odesilatel = Arc::new(|_| {});
+        let mut hlas = beh::Hlas::testovaci(posli);
+        let ms = Duration::from_millis;
+        let ne = AtomicBool::new(false);
+        let mut cekej = |pracuje: &dyn Fn() -> bool, limit| {
+            beh::pockej_na_msi(pracuje, limit, ms(1), &ne, &mut hlas)
+        };
+        assert!(cekej(&|| false, ms(0)).is_ok());
+        // Doběhne po třetím dotazu.
+        let n = AtomicU32::new(0);
+        assert!(cekej(&|| n.fetch_add(1, AtomOrd::Relaxed) < 3, ms(5000)).is_ok());
+        assert!(n.load(AtomOrd::Relaxed) >= 4);
+        assert!(cekej(&|| true, ms(20)).unwrap_err().contains("Windows Installer"));
     }
 }

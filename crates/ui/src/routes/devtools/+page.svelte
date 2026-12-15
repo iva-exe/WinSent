@@ -21,10 +21,14 @@
 		FolderGit2,
 		Folder,
 		TriangleAlert,
-		ListChecks
+		ListChecks,
+		Trash2,
+		ExternalLink
 	} from 'lucide-svelte';
 	import DevIkona from '$lib/DevIkona.svelte';
 	import DevConsole from '$lib/DevConsole.svelte';
+	import DevOdinstalace from '$lib/DevOdinstalace.svelte';
+	import { systemPathInfo, smiDoKose, titulek } from '$lib/mandatory.js';
 	import DevProjekty from '$lib/DevProjekty.svelte';
 	import DevKnihovny from '$lib/DevKnihovny.svelte';
 	import DevSystem from '$lib/DevSystem.svelte';
@@ -154,7 +158,16 @@
 
 	let pocetNastroju = $derived((dto?.tools ?? []).filter((t) => t.installs?.length).length);
 
-	let selected = $derived((dto?.tools ?? []).find((t) => t.id === selectedId) ?? null);
+	// Odinstalovaný nástroj ze seznamu zmizí, ale detail s konzolí zůstane,
+	// dokud je konzole otevřená — jinak by výsledek odinstalace nikdo neviděl.
+	let naposled = null;
+	let selected = $derived.by(() => {
+		const t = (dto?.tools ?? []).find((x) => x.id === selectedId);
+		if (t) return (naposled = t);
+		return naposled?.id === selectedId && konzoleNastroje(selectedId)
+			? { ...naposled, installs: [] }
+			: null;
+	});
 
 	/// Instalace, kterou spustí terminál (první na PATH); jinak první.
 	const aktivni = (t) => t.installs.find((i) => i.active) ?? t.installs[0];
@@ -235,11 +248,13 @@
 	/// Stav aktualizace instalace jako štítek: text, třída a vysvětlivka.
 	function stavAktualizace(t, i) {
 		const u = upd(t, i);
+		if (!u && i.problem) return { text: 'rozbité', c: 'bad', title: i.problem };
 		if (!u) {
 			return kontroluje
 				? { text: 'ověřuji…', c: 'wait', title: '' }
 				: { text: 'neověřeno', c: '', title: 'Klikni na Zkontrolovat aktualizace' };
 		}
+		if (i.problem) return { text: 'rozbité', c: 'bad', title: i.problem };
 		if (!u.latest) {
 			return {
 				text: 'nelze ověřit',
@@ -268,7 +283,11 @@
 				// Aktualizace jen předvyplní konzoli — spustí se až Enterem.
 				upd(t, i)?.outdated &&
 					upd(t, i)?.command && { label: 'Aktualizovat…', icon: 'open', run: () => aktualizovat(t, i) },
-				i.update_all && { label: 'Aktualizovat vše…', icon: 'open', run: () => aktualizovat(t, i, true) },
+				i.update_all && {
+					label: 'Aktualizovat balíčky…',
+					icon: 'open',
+					run: () => aktualizovat(t, i, 'packages')
+				},
 				{
 					label: 'Zkontrolovat aktualizace',
 					icon: 'search',
@@ -283,8 +302,35 @@
 		});
 	}
 
-	function aktualizovat(t, i, vse = false) {
-		otevritKonzoli(t, i, vse);
+	function aktualizovat(t, i, rozsah = 'install') {
+		otevritKonzoli(t, i, rozsah);
+	}
+
+	/// „Aktualizovat vše": víc instalací a aspoň jednu jde aktualizovat.
+	/// Běží v konzoli té, kterou spouští terminál.
+	const maVse = (t) => t.installs.length > 1 && t.installs.some((i) => upd(t, i)?.outdated && upd(t, i)?.command);
+
+	/// Koš u instalace: null = jde to, jinak proč ne. Složku, která by šla
+	/// do koše, ověří i značky ochrany (stejné jako na stránce Soubory).
+	function procNejdeOdebrat(i) {
+		const u = i.uninstall;
+		if (!u) return 'Způsob odinstalace se nezjistil';
+		if (!u.mozne) return u.duvod;
+		const info = u.kos ? systemPathInfo(u.kos) : null;
+		return info && !smiDoKose(info) ? `Nemá odinstalátor a její složka je chráněná — ${titulek(info)}` : null;
+	}
+
+	/// { tool, install } v okně odinstalace.
+	let odinst = $state.raw(null);
+
+	let vsZprava = $state('');
+	async function otevritVS() {
+		vsZprava = '';
+		try {
+			vsZprava = (await invoke('devtool_open_vs_installer')) ?? '';
+		} catch (e) {
+			vsZprava = String(e);
+		}
 	}
 
 	// Příkaz v konzoli nástroje doběhl (jakkoli — i chyba nebo přerušení
@@ -531,17 +577,33 @@
 								<h2>{selected.name}</h2>
 								<span class="d-meta">
 									{kategorie(selected.category)} ·
-									{pocet(selected.installs.length, 'instalace', 'instalace', 'instalací')}
-									{#if a.version}· v terminálu {a.version}{/if}
+									{#if selected.installs.length}
+										{pocet(selected.installs.length, 'instalace', 'instalace', 'instalací')}
+									{:else}
+										už není nainstalovaný
+									{/if}
+									{#if a?.version}· v terminálu {a.version}{/if}
 								</span>
 							</div>
 						</div>
 
 						{@const kf = konflikt(selected)}
+						{#snippet vsechny()}
+							{#if maVse(selected)}
+								<button
+									class="upd-btn"
+									title="Aktualizuje po jedné všechny instalace, které to potřebují — příkaz se připraví v konzoli a spustí se Enterem"
+									onclick={() => aktualizovat(selected, a, 'installs')}
+								>
+									<CircleArrowUp size={15} /> Aktualizovat vše
+								</button>
+							{/if}
+						{/snippet}
 						<DevSekce
 							id="nastroje:instalace"
 							title="Instalace"
 							count={selected.installs.length}
+							akce={vsechny}
 						>
 						{#if kf}
 							<p class="path-line">
@@ -554,6 +616,7 @@
 							{#each selected.installs as i (i.key)}
 								{@const u = upd(selected, i)}
 								{@const st = stavAktualizace(selected, i)}
+								{@const ne = procNejdeOdebrat(i)}
 								<li
 									class="inst"
 									class:act={i.active}
@@ -573,7 +636,15 @@
 											<span class="m-src" title="Kdo instalaci spravuje">{zdroj(i.source)}</span>
 										{/if}
 										<span class="i-upd {st.c}" title={st.title}>{st.text}</span>
-										{#if u?.outdated}
+										{#if i.uninstall?.vs}
+											<button
+												class="upd-btn"
+												title="Aktualizuje i odebírá ho Visual Studio Installer"
+												onclick={otevritVS}
+											>
+												<ExternalLink size={15} /> Otevřít Visual Studio Installer
+											</button>
+										{:else if u?.outdated}
 											{#if u.command}
 												<button
 													class="upd-btn"
@@ -582,11 +653,11 @@
 														: `Otevře konzoli s příkazem ${u.command} — spustí se Enterem`}
 													onclick={() => aktualizovat(selected, i)}
 												>
-													<CircleArrowUp size={15} /> Aktualizovat
+													<CircleArrowUp size={15} /> {i.problem ? 'Opravit' : 'Aktualizovat'}
 												</button>
-											{:else}
+											{:else if !i.problem}
 												<span class="i-own" title={u.note ?? ''}>
-													aktualizuje ho jeho vlastní instalátor
+													{i.source === 'npm' ? 'nejdřív oprav npm' : 'aktualizuje ho jeho vlastní instalátor'}
 												</span>
 											{/if}
 										{/if}
@@ -595,18 +666,30 @@
 												class="upd-btn vse"
 												title={bezi(selected, i)
 													? 'V konzoli téhle instalace právě běží příkaz — ukázat ji'
-													: `Otevře konzoli s jedním příkazem, který aktualizuje všechno, co ${selected.name} spravuje — spustí se Enterem`}
-												onclick={() => aktualizovat(selected, i, true)}
+													: `Aktualizuje všechno, co ${selected.name} spravuje — příkaz se připraví v konzoli a spustí se Enterem`}
+												onclick={() => aktualizovat(selected, i, 'packages')}
 											>
-												<ListChecks size={15} /> Aktualizovat vše
+												<ListChecks size={15} /> Aktualizovat balíčky
 											</button>
 										{/if}
+										<!-- Zakázané tlačítko nápovědu neukáže, proto ji nese obal. -->
+										<span class="i-kos" title={ne ?? 'Odinstalovat tuhle instalaci…'}>
+											<button
+												aria-label="Odinstalovat"
+												disabled={!!ne || bezi(selected, i)}
+												onclick={() => (odinst = { tool: selected, install: i })}
+											>
+												<Trash2 size={14} />
+											</button>
+										</span>
 									</div>
 									<button
 										class="i-path mono m-link"
 										title="Otevřít v Průzkumníku"
 										onclick={() => openPath(i.path)}>{i.path}</button
 									>
+									{#if i.problem}<p class="i-problem">{i.problem}</p>{/if}
+									{#if i.uninstall?.vs && vsZprava}<p class="i-problem">{vsZprava}</p>{/if}
 									{#if i.usage?.length}
 										<ul class="i-use">
 											{#each i.usage as line, n (n)}
@@ -666,6 +749,10 @@
 	{/if}
 	{/if}
 </div>
+
+{#if odinst}
+	<DevOdinstalace tool={odinst.tool} install={odinst.install} onclose={() => (odinst = null)} />
+{/if}
 
 <style>
 	/* Sdílený vzhled seznamu a detailu: používají ho i podstránky
@@ -860,6 +947,32 @@
 		color: var(--warn);
 		flex: none;
 		align-self: center;
+	}
+	.i-kos button {
+		display: grid;
+		place-items: center;
+		padding: 4px;
+		background: none;
+		border: none;
+		border-radius: var(--radius-sm);
+		color: var(--text-faint);
+		cursor: pointer;
+	}
+	.i-kos button:hover:not(:disabled) {
+		color: var(--danger);
+		background: var(--surface-hover);
+	}
+	.i-kos button:disabled {
+		opacity: 0.35;
+		cursor: default;
+		/* Nápovědu s důvodem ukazuje obal. */
+		pointer-events: none;
+	}
+	.i-problem {
+		margin: 4px 0 0;
+		font-size: var(--fs-sm);
+		color: var(--warn);
+		line-height: 1.5;
 	}
 	.upd-btn.vse {
 		color: var(--accent);
@@ -1065,6 +1178,9 @@
 	}
 	.i-upd.warn {
 		color: var(--warn);
+	}
+	.i-upd.bad {
+		color: var(--danger);
 	}
 	.i-upd.wait {
 		animation: pulse 1.2s ease infinite;

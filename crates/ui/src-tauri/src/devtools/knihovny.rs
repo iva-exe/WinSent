@@ -511,6 +511,9 @@ fn nuget_balicky(slozka: &Path) -> Vec<Balicek> {
 struct Spusteni {
     kind: &'static str,
     exe: PathBuf,
+    /// Rozbité npm se obchází: `exe` je node.exe a tohle npm-cli.js
+    /// přibalené k Node.js.
+    cli: Option<PathBuf>,
 }
 
 fn vcpkg_exe(env: &Prostredi) -> Option<PathBuf> {
@@ -578,7 +581,8 @@ fn chyba_vypisu(co: &str, v: &Option<Vystup>) -> String {
 
 /// Jedna úloha výpisu (souběžně s ostatními).
 enum Uloha {
-    Npm(PathBuf),
+    /// (co ukázat, čím se zeptat)
+    Npm(PathBuf, npm::Volani),
     Pip(String, PathBuf, Option<String>),
     Cargo(PathBuf),
     Scoop(PathBuf),
@@ -590,7 +594,7 @@ enum Uloha {
 fn proved(u: Uloha, env: &Prostredi) -> (Spravce, Option<Spusteni>) {
     let lim = Duration::from_secs;
     match u {
-        Uloha::Npm(exe) => {
+        Uloha::Npm(exe, volani) => {
             let mut s = spravce(
                 "npm".into(),
                 "npm",
@@ -600,12 +604,17 @@ fn proved(u: Uloha, env: &Prostredi) -> (Spravce, Option<Spusteni>) {
                 Some(zobraz_cestu(&exe)),
                 true,
             );
-            let v = spust(&exe, &["ls", "-g", "--depth=0", "--json"], lim(30), env);
+            let v = volani.spust(&["ls", "-g", "--depth=0", "--json"], lim(30), env);
             match v.as_ref().and_then(|v| parse_npm_ls(&v.out)) {
                 Some(b) => s.packages = b,
                 None => s.error = Some(chyba_vypisu("npm ls", &v)),
             }
-            (s, Some(Spusteni { kind: "npm", exe }))
+            let sp = Spusteni {
+                kind: "npm",
+                exe: volani.node,
+                cli: volani.cli,
+            };
+            (s, Some(sp))
         }
         Uloha::Pip(klic, py, verze) => {
             let name = match &verze {
@@ -643,6 +652,7 @@ fn proved(u: Uloha, env: &Prostredi) -> (Spravce, Option<Spusteni>) {
                 Some(Spusteni {
                     kind: "pip",
                     exe: py,
+                    cli: None,
                 }),
             )
         }
@@ -678,7 +688,12 @@ fn proved(u: Uloha, env: &Prostredi) -> (Spravce, Option<Spusteni>) {
                 Some(o) if o.kod == Some(0) => s.packages = parse_scoop_list(&o.vse()),
                 _ => s.error = Some(chyba_vypisu("scoop list", &v)),
             }
-            (s, Some(Spusteni { kind: "scoop", exe }))
+            let sp = Spusteni {
+                kind: "scoop",
+                exe,
+                cli: None,
+            };
+            (s, Some(sp))
         }
         Uloha::Choco(exe, verze) => {
             let mut s = spravce(
@@ -695,7 +710,12 @@ fn proved(u: Uloha, env: &Prostredi) -> (Spravce, Option<Spusteni>) {
                 Some(o) if o.kod == Some(0) => s.packages = parse_choco_list(&o.out),
                 _ => s.error = Some(chyba_vypisu("choco list", &v)),
             }
-            (s, Some(Spusteni { kind: "choco", exe }))
+            let sp = Spusteni {
+                kind: "choco",
+                exe,
+                cli: None,
+            };
+            (s, Some(sp))
         }
         Uloha::Vcpkg(exe) => {
             let mut s = spravce(
@@ -771,8 +791,17 @@ fn vypis() -> (KnihovnyDto, HashMap<String, Spusteni>) {
     let tools = &d.tools;
     let env = Prostredi::nacti();
     let mut ulohy = Vec::new();
-    if let Some(e) = exe_nastroje(tools, "npm") {
-        ulohy.push(Uloha::Npm(e));
+    if let Some(i) = npm::hlavni_npm(tools) {
+        // Rozbité npm by vrátilo jen výpis chyby; přibalené k Node.js
+        // čte tutéž složku globálních balíčků.
+        let volani = if i.problem.is_some() {
+            npm::volani(tools, i)
+        } else {
+            i.exe.clone().map(|node| npm::Volani { node, cli: None })
+        };
+        if let (Some(e), Some(v)) = (i.exe.clone(), volani) {
+            ulohy.push(Uloha::Npm(e, v));
+        }
     }
     // pip každého Pythonu zvlášť: balíčky patří instalaci Pythonu,
     // ne „pipu“ obecně. Aktivní (z terminálu) první.
@@ -865,7 +894,11 @@ fn zkontroluj_spravce(s: &mut Spravce, sp: &Spusteni, env: &Prostredi) {
     let lim = Duration::from_secs;
     let nove: Result<HashMap<String, String>, String> = match sp.kind {
         "npm" => {
-            let v = spust(&sp.exe, &["outdated", "-g", "--json"], lim(90), env);
+            let v = npm::Volani {
+                node: sp.exe.clone(),
+                cli: sp.cli.clone(),
+            }
+            .spust(&["outdated", "-g", "--json"], lim(90), env);
             v.as_ref()
                 .and_then(|o| parse_npm_outdated(&o.out))
                 .ok_or_else(|| chyba_vypisu("npm outdated", &v))

@@ -67,10 +67,17 @@ class Konzole {
 	runId = $state(null);
 	/// Návratový kód po skončení (null = proces žádný nevrátil).
 	kod = $state(null);
+	/// Dopadlo to dobře? Rozhoduje hostitel: u instalátorů není každý
+	/// nenulový kód chyba (3010 = hotovo, jen chce restart).
+	ok = $state(false);
+	/// Co kód znamená, česky.
+	vyznam = $state(null);
+	/// Id záznamu v historii (stáhnout výpis).
+	zaznam = $state(null);
 	/// Uživatel dal Zastavit — konec pak není „chyba", ale přerušení.
 	zastavuje = $state(false);
 	prerusen = $state(false);
-	/// Výstup: { id, druh: 'out'|'err'|'in'|'sys'|'cmd', text }. Raw — řádky
+	/// Výstup: { id, druh: 'out'|'in'|'sys'|'cmd', text, chyba }. Raw — řádky
 	/// se po zapsání nemění, hluboká reaktivita by jen stála paměť.
 	radky = $state.raw([]);
 	/// Text na vstupním řádku (předvyplněný příkaz, nebo co uživatel píše).
@@ -81,10 +88,15 @@ class Konzole {
 	historie = [];
 	/// Zavřít, jakmile zastavený proces opravdu skončí.
 	zavritPoKonci = false;
-	/// Předvyplněný příkaz je „Aktualizovat vše“ (hostitel ho skládá zvlášť).
-	vse = false;
+	/// Čeho se předvyplněný příkaz týká: install | packages | installs.
+	rozsah = 'install';
+	/// Předvyplněný úklidový příkaz projektu — nezměněný jde do historie
+	/// jako úklid, ne jako ručně psaný příkaz.
+	uklid = null;
 	fronta = [];
 	naplanovano = false;
+	/// Pořadí dotazů na příkaz — platí jen odpověď na poslední.
+	dotaz = 0;
 
 	constructor(klic, cil) {
 		this.klic = klic;
@@ -166,9 +178,9 @@ function vypsat(k) {
 	k.radky = nove.length > MAX_RADKU ? nove.slice(-MAX_RADKU) : nove;
 }
 
-function pridat(k, druh, text) {
+function pridat(k, druh, text, chyba = false) {
 	const syrovy = druh === 'in' || druh === 'sys' || druh === 'cmd';
-	k.fronta.push({ id: dalsiId++, druh, text: syrovy ? text : vycistit(text) });
+	k.fronta.push({ id: dalsiId++, druh, text: syrovy ? text : vycistit(text), chyba });
 	// Při skrytém okně snímky nechodí a fronta by rostla bez konce.
 	if (k.fronta.length > MAX_RADKU) k.fronta.splice(0, k.fronta.length - MAX_RADKU);
 	if (!k.naplanovano) {
@@ -180,52 +192,92 @@ function pridat(k, druh, text) {
 /// Otevře (nebo ukáže) konzoli instalace nástroje s aktualizačním
 /// příkazem na vstupním řádku. Příkaz skládá hostitel z pevného seznamu;
 /// spustí se až Enterem. Běžící konzole se jen ukáže, nic se nemaže.
-/// `vse` = „Aktualizovat vše“ (jeden příkaz na všechno, co nástroj spravuje).
-export async function otevritKonzoli(tool, install, vse = false) {
-	const klic = klicNastroje(tool.id, install.key);
-	let k = konzole.mapa[klic];
-	if (!k) {
-		k = new Konzole(klic, {
-			druh: 'tool',
-			toolId: tool.id,
-			installKey: install.key,
-			nazev: tool.name,
-			verze: install.version ?? null
-		});
-		konzole.mapa[klic] = k;
-	}
-	konzole.posledni[tool.id] = klic;
+/// `rozsah`: 'install' = tahle instalace, 'packages' = všechno, co nástroj
+/// spravuje, 'installs' = všechny instalace nástroje, které to potřebují.
+export async function otevritKonzoli(tool, install, rozsah = 'install') {
+	const k = konzoleInstalace(tool, install);
 	k.fokus++;
 	if (k.bezi) return k;
 	k.cil = { ...k.cil, verze: install.version ?? null };
 	const stary = k.prikaz?.display ?? null;
+	// Příkaz se může zjišťovat dlouho (npm outdated). Když mezitím přijde
+	// novější žádost nebo se něco spustí, pozdní odpověď už neplatí.
+	const g = ++k.dotaz;
 	k.chyba = '';
 	k.nacita = true;
 	try {
 		const p = await invoke('devtool_update_command', {
 			toolId: tool.id,
 			installKey: install.key,
-			all: vse
+			scope: rozsah
 		});
+		if (g !== k.dotaz || k.bezi) return k;
 		k.prikaz = p ?? null;
-		k.vse = !!p && vse;
+		k.rozsah = rozsah;
 		// Předvyplnit, jen když na řádku nic vlastního není.
 		if (p && !k.bezi && (!k.vstup.trim() || k.vstup === stary)) k.vstup = p.display;
 	} catch (e) {
+		if (g !== k.dotaz || k.bezi) return k;
 		k.chyba = String(e);
 		// Starý předvyplněný příkaz by po chybě vypadal jako ten nový.
 		if (k.vstup === stary) k.vstup = '';
 		k.prikaz = null;
-		k.vse = false;
+		k.rozsah = 'install';
 	}
 	k.nacita = false;
 	k.fokus++;
 	return k;
 }
 
+/// Odpověď na rozdělané zjišťování příkazu se už nepoužije.
+function zahoditDotaz(k) {
+	k.dotaz++;
+	k.nacita = false;
+}
+
+/// Konzole instalace (založí ji, když ještě není) — a ukáže ji u nástroje.
+function konzoleInstalace(tool, install) {
+	const klic = klicNastroje(tool.id, install.key);
+	if (!konzole.mapa[klic]) {
+		konzole.mapa[klic] = new Konzole(klic, {
+			druh: 'tool',
+			toolId: tool.id,
+			installKey: install.key,
+			nazev: tool.name,
+			verze: install.version ?? null
+		});
+	}
+	konzole.posledni[tool.id] = klic;
+	return konzole.mapa[klic];
+}
+
+/// Odinstalace potvrzená v okně: běží v konzoli té instalace, ať je vidět
+/// každý řádek. `plan.prikaz` hostitel jen porovná s tím, co si sestaví.
+export function odinstalovat(tool, install, plan, { uklidPath, uklidPromennych }) {
+	const k = konzoleInstalace(tool, install);
+	if (k.bezi) return k;
+	// Aktualizační příkaz čekající na řádku už neplatí.
+	if (k.prikaz && k.vstup === k.prikaz.display) k.vstup = '';
+	k.prikaz = null;
+	spustit(
+		k,
+		null,
+		'devtool_uninstall_run',
+		{
+			toolId: tool.id,
+			installKey: install.key,
+			prikaz: plan.prikaz,
+			uklidPath,
+			uklidPromennych
+		}
+	);
+	return k;
+}
+
 /// Otevře konzoli projektu (cwd = kořen projektu, určuje hostitel)
 /// a předvyplní `text` na vstupní řádek. Nespustí nic — až Enter.
-export function otevritKonzoliProjektu(projekt, text = '') {
+/// `uklid` = předvyplněný text je úklidový příkaz (jen štítek v historii).
+export function otevritKonzoliProjektu(projekt, text = '', uklid = false) {
 	const klic = klicProjektu(projekt.id);
 	let k = konzole.mapa[klic];
 	if (!k) {
@@ -237,7 +289,10 @@ export function otevritKonzoliProjektu(projekt, text = '') {
 		});
 		konzole.mapa[klic] = k;
 	}
-	if (text && !k.bezi) k.vstup = text;
+	if (text && !k.bezi) {
+		k.vstup = text;
+		k.uklid = uklid ? text.trim() : null;
+	}
 	k.fokus++;
 	return k;
 }
@@ -269,27 +324,34 @@ export async function odeslat(k) {
 	}
 	const c = k.cil;
 	if (c.druh === 'tool' && k.prikaz && t === k.prikaz.display) {
-		return spustit(k, t, 'devtool_run', {
+		// Víc kroků po sobě: hostitel ohlásí každý příkaz zvlášť, až na něj
+		// dojde — jeden dlouhý řádek nahoře by jen překážel.
+		return spustit(k, k.prikaz.display.includes(' && ') ? null : t, 'devtool_run', {
 			toolId: c.toolId,
 			installKey: c.installKey,
 			display: k.prikaz.display,
-			all: k.vse
+			scope: k.rozsah
 		});
 	}
 	const kontext =
 		c.druh === 'tool'
 			? { toolId: c.toolId, installKey: c.installKey, projectId: null }
 			: { toolId: null, installKey: null, projectId: c.projektId };
-	return spustit(k, t, 'devtool_run_text', { ...kontext, text: t });
+	return spustit(k, t, 'devtool_run_text', { ...kontext, text: t, cleanup: t === k.uklid });
 }
 
+/// `popis` = řádek s příkazem do výstupu; null = ohlásí si ho hostitel.
 async function spustit(k, popis, prikaz, args) {
+	zahoditDotaz(k);
 	k.stav = 'startuje';
 	k.chyba = '';
 	k.kod = null;
+	k.ok = false;
+	k.vyznam = null;
+	k.zaznam = null;
 	k.zastavuje = false;
 	k.prerusen = false;
-	pridat(k, 'cmd', popis);
+	if (popis) pridat(k, 'cmd', popis);
 
 	// Proces začne psát hned po startu, klidně dřív, než se vrátí id
 	// běhu. Události do té doby se odloží a po zjištění id se projdou —
@@ -300,7 +362,10 @@ async function spustit(k, popis, prikaz, args) {
 	const naVystup = (e) => {
 		if (runId == null) return void odlozene.push(['o', e.payload]);
 		if (!jeNas(e.payload)) return;
-		pridat(k, e.payload.stream === 'err' ? 'err' : 'out', e.payload.line);
+		// stderr není totéž co chyba (git a npm tam píšou i průběh);
+		// chybové řádky označuje hostitel.
+		const { stream, line, chyba } = e.payload;
+		pridat(k, stream === 'cmd' || stream === 'sys' ? stream : 'out', line, !!chyba);
 	};
 	let odhlasit = [];
 	const naKonec = (e) => {
@@ -308,7 +373,7 @@ async function spustit(k, popis, prikaz, args) {
 		if (!jeNas(e.payload)) return;
 		for (const f of odhlasit) f();
 		odhlasit = [];
-		dokoncit(k, e.payload.code ?? null);
+		dokoncit(k, e.payload);
 	};
 
 	try {
@@ -340,11 +405,14 @@ async function spustit(k, popis, prikaz, args) {
 	for (const [druh, p] of odlozene) (druh === 'o' ? naVystup : naKonec)({ payload: p });
 }
 
-function dokoncit(k, kod) {
+function dokoncit(k, p) {
 	const prerusen = k.zastavuje;
 	k.stav = 'konec';
 	k.runId = null;
-	k.kod = kod;
+	k.kod = p.code ?? null;
+	k.ok = !!p.ok;
+	k.vyznam = p.vyznam ?? null;
+	k.zaznam = p.historie ?? null;
 	k.zastavuje = false;
 	// Zastavení zůstane vidět ve stavovém řádku a nesmí vypadat jako
 	// úspěch, ani když proces vrátil 0.
@@ -392,6 +460,25 @@ export function zavritKonzoli(k) {
 		return;
 	}
 	zavritHned(k);
+}
+
+/// „Stáhnout záznam": uloží výpis posledního běhu do Stažených souborů.
+/// Jméno i složku určuje hostitel.
+export async function stahnoutZaznam(k) {
+	try {
+		pridat(k, 'sys', `záznam uložený: ${await invoke('save_devtool_log', { id: k.zaznam })}`);
+	} catch (e) {
+		pridat(k, 'sys', `záznam se nepodařilo uložit: ${e}`, true);
+	}
+}
+
+/// Návratový kód čitelně: kódy Windows (0x8A15…) jsou jako záporné číslo
+/// k ničemu — takhle se dají najít. Malá čísla (i -1, -4048 z Node.js)
+/// zůstávají, jak jsou; stejně jako `vysledek::zapis_kodu` v hostiteli.
+export function zapisKodu(kod) {
+	return kod >= -0xffff && kod <= 0xffff
+		? String(kod)
+		: `0x${(kod >>> 0).toString(16).toUpperCase().padStart(8, '0')}`;
 }
 
 /// Vyčistí výstup konzole (proces, historie i vstup zůstávají).

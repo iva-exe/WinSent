@@ -65,7 +65,7 @@ pub fn launch(
 
 /// Otevře cíl přes shell. Zvládne cestu i adresu typu `shell:AppsFolder\…`,
 /// takže se aplikace ze Storu spouští stejnou cestou jako obyčejné .exe.
-fn spust(cil: &str, dir: Option<&Path>) -> Result<(), String> {
+pub(crate) fn spust(cil: &str, dir: Option<&Path>) -> Result<(), String> {
     use windows::core::{HSTRING, PCWSTR};
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;

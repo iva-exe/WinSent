@@ -4,11 +4,57 @@
 	// bezpečnostní model stojí na tom, že to uživatel vidí.
 	import { onMount } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import { History, ShieldCheck, ShieldX, RotateCcw, RefreshCw } from 'lucide-svelte';
+	import {
+		History,
+		ShieldCheck,
+		ShieldX,
+		RotateCcw,
+		RefreshCw,
+		SquareTerminal,
+		Download,
+		ChevronRight
+	} from 'lucide-svelte';
+	import DevZaznam from '$lib/DevZaznam.svelte';
+	import { zapisKodu } from '$lib/devtools.svelte.js';
 
 	let audit = $state([]);
 	let loadError = $state('');
-	let filter = $state('all'); // all | done | denied
+	let filter = $state('all'); // all | done | denied | dev
+	// Příkazy z Dev tools. Ty si drží okno aplikace, ne služba (běží pod
+	// uživatelem), takže se tady jen zařadí podle času mezi audit.
+	let dev = $state.raw([]);
+	/// Záznam s otevřeným výpisem (id) a co řeklo stažení.
+	let otevreny = $state(null);
+	let stazeno = $state.raw(null);
+
+	const DRUH = {
+		update: 'aktualizace',
+		update_all: 'hromadná aktualizace',
+		uninstall: 'odinstalace',
+		cleanup: 'úklid projektu',
+		command: 'příkaz v konzoli'
+	};
+	const VYSLEDEK = {
+		bezi: ['probíhá', 'info'],
+		ok: ['hotovo', 'ok'],
+		chyba: ['chyba', 'deny'],
+		zastaveno: ['zastaveno', 'warn'],
+		preruseno: ['přerušeno', 'warn'],
+		neznamy: ['výsledek neznámý', '']
+	};
+
+	function trvani(ms) {
+		const s = Math.round(ms / 1000);
+		return s < 60 ? `${s} s` : `${Math.floor(s / 60)} min ${s % 60} s`;
+	}
+
+	async function stahnout(id) {
+		try {
+			stazeno = { id, text: `uloženo: ${await invoke('save_devtool_log', { id })}` };
+		} catch (e) {
+			stazeno = { id, text: String(e) };
+		}
+	}
 
 	const actionLabel = {
 		startup_toggle: 'startup přepínač',
@@ -26,7 +72,10 @@
 	let shown = $derived.by(() => {
 		if (filter === 'done') return audit.filter((a) => a.verdict === 'allow');
 		if (filter === 'denied') return audit.filter((a) => a.verdict === 'deny');
-		return audit;
+		const d = dev.map((z) => ({ ts: z.ts, klic: `d${z.id}`, z }));
+		if (filter === 'dev') return d;
+		// Obojí už je od nejnovějšího; třídění stejné časy nepřehází.
+		return [...audit, ...d].toSorted((a, b) => b.ts - a.ts);
 	});
 	let counts = $derived.by(() => ({
 		done: audit.filter((a) => a.verdict === 'allow').length,
@@ -34,6 +83,11 @@
 	}));
 
 	async function load() {
+		// Nezávisle na službě: když neběží, historie příkazů se ukáže i tak.
+		invoke('query_devtool_history').then(
+			(d) => (dev = d),
+			() => {}
+		);
 		try {
 			audit = await invoke('query_audit', { limit: 300 });
 			loadError = '';
@@ -55,7 +109,7 @@
 		<span class="sub">co Winsent v systému udělal — a co zamítl</span>
 		<div class="seg">
 			<button class:active={filter === 'all'} onclick={() => (filter = 'all')}>
-				Vše <i>{audit.length}</i>
+				Vše <i>{audit.length + dev.length}</i>
 			</button>
 			<button class:active={filter === 'done'} onclick={() => (filter = 'done')}>
 				Provedeno <i>{counts.done}</i>
@@ -63,13 +117,18 @@
 			<button class:active={filter === 'denied'} onclick={() => (filter = 'denied')}>
 				Zamítnuto <i>{counts.denied}</i>
 			</button>
+			<button class:active={filter === 'dev'} onclick={() => (filter = 'dev')}>
+				Dev tools <i>{dev.length}</i>
+			</button>
 		</div>
 		<button class="refresh" onclick={load} title="Obnovit"><RefreshCw size={15} /></button>
 	</header>
 
 	{#if loadError}
 		<p class="empty">{loadError}</p>
-	{:else if audit.length === 0}
+	{/if}
+	{#if audit.length === 0 && dev.length === 0}
+		{#if !loadError}
 		<div class="empty explain">
 			<p><b>Zatím žádné zásahy.</b></p>
 			<p>
@@ -78,9 +137,57 @@
 				Záznamy se nemažou.
 			</p>
 		</div>
+		{/if}
 	{:else}
 		<ul class="list">
-			{#each shown as a (a.id)}
+			{#each shown as a (a.klic ?? a.id)}
+				{#if a.z}
+					{@const z = a.z}
+					{@const [text, trida] = VYSLEDEK[z.vysledek] ?? [z.vysledek, '']}
+					<li class="row" class:deny={z.vysledek === 'chyba'}>
+						<span class="r-icon"><SquareTerminal size={16} /></span>
+						<span class="r-main">
+							<span class="r-top">
+								<span class="r-act">{z.nazev}</span>
+								<span class="r-class label-tech">{DRUH[z.druh] ?? z.druh}</span>
+								<span class="r-badge {trida}">{text}</span>
+								{#if z.kod != null || z.trvani_ms != null}
+									<span class="r-rev">
+										{[
+											z.kod != null && `kód ${zapisKodu(z.kod)}`,
+											z.trvani_ms != null && trvani(z.trvani_ms)
+										]
+											.filter(Boolean)
+											.join(' · ')}
+									</span>
+								{/if}
+							</span>
+							{#each z.prikazy as p, n (n)}<span class="r-target mono">{p}</span>{/each}
+							{#if z.misto}<span class="r-rev mono">{z.misto}</span>{/if}
+							{#if z.vyznam}
+								<span class={z.vysledek === 'chyba' ? 'r-reason' : 'r-rev'}>{z.vyznam}</span>
+							{/if}
+							{#if z.vysledek !== 'ok' && otevreny !== z.id}
+								{#each z.chyby as ch, n (n)}<span class="r-chyba mono">{ch}</span>{/each}
+							{/if}
+							{#if z.velikost}
+								<span class="r-akce">
+									<button
+										aria-expanded={otevreny === z.id}
+										onclick={() => (otevreny = otevreny === z.id ? null : z.id)}
+									>
+										<span class="chev" class:dolu={otevreny === z.id}><ChevronRight size={13} /></span>
+										Výpis
+									</button>
+									<button onclick={() => stahnout(z.id)}><Download size={13} /> Stáhnout záznam</button>
+									{#if stazeno?.id === z.id}<span class="mono">{stazeno.text}</span>{/if}
+								</span>
+							{/if}
+							{#if otevreny === z.id}<DevZaznam id={z.id} />{/if}
+						</span>
+						<span class="r-ts mono">{fmtTs(z.ts)}</span>
+					</li>
+				{:else}
 				<li class="row" class:deny={a.verdict === 'deny'}>
 					<span class="r-icon">
 						{#if a.verdict === 'deny'}
@@ -124,11 +231,12 @@
 					</span>
 					<span class="r-ts mono">{fmtTs(a.ts)}</span>
 				</li>
+				{/if}
 			{/each}
 		</ul>
 		<p class="note">
-			<History size={13} /> Záznamy jsou trvalé — retence je nemaže. Sloupec vratnosti
-			ukazuje, jak se akce dá vrátit.
+			<History size={13} /> Záznamy o zásazích jsou trvalé — retence je nemaže. U příkazů
+			z Dev tools se drží posledních 500 a výpisy do 20 MB.
 		</p>
 	{/if}
 </div>
@@ -290,6 +398,43 @@
 		gap: 5px;
 		font-size: var(--fs-xs);
 		color: var(--text-faint);
+	}
+	.r-chyba {
+		font-size: var(--fs-xs);
+		color: var(--danger);
+		background: color-mix(in srgb, var(--danger) 9%, transparent);
+		padding: 0 6px;
+		word-break: break-word;
+	}
+	.r-akce {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		flex-wrap: wrap;
+		font-size: var(--fs-xs);
+		color: var(--text-faint);
+	}
+	.r-akce button {
+		display: inline-flex;
+		align-items: center;
+		gap: 4px;
+		padding: 0;
+		background: none;
+		border: none;
+		font: inherit;
+		font-size: var(--fs-sm);
+		color: var(--text-dim);
+		cursor: pointer;
+	}
+	.r-akce button:hover {
+		color: var(--text);
+	}
+	.chev {
+		display: grid;
+		transition: transform 0.12s;
+	}
+	.chev.dolu {
+		transform: rotate(90deg);
 	}
 	.r-ts {
 		font-size: var(--fs-xs);

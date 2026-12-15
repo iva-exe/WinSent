@@ -212,7 +212,7 @@ pub fn still_running(exe_name: &str) -> bool {
 ///
 /// `patri` rozhoduje, jestli potomek k odinstalaci patří; kdo nepatří,
 /// skončí v `cizi` a jeho potomci se nesledují.
-fn rozsir_potomky(
+pub(crate) fn rozsir_potomky(
     root: (u32, i64),
     rows: &[(u32, u32, i64)],
     sledovani: &mut HashSet<(u32, i64)>,
@@ -262,7 +262,7 @@ fn rozsir_potomky(
 /// odcházíte“ — k ní nepatří a čekat na jeho zavření by znamenalo
 /// nikdy nedokončit. Když cestu přečíst nejde (zvýšená práva), raději
 /// se čeká: ruční „Hotovo“ v UI je pojistka.
-fn patri_k_odinstalaci(pid: u32, temp: &str, slozka: &str) -> bool {
+pub(crate) fn patri_k_odinstalaci(pid: u32, temp: &str, slozka: &str) -> bool {
     let Some(cesta) = cesta_procesu(pid) else {
         return true;
     };
@@ -307,7 +307,7 @@ fn cesta_procesu(pid: u32) -> Option<String> {
 ///
 /// `TEMP` bývá zapsaný krátkými jmény (`C:\Users\NOVAKJ~1\…`), kdežto
 /// cesta procesu přijde dlouhá — bez převodu by se nikdy neshodly.
-fn dlouha_mala(p: &std::path::Path) -> String {
+pub(crate) fn dlouha_mala(p: &std::path::Path) -> String {
     // Holé jméno bez složky (`MsiExec.exe`) nemá s čím se porovnávat.
     if p.as_os_str().is_empty() {
         return String::new();
@@ -320,7 +320,7 @@ fn dlouha_mala(p: &std::path::Path) -> String {
 }
 
 /// Čas vzniku procesu (FILETIME jako i64, stejně jako v `ProcRow`).
-fn cas_vzniku(h: HANDLE) -> Option<i64> {
+pub(crate) fn cas_vzniku(h: HANDLE) -> Option<i64> {
     let (mut c, mut e, mut k, mut u) = (
         FILETIME::default(),
         FILETIME::default(),

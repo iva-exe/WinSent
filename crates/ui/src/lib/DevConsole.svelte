@@ -10,7 +10,7 @@
 	// uživatele, jako v jeho vlastním terminálu. Ctrl+C zastaví celý strom
 	// procesů, šipky nahoru/dolů listují historií.
 	import { tick } from 'svelte';
-	import { Square, X, SquareTerminal, GripHorizontal, Eraser } from 'lucide-svelte';
+	import { Square, X, SquareTerminal, GripHorizontal, Eraser, Download } from 'lucide-svelte';
 	import {
 		konzole,
 		odeslat,
@@ -18,6 +18,8 @@
 		zavritKonzoli,
 		vycistitVystup,
 		ulozitVysku,
+		stahnoutZaznam,
+		zapisKodu,
 		VYSKA_MIN,
 		VYSKA_MAX
 	} from '$lib/devtools.svelte.js';
@@ -42,6 +44,8 @@
 
 	$effect(() => {
 		k.radky;
+		// Točítko je poslední řádek výstupu — ať je vidět i po startu.
+		k.stav;
 		if (!dole || !vystupEl) return;
 		tick().then(() => {
 			if (vystupEl) vystupEl.scrollTop = vystupEl.scrollHeight;
@@ -170,9 +174,8 @@
 		if (k.stav === 'konec') {
 			if (k.prerusen) return { t: 'zastaveno', c: 'warn' };
 			if (k.chyba && k.kod == null) return { t: 'nespustilo se', c: 'err' };
-			if (k.kod === 0) return { t: 'hotovo (0)', c: 'ok' };
-			if (k.kod == null) return { t: 'bez návratového kódu', c: 'warn' };
-			return { t: `chyba (${k.kod})`, c: 'err' };
+			const kod = k.kod == null ? '' : ` (${zapisKodu(k.kod)})`;
+			return k.ok ? { t: `hotovo${kod}`, c: 'ok' } : { t: `chyba${kod}`, c: 'err' };
 		}
 		return { t: '', c: '' };
 	});
@@ -205,11 +208,7 @@
 			{#if k.cil?.verze}<span class="con-ver mono">{k.cil.verze}</span>{/if}
 		</span>
 		<span class="con-kde mono" title={kde}>{kde}</span>
-		{#if k.stav === 'bezi' && !k.zastavuje}
-			<span class="con-spin mono" role="status" aria-label="příkaz běží" title="příkaz běží">{SNIMKY[snimek]}</span>
-		{:else}
-			<span class="con-stav {stavText.c}">{stavText.t}</span>
-		{/if}
+		<span class="con-stav {stavText.c}" title={k.vyznam ?? ''}>{stavText.t}</span>
 		{#if k.bezi}
 			<button
 				class="con-btn stop"
@@ -218,6 +217,16 @@
 				title="Ukončí příkaz i procesy, které spustil (Ctrl+C)"
 			>
 				<Square size={12} /> Zastavit
+			</button>
+		{/if}
+		{#if k.stav === 'konec' && k.zaznam != null}
+			<button
+				class="con-btn icon"
+				onclick={() => stahnoutZaznam(k)}
+				title="Stáhnout záznam — uloží celý výstup do Stažených souborů"
+				aria-label="Stáhnout záznam"
+			>
+				<Download size={14} />
 			</button>
 		{/if}
 		<button
@@ -247,7 +256,7 @@
 	<div class="con-out mono" bind:this={vystupEl} onscroll={priRolovani} onclick={klikVystup}>
 		{#if k.nacita}
 			<p class="con-empty">zjišťuji aktualizační příkaz…</p>
-		{:else if !k.radky.length && !k.chyba}
+		{:else if !k.radky.length && !k.chyba && !k.bezi}
 			{#if k.cil?.druh === 'tool' && !k.prikaz}
 				<p class="con-empty">
 					Pro tenhle nástroj WinSent aktualizační příkaz nemá. Můžeš napsat vlastní — poběží
@@ -262,15 +271,21 @@
 			{/if}
 		{/if}
 		{#each k.radky as r (r.id)}
-			<div class="ln {r.druh}">{r.text || ' '}</div>
+			<div class="ln {r.druh}" class:err={r.chyba}>{r.text || ' '}</div>
 		{/each}
+		{#if k.stav === 'bezi' && !k.zastavuje}
+			<div class="ln con-spin" role="status" aria-label="příkaz běží">{SNIMKY[snimek]}</div>
+		{/if}
 		{#if k.chyba}
 			<div class="ln err">{k.chyba}</div>
 		{/if}
 	</div>
 
-	{#if predvyplneny && k.prikaz?.note}
-		<p class="con-note">{k.prikaz.note}</p>
+	{#if predvyplneny && (k.prikaz?.note || k.prikaz?.skipped?.length)}
+		<div class="con-note">
+			{#if k.prikaz.note}<p>{k.prikaz.note}</p>{/if}
+			{#each k.prikaz.skipped ?? [] as s, n (n)}<p>Přeskočí se {s}</p>{/each}
+		</div>
 	{/if}
 
 	<div class="con-in" class:bezi={k.bezi}>
@@ -407,8 +422,12 @@
 		flex: 1;
 		min-width: 200px;
 	}
-	.con-note {
+	.con-note p {
 		margin: 0;
+	}
+	.con-note {
+		max-height: 110px;
+		overflow-y: auto;
 		padding: 5px 12px;
 		font-size: var(--fs-xs);
 		color: var(--text-dim);
@@ -439,8 +458,11 @@
 		word-break: break-word;
 		color: var(--text-dim);
 	}
+	/* Chybový řádek (hostitel: „npm ERR!", fatal:, kód winget…). */
 	.ln.err {
-		color: var(--warn);
+		color: var(--danger);
+		background: color-mix(in srgb, var(--danger) 9%, transparent);
+		box-shadow: -3px 0 0 var(--danger);
 	}
 	.ln.in {
 		color: var(--text);
@@ -460,7 +482,7 @@
 		content: '❯ ';
 		color: var(--accent);
 	}
-	.ln.sys {
+	.ln.sys:not(.err) {
 		color: var(--text-faint);
 	}
 	.con-in {
@@ -504,12 +526,7 @@
 		white-space: nowrap;
 		flex: none;
 	}
-	.con-spin {
-		flex: none;
-		width: 1.2em;
-		text-align: center;
-		font-size: var(--fs-md);
-		line-height: 1;
+	.ln.con-spin {
 		color: var(--accent);
 		text-shadow: 0 0 6px color-mix(in srgb, var(--accent) 55%, transparent);
 	}
