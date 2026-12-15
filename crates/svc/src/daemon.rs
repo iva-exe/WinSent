@@ -1299,10 +1299,14 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             message: format!("čtení historie selhalo: {e}"),
         };
         let handler: ipc::server::Handler = Arc::new(move |req, klient: &_| match req {
-            Request::QueryTopHistory { from, to } => {
+            Request::QueryTopHistory { druh, from, to } => {
+                let (_, pamet) = sber_ipc.lock().expect("sber lock").pamet();
                 let conn = prehled_conn.lock().expect("prehled conn lock");
-                match store::prehled::top_historie(&conn, from, to) {
-                    Ok((aplikace, body)) => Response::TopHistory { aplikace, body },
+                match store::prehled::top_historie(&conn, druh, from, to) {
+                    Ok((mut aplikace, mut body)) => {
+                        crate::prehled::pridej_top(&mut aplikace, &mut body, &pamet, druh, from, to);
+                        Response::TopHistory { aplikace, body }
+                    }
                     Err(e) => historie_chyba(e),
                 }
             }
@@ -1350,6 +1354,26 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     })
                     .collect();
                 Response::NetZive(sekund, rows)
+            }
+            Request::QueryNetMista { from } => {
+                let mista = {
+                    let conn = prehled_conn.lock().expect("prehled conn lock");
+                    store::prehled::sit_mista(&conn, from, 1500)
+                };
+                match mista {
+                    Ok(mista) => {
+                        let mut cache = dns_cache.lock().expect("dns cache lock");
+                        Response::NetMista(
+                            mista
+                                .into_iter()
+                                .map(|(key, c, ts)| {
+                                    (key, crate::prehled::cil_se_jmenem(c, &mut cache, |ip| { let _ = dns_tx.try_send(ip); }), ts)
+                                })
+                                .collect(),
+                        )
+                    }
+                    Err(e) => historie_chyba(e),
+                }
             }
             Request::QueryNetApps { from } => {
                 let (pamet_od, pamet) = sber_ipc.lock().expect("sber lock").pamet();
@@ -2469,7 +2493,7 @@ fn doplnit_prehled(
                 if let Ok(Some((ts, radky))) = store::history::procs_at(&conn, ts) {
                     let ts = ts - ts.rem_euclid(store::prehled::KROK_S);
                     let top = crate::prehled::top_z_historie(&radky, ram_b);
-                    if ts > posledni && top.is_some() {
+                    if ts > posledni && !top.is_empty() {
                         posledni = ts;
                         celkem += 1;
                         davka.push(store::prehled::Kbelik { ts, sit: Vec::new(), top });

@@ -115,6 +115,19 @@
 		});
 	const usek = (s) => `${cas(s.od)}–${cas(s.do)}`;
 
+	// Seznam je vidět celý. Živý se ale mění po dvou vteřinách, takže se
+	// místo jen přidává, ať spojení pod ním neposkakují nahoru a dolů.
+	let vyskaCilu = $state(0);
+	let nejvyssi = $state(0);
+	$effect(() => {
+		if (vyskaCilu > untrack(() => nejvyssi)) nejvyssi = vyskaCilu;
+	});
+	$effect(() => {
+		klic;
+		vybrano;
+		nejvyssi = 0;
+	});
+
 	let obal;
 	function klikMimo(e) {
 		if (vybrano && !obal?.contains(e.target)) vybrano = null;
@@ -154,7 +167,8 @@
 			<i class="zive"></i> právě přenáší
 		{/if}
 	</h3>
-	<div class="cile">
+	<div class="cile" style:min-height="{nejvyssi}px">
+		<div bind:clientHeight={vyskaCilu}>
 		{#if chyba}
 			<p class="dim">Historii přenosů nejde načíst: {chyba}</p>
 		{:else if cile.length}
@@ -181,6 +195,7 @@
 		{:else if nacteno}
 			<p class="dim">{vybrano ? 'V tomhle úseku nic nepřenášel.' : 'Teď nic nestahuje ani neposílá.'}</p>
 		{/if}
+		</div>
 	</div>
 </div>
 
@@ -214,11 +229,7 @@
 		background: var(--ok);
 		box-shadow: var(--glow-ok);
 	}
-	/* Pevná výška: živý seznam se mění po dvou vteřinách a spojení pod
-	   ním by jinak pořád poskakovala. */
 	.cile {
-		height: 172px;
-		overflow-y: auto;
 		font-size: var(--fs-md);
 	}
 	.cile p {
@@ -229,9 +240,6 @@
 		border-collapse: collapse;
 	}
 	th {
-		position: sticky;
-		top: 0;
-		background: #1a1b21;
 		text-align: left;
 		font-family: var(--font-mono);
 		font-size: var(--fs-2xs);

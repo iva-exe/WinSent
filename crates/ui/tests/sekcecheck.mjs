@@ -32,6 +32,10 @@ const s = sestavSekce(body, 1000, 2100, 10);
 assert.equal(s.length, 2);
 assert.equal(s[0].do, 1270);
 
+// „Nikdo" sekci ukončí hned a sám žádnou nemá.
+body = [b(1000, 'a'), b(1010, '', 0), b(1060, '', 0), b(1070, 'b')];
+assert.equal(kratce(sestavSekce(body, 1000, 1080, 10)), 'a:1000-1010 b:1070-1080');
+
 // Okno uprostřed dat: sekce se ořízne na okraje.
 body = rada(1000, 2000, 10, (t) => b(t, 'a'));
 assert.equal(kratce(sestavSekce(body, 1203, 1307, 30)), 'a:1203-1307');

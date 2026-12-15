@@ -35,6 +35,8 @@ const DEFAULTS = {
 
 	// Network: false = seznam, true = mapa světa.
 	sitMapa: false,
+	// Na mapě i místa za posledních 24 hodin, se kterými teď spojení není.
+	sitNedavne: false,
 
 	// Sekce, které se v aplikaci neukazují (cesty jako '/network').
 	// Je to čistě zobrazení: nic se tím nevypíná, služba měří dál

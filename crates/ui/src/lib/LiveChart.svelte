@@ -68,7 +68,11 @@
 	const osaO = untrack(() => osa) ?? new Osa();
 
 	let panFrac = $state({ left: 0, width: 1 });
-	const isNet = $derived(mode === 'net' || sloupce);
+	// V sadě grafů přijde režim s každým vzorkem v novém objektu. Odvozená
+	// hodnota pustí dál jen skutečnou změnu; bez ní se graf každou vteřinu
+	// celý zboural a postavil znovu (a panel s posuvem skočil nahoru).
+	const rezim = $derived(mode);
+	const isNet = $derived(rezim === 'net' || sloupce);
 	const follow = $derived(osaO.konec === null);
 	const zoomT = $derived(
 		(Math.log(SPAN_MAX) - Math.log(osaO.span)) / (Math.log(SPAN_MAX) - Math.log(SPAN_MIN))
@@ -458,15 +462,18 @@
 		dragging = true;
 	}
 
-	function onMouseMove(e) {
-		if (!dragging || !u) return;
+	// Tažení sleduje celé okno, ne jen tenhle graf: ruka nejede rovně
+	// a v sadě grafů pod sebou by hned vyjela na sousední.
+	function tahni(e) {
+		if (!u) return;
+		// Pustit kolečko jde i mimo okno, mouseup pak nepřijde.
+		if (!(e.buttons & 4)) {
+			dragging = false;
+			return;
+		}
 		const secPerPx = osaO.span / Math.max(u.over.clientWidth, 1);
 		pendingPan -= e.movementX * secPerPx;
 		scheduleFlush();
-	}
-
-	function onMouseUp() {
-		dragging = false;
 	}
 
 	// Marker pod kurzorem: šipka dole je terč zhruba 9 px na každou
@@ -538,6 +545,7 @@
 	}
 	function onWinMove(e) {
 		if (trackDrag) trackSeek(e.clientX);
+		if (dragging) tahni(e);
 	}
 	function onWinUp() {
 		trackDrag = false;
@@ -690,8 +698,6 @@
 		u.over.addEventListener('wheel', onWheel, { passive: false });
 		u.over.addEventListener('click', onClick);
 		u.over.addEventListener('mousedown', onMouseDown);
-		u.over.addEventListener('mousemove', onMouseMove);
-		u.over.addEventListener('mouseup', onMouseUp);
 		// auxclick = kliknutí kolečkem — nesmí se počítat jako zámek
 		u.over.addEventListener('auxclick', (e) => e.preventDefault());
 		applyScale();
@@ -717,7 +723,7 @@
 	// přečte i ts/values a graf se přestaví při každém ticku dat —
 	// zmizí kurzor, zámek i rozjetá interakce.
 	$effect(() => {
-		mode;
+		rezim;
 		untrack(() => {
 			if (u && el) build();
 		});

@@ -370,8 +370,8 @@ struct TopHistoryDto {
 }
 
 #[tauri::command(async)]
-fn query_top_history(from: i64, to: i64) -> Result<TopHistoryDto, String> {
-    roura::volej(|| ipc::client::query_top_history(from, to))
+fn query_top_history(druh: u8, from: i64, to: i64) -> Result<TopHistoryDto, String> {
+    roura::volej(|| ipc::client::query_top_history(druh, from, to))
         .map(|(aplikace, body)| TopHistoryDto { aplikace, body })
         .map_err(|e| e.to_string())
 }
@@ -405,6 +405,12 @@ fn query_net_detail(
 #[tauri::command(async)]
 fn query_net_zive() -> Result<(u32, Vec<(String, core_types::proc::NetCilRow)>), String> {
     roura::volej(ipc::client::query_net_zive).map_err(|e| e.to_string())
+}
+
+/// S kým mluvily všechny aplikace od `from` (nedávná místa na mapě).
+#[tauri::command(async)]
+fn query_net_mista(from: i64) -> Result<Vec<(String, core_types::proc::NetCilRow, i64)>, String> {
+    roura::volej(|| ipc::client::query_net_mista(from)).map_err(|e| e.to_string())
 }
 
 /// Aplikace, které od `from` něco stáhly nebo odeslaly.
@@ -1934,6 +1940,7 @@ fn main() {
             query_net_history,
             query_net_detail,
             query_net_zive,
+            query_net_mista,
             geo::geo_zeme,
             query_net_apps,
             query_app_history,

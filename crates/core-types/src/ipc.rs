@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// `HardwareReport` přečte razítko času z bajtu příznaku `Option`,
 /// takže vyjde rok 1970 a nikde se nic nezhroutí. Tichý nesmysl je
 /// horší než chybová hláška, protože ho nikdo nenahlásí.
-pub const PROTOCOL_VERSION: u32 = 54;
+pub const PROTOCOL_VERSION: u32 = 55;
 
 /// Požadavek UI → služba.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -170,8 +170,10 @@ pub enum Request {
         recycled: u32,
         detail: String,
     },
-    /// Která aplikace systém v čase nejvíc zatěžovala (sekce na ose Tasks).
-    QueryTopHistory { from: i64, to: i64 },
+    /// Která aplikace v čase nejvíc zatěžovala systém nebo jednu jeho
+    /// část (sekce na ose Tasks). `druh`: 0 SYS, 1 CPU, 2 RAM, 3 GPU,
+    /// 4 disk, 5 síť.
+    QueryTopHistory { druh: u8, from: i64, to: i64 },
     /// Provoz jedné aplikace po 10 s (sloupcový graf v Network).
     QueryNetHistory { identity_key: String, from: i64, to: i64 },
     /// S kým aplikace v úseku mluvila a kolik přenesla.
@@ -184,6 +186,8 @@ pub enum Request {
     QueryRecentApps { from: i64 },
     /// S kým mluvily všechny aplikace za poslední půlminutu (mapa).
     QueryNetZive,
+    /// S kým mluvily všechny aplikace od `from` (nedávná místa na mapě).
+    QueryNetMista { from: i64 },
 }
 
 /// Odpověď služba → UI.
@@ -337,7 +341,7 @@ pub enum Response {
         audit_id: i64,
     },
     /// Nejnáročnější aplikace v čase: `(identity_key, jméno)` a body
-    /// `(ts, index aplikace, SYS %)`.
+    /// `(ts, index aplikace, % nebo B/s)`. Prázdný klíč = nikdo.
     TopHistory {
         aplikace: Vec<(String, String)>,
         body: Vec<(i64, u32, f32)>,
@@ -355,6 +359,8 @@ pub enum Response {
     RecentApps(Vec<(String, i64)>),
     /// Za kolik sekund se sčítalo a `(identity_key, protějšek)`.
     NetZive(u32, Vec<(String, crate::proc::NetCilRow)>),
+    /// `(identity_key, protějšek, kdy naposledy)`.
+    NetMista(Vec<(String, crate::proc::NetCilRow, i64)>),
 }
 
 #[cfg(test)]
@@ -407,7 +413,7 @@ mod wire_shape {
     /// NIKDY nepřepisuj jen čísla tady.
     #[test]
     fn zmena_tvaru_zpravy_vyzaduje_povyseni_protokolu() {
-        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 54)
+        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 55)
         let mereno: Vec<(&str, (usize, u64), (usize, u64))> = vec![
             ("ProcRow", otisk::<ProcRow>(), (24, 17595938677206541484)),
             ("SystemSnapshot", otisk::<SystemSnapshot>(), (32, 14742943376526283089)),

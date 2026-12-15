@@ -85,42 +85,81 @@
 	// zůstane na místě, které si člověk našel.
 	const osa = new Osa();
 
-	// ── Sekce pod osou: která aplikace systém nejvíc zatěžovala ──
-	// Historii skládá služba po 10 s; databáze se zapisuje po dávkách,
-	// takže konec osy doplňují živé vzorky z tabulky.
-	let topHist = $state.raw([]);
-	let topZive = $state.raw([]);
+	// ── Sekce pod osou: která aplikace nejvíc zatěžovala systém nebo
+	// tu jeho část, kterou záložka ukazuje ──
+	// Historii skládá služba po 10 s, konec osy doplňují živé vzorky
+	// z tabulky (síť v ní není, u té stačí služba). Čísla druhů jsou
+	// v protokolu, `hodnota` je z aplikace v tabulce.
+	const DRUHY = {
+		sys: { druh: 0, co: 'systém', hodnota: (g) => g.sys_pct },
+		cpu: { druh: 1, co: 'procesor', hodnota: (g) => g.cpu_pct },
+		ram: {
+			druh: 2,
+			co: 'paměť',
+			hodnota: (g) => (g.ws_bytes / ((system?.mem_total_mb || Infinity) * 1048576)) * 100
+		},
+		gpu: { druh: 3, co: 'grafiku', hodnota: (g) => g.gpu_pct ?? 0 },
+		disk: { druh: 4, co: 'disk', bajty: true, hodnota: (g) => g.disk_bps },
+		net: { druh: 5, co: 'síť', bajty: true }
+	};
+	const druhSekci = $derived(mode === 'prehled' ? 'sys' : mode);
+	const coSekci = $derived(DRUHY[druhSekci]);
+	// Druh → body.
+	let topHist = $state.raw({});
+	let topZive = $state.raw({});
 	const top = $derived.by(() => {
-		const posledni = topHist.at(-1)?.ts ?? 0;
-		return [...topHist, ...topZive.filter((b) => b.ts > posledni)];
+		const hist = topHist[druhSekci] ?? [];
+		const posledni = hist.at(-1)?.ts ?? 0;
+		return [...hist, ...(topZive[druhSekci] ?? []).filter((b) => b.ts > posledni)];
+	});
+	$effect(() => {
+		druhSekci;
+		untrack(nactiTop);
 	});
 
 	async function nactiTop() {
 		if (document.hidden) return;
+		const d = druhSekci;
 		const ted = Math.floor(Date.now() / 1000);
+		const od = (topHist[d]?.at(-1)?.ts ?? ted - 86400) + 1;
 		try {
-			const r = await invoke('query_top_history', {
-				from: (topHist.at(-1)?.ts ?? ted - 86400) + 1,
-				to: ted
-			});
+			const r = await invoke('query_top_history', { druh: DRUHY[d].druh, from: od, to: ted });
+			// Dva dotazy naráz (přepnutí a časovač) by přidaly totéž dvakrát.
+			const stare = topHist[d] ?? [];
+			if ((stare.at(-1)?.ts ?? 0) >= od) return;
 			const nove = r.body.map(([ts, i, sys]) => ({
 				ts,
 				sys,
 				key: r.aplikace[i][0],
 				name: r.aplikace[i][1]
 			}));
-			if (nove.length) topHist = [...topHist.filter((b) => b.ts > ted - 90000), ...nove];
-			for (const [k] of r.aplikace) if (!iconUrls[k]) fetchIcon(k);
+			if (nove.length)
+				topHist = { ...topHist, [d]: [...stare.filter((b) => b.ts > ted - 90000), ...nove] };
+			for (const [k] of r.aplikace) if (k && !iconUrls[k]) fetchIcon(k);
 		} catch {
 			/* služba mimo — osa zůstane bez sekcí */
 		}
 	}
 
 	function pridejTop() {
-		const g = displayGroups.reduce((x, y) => (x && x.sys_pct >= y.sys_pct ? x : y), null);
-		if (!g) return;
-		const ts = Math.floor(Date.now() / 1000);
-		topZive = [...topZive.slice(-180), { ts, key: g.key, name: g.app_name, sys: g.sys_pct }];
+		const { hodnota, bajty } = coSekci;
+		if (!hodnota || !displayGroups.length) return;
+		const g = displayGroups.reduce((x, y) => (hodnota(x) >= hodnota(y) ? x : y));
+		const sys = hodnota(g);
+		// Stejný práh jako ve službě: mezi samými nulami nevede nikdo.
+		const nekdo = sys >= (bajty ? 1024 : 0.1);
+		topZive = {
+			...topZive,
+			[druhSekci]: [
+				...(topZive[druhSekci] ?? []).slice(-180),
+				{
+					ts: Math.floor(Date.now() / 1000),
+					key: nekdo ? g.key : '',
+					name: g.app_name,
+					sys: nekdo ? sys : 0
+				}
+			]
+		};
 	}
 
 	// Přehled: všechny grafy pod sebou.
@@ -143,6 +182,8 @@
 		}),
 		{ id: 'net', nazev: 'Síť', mode: 'net', ts, values: down, values2: up }
 	]);
+
+	const grafyDisku = $derived(grafyPrehledu.filter((g) => g.id.startsWith('disk')));
 
 	// Statické info komponent (názvy, RAM moduly…) — jednou ze služby.
 	let statics = $state(null);
@@ -1078,15 +1119,12 @@
 		pollSystem();
 		pollProcs();
 		pollIncidents();
-		nactiTop();
 		const t = setInterval(() => {
 			pollSystem();
 			pollProcs();
 		}, 1000);
-		const t2 = setInterval(() => {
-			pollIncidents();
-			nactiTop();
-		}, 30000);
+		const t2 = setInterval(pollIncidents, 30000);
+		const t3 = setInterval(nactiTop, 10000);
 		// Probuzení okna: dohnat, co se mezitím nenavzorkovalo. Při
 		// schování se zapamatuje čas — od něj se po probuzení celý úsek
 		// přeskládá z databáze služby.
@@ -1105,6 +1143,7 @@
 		return () => {
 			clearInterval(t);
 			clearInterval(t2);
+			clearInterval(t3);
 			zniceno = true;
 			clearTimeout(staticsTimer);
 			document.removeEventListener('visibilitychange', probuzeni);
@@ -1397,6 +1436,17 @@
 	<div class="kill-toast {killToast.kind}">{killToast.text}</div>
 {/if}
 
+{#snippet sekce()}
+	<SekceOsy
+		{osa}
+		body={top}
+		ted={ts.at(-1) ?? null}
+		ikony={iconUrls}
+		co={coSekci.co}
+		bajty={!!coSekci.bajty}
+	/>
+{/snippet}
+
 <div class="tasks">
 	<!-- ── Hlavní časový graf ── -->
 	<section class="card chart-card">
@@ -1436,31 +1486,24 @@
 			</div>
 		</header>
 		{#if mode === 'disk'}
-			<!-- Per-disk grafy: read/write jako u sítě, každý disk zvlášť -->
-			{#each statics?.disks ?? [] as d, di (d.index)}
-				{@const s = diskSeries[d.index] ?? { ts: [], r: [], w: [] }}
-				<div class="disk-block" class:first={di === 0}>
-					<div class="disk-head">
-						<span class="label-tech">disk {d.index} — {d.model}</span>
-						<span class="value-mono disk-rates">
-							<span class="net-down"><Num value={s.r.at(-1) ?? 0} format={fmtBps} /></span>
-							<span class="net-up"><Num value={s.w.at(-1) ?? 0} format={fmtBps} /></span>
-						</span>
-					</div>
-					<LiveChart
-						ts={s.ts}
-						values={s.r}
-						values2={s.w}
-						mode="net"
-						labels={['čtení', 'zápis']}
-						{pinned}
-						onhover={(h) => (hover = h)}
-						onpin={(t) => (pinned = t)}
-					/>
-				</div>
+			<!-- Každý disk zvlášť, osa a sekce pod ní jsou společné. -->
+			{#if grafyDisku.length}
+				<SadaGrafu
+					grafy={grafyDisku}
+					{osa}
+					ted={ts.at(-1) ?? null}
+					{pinned}
+					vyska={grafyDisku.length === 1 ? 210 : 150}
+					markers={incidentMarkers}
+					onhover={(h) => (hover = h)}
+					onpin={(t) => (pinned = t)}
+					onmarker={(m) => m.id != null && goto('/incidents?id=' + m.id)}
+				>
+					{#snippet dole()}{@render sekce()}{/snippet}
+				</SadaGrafu>
 			{:else}
 				<p class="err">{statics ? 'žádné disky' : 'čekám na info o discích…'}</p>
-			{/each}
+			{/if}
 		{:else if mode === 'prehled' && (daemon.alive || ts.length > 0)}
 			<SadaGrafu
 				grafy={grafyPrehledu}
@@ -1472,9 +1515,7 @@
 				onpin={(t) => (pinned = t)}
 				onmarker={(m) => m.id != null && goto("/incidents?id=" + m.id)}
 			>
-				{#snippet dole()}
-					<SekceOsy {osa} body={top} ted={ts.at(-1) ?? null} ikony={iconUrls} />
-				{/snippet}
+				{#snippet dole()}{@render sekce()}{/snippet}
 			</SadaGrafu>
 		{:else if daemon.alive || ts.length > 0}
 			<div class="graf-obal">
@@ -1490,9 +1531,7 @@
 				onpin={(t) => (pinned = t)}
 				onmarker={(m) => m.id != null && goto("/incidents?id=" + m.id)}
 			/>
-			{#if mode === 'sys'}
-				<SekceOsy {osa} body={top} ted={ts.at(-1) ?? null} ikony={iconUrls} />
-			{/if}
+			{@render sekce()}
 			</div>
 		{:else}
 			<p class="err">{error || 'služba neběží — graf čeká na data'}</p>
@@ -2299,33 +2338,6 @@
 	}
 
 	/* ── per-disk grafy (režim Disk) ── */
-	.disk-block {
-		margin-top: 0.9rem;
-		padding-top: 0.7rem;
-		border-top: 1px dotted var(--border-strong);
-	}
-	.disk-block.first {
-		margin-top: 0;
-		padding-top: 0;
-		border-top: 0;
-	}
-	.disk-head {
-		display: flex;
-		align-items: baseline;
-		justify-content: space-between;
-		margin-bottom: 0.4rem;
-	}
-	/* Název disku jako nadpis — bílý text. */
-	.disk-head > .label-tech {
-		color: var(--text);
-		font-size: var(--fs-xs);
-	}
-	.disk-rates {
-		display: flex;
-		gap: 0.9rem;
-		font-size: var(--fs-xs);
-	}
-
 	/* ── tabulka (bez CSS přechodů — výkon při 200+ řádcích) ── */
 	.table-card {
 		flex: 1;

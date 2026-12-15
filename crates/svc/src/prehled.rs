@@ -7,7 +7,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 
 use core_types::proc::{NetAppDen, ProcRow};
-use store::prehled::{Cil, Kbelik, SitAplikace, Top, KROK_S};
+use store::prehled::{Cil, Kbelik, SitAplikace, Top, CPU, DISK, GPU, KROK_S, RAM, SIT, SYS};
 use win_sys::etw::NetTotals;
 
 /// Kolik hotových kbelíků se drží v paměti (minuta).
@@ -36,7 +36,22 @@ struct Sit {
 struct Zatez {
     app_name: String,
     publisher: Option<String>,
-    soucet: f64,
+    soucet: Dily,
+}
+
+/// Zátěž po druzích v pořadí SYS, CPU, RAM, GPU (procenta), disk (B/s).
+type Dily = [f64; 5];
+const DRUHY: [u8; 5] = [SYS, CPU, RAM, GPU, DISK];
+
+/// Jeden proces, jak ho potřebuje součet zátěže.
+struct Dil<'a> {
+    key: &'a str,
+    jmeno: &'a str,
+    vydavatel: Option<&'a str>,
+    cpu: f32,
+    ws: u64,
+    gpu: f32,
+    disk: u64,
 }
 
 /// Rozdělaný kbelík a poslední hotové.
@@ -59,49 +74,77 @@ pub fn zatez_systemu(cpu: f64, ram: f64) -> f64 {
     prumer * (1.0 - w) + max * w
 }
 
-/// Nejnáročnější aplikace jednoho vzorku: součet procesů → SYS.
-/// Položky jsou `(identita, jméno, vydavatel, cpu %, paměť B)`.
+/// Zátěž aplikací v jednom vzorku: součet přes jejich procesy.
 fn zateze<'a>(
-    procesy: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>, f32, u64)>,
+    procesy: impl Iterator<Item = Dil<'a>>,
     ram_b: f64,
-) -> HashMap<&'a str, (&'a str, Option<&'a str>, f64)> {
-    let mut m: HashMap<&str, (&str, Option<&str>, f64, u64)> = HashMap::new();
-    for (key, jmeno, vydavatel, cpu, ws) in procesy {
-        let e = m.entry(key).or_insert((jmeno, vydavatel, 0.0, 0));
-        e.2 += cpu as f64;
-        e.3 += ws;
+) -> HashMap<&'a str, (&'a str, Option<&'a str>, Dily)> {
+    let mut m: HashMap<&str, (&str, Option<&str>, Dily)> = HashMap::new();
+    for p in procesy {
+        let e = m.entry(p.key).or_insert((p.jmeno, p.vydavatel, [0.0; 5]));
+        e.2[1] += p.cpu as f64;
+        if ram_b > 0.0 {
+            e.2[2] += p.ws as f64 / ram_b * 100.0;
+        }
+        e.2[3] += p.gpu as f64;
+        e.2[4] += p.disk as f64;
     }
-    m.into_iter()
-        .map(|(k, (j, v, cpu, ws))| {
-            let ram = if ram_b > 0.0 { ws as f64 / ram_b * 100.0 } else { 0.0 };
-            (k, (j, v, zatez_systemu(cpu, ram)))
+    for (_, _, d) in m.values_mut() {
+        d[0] = zatez_systemu(d[1], d[2]);
+    }
+    m
+}
+
+/// Kdo v každém druhu zátěže vede. `delitel` = počet sečtených vzorků.
+fn vitezove<'a>(
+    zateze: impl Iterator<Item = (&'a str, &'a str, Option<&'a str>, &'a Dily)> + Clone,
+    delitel: f64,
+) -> Vec<(u8, Option<Top>)> {
+    DRUHY
+        .iter()
+        .enumerate()
+        .map(|(i, druh)| {
+            let top = zateze
+                .clone()
+                .filter(|z| !z.0.is_empty())
+                .max_by(|a, b| a.3[i].total_cmp(&b.3[i]))
+                .map(|(key, jmeno, vydavatel, d)| Top {
+                    identity_key: key.to_string(),
+                    app_name: jmeno.to_string(),
+                    publisher: vydavatel.map(str::to_string),
+                    hodnota: d[i] / delitel,
+                })
+                .filter(|t| store::prehled::stoji_za_rec(*druh, t.hodnota));
+            (*druh, top)
         })
         .collect()
 }
 
 /// Nejnáročnější aplikace z historie procesů (doplnění dne před
-/// aktualizací, kdy se přehled ještě neukládal).
-pub fn top_z_historie(radky: &[core_types::proc::HistProcRow], ram_b: f64) -> Option<Top> {
-    zateze(
+/// aktualizací, kdy se přehled ještě neukládal). Prázdné = v tu chvíli
+/// nejsou vzorky.
+pub fn top_z_historie(
+    radky: &[core_types::proc::HistProcRow],
+    ram_b: f64,
+) -> Vec<(u8, Option<Top>)> {
+    let z = zateze(
         radky.iter().filter_map(|r| {
-            Some((
-                r.identity_key.as_deref()?,
-                r.app_name.as_deref().unwrap_or(&r.name),
-                r.publisher.as_deref(),
-                r.cpu_pct,
-                r.ws_bytes,
-            ))
+            Some(Dil {
+                key: r.identity_key.as_deref()?,
+                jmeno: r.app_name.as_deref().unwrap_or(&r.name),
+                vydavatel: r.publisher.as_deref(),
+                cpu: r.cpu_pct,
+                ws: r.ws_bytes,
+                gpu: r.gpu_pct.unwrap_or(0.0),
+                disk: r.disk_r_bps + r.disk_w_bps,
+            })
         }),
         ram_b,
-    )
-    .into_iter()
-    .max_by(|a, b| a.1 .2.total_cmp(&b.1 .2))
-    .map(|(k, (j, v, sys))| Top {
-        identity_key: k.to_string(),
-        app_name: j.to_string(),
-        publisher: v.map(str::to_string),
-        sys_pct: sys as f32,
-    })
+    );
+    if z.is_empty() {
+        return Vec::new();
+    }
+    vitezove(z.iter().map(|(k, (j, v, d))| (*k, *j, *v, d)), 1.0)
 }
 
 impl Sber {
@@ -116,7 +159,7 @@ impl Sber {
         self.ticku = 0;
         self.sit.clear();
         self.zatez.clear();
-        if hotovy.sit.is_empty() && hotovy.top.is_none() {
+        if hotovy.sit.is_empty() && hotovy.top.is_empty() {
             return None;
         }
         self.hotove.push_back(hotovy.clone());
@@ -152,30 +195,32 @@ impl Sber {
     pub fn pricti_zatez(&mut self, procs: &[ProcRow], ram_mb: u64) {
         self.ticku += 1;
         let z = zateze(
-            procs.iter().map(|p| {
-                (
-                    p.identity_key.as_str(),
-                    p.app_name.as_str(),
-                    p.publisher.as_deref(),
-                    p.cpu_pct,
-                    p.ws_bytes,
-                )
+            procs.iter().map(|p| Dil {
+                key: &p.identity_key,
+                jmeno: &p.app_name,
+                vydavatel: p.publisher.as_deref(),
+                cpu: p.cpu_pct,
+                ws: p.ws_bytes,
+                gpu: p.gpu_pct,
+                disk: p.disk_r_bps + p.disk_w_bps,
             }),
             ram_mb as f64 * 1024.0 * 1024.0,
         );
-        for (key, (jmeno, vydavatel, sys)) in z {
+        for (key, (jmeno, vydavatel, dily)) in z {
             if key.is_empty() {
                 continue;
             }
             if let Some(e) = self.zatez.get_mut(key) {
-                e.soucet += sys;
+                for (s, d) in e.soucet.iter_mut().zip(dily) {
+                    *s += d;
+                }
             } else {
                 self.zatez.insert(
                     key.to_string(),
                     Zatez {
                         app_name: jmeno.to_string(),
                         publisher: vydavatel.map(str::to_string),
-                        soucet: sys,
+                        soucet: dily,
                     },
                 );
             }
@@ -184,7 +229,7 @@ impl Sber {
 
     /// Rozdělaný kbelík v podobě k zápisu.
     fn rozdelany(&self) -> Kbelik {
-        let sit = self
+        let sit: Vec<SitAplikace> = self
             .sit
             .iter()
             .filter_map(|(key, s)| {
@@ -220,16 +265,34 @@ impl Sber {
                 })
             })
             .collect();
-        let top = self
-            .zatez
-            .iter()
-            .max_by(|a, b| a.1.soucet.total_cmp(&b.1.soucet))
-            .map(|(key, z)| Top {
-                identity_key: key.clone(),
-                app_name: z.app_name.clone(),
-                publisher: z.publisher.clone(),
-                sys_pct: (z.soucet / self.ticku.max(1) as f64) as f32,
-            });
+        let mut top = Vec::new();
+        if self.ticku > 0 {
+            top = vitezove(
+                self.zatez.iter().map(|(key, z)| {
+                    (
+                        key.as_str(),
+                        z.app_name.as_str(),
+                        z.publisher.as_deref(),
+                        &z.soucet,
+                    )
+                }),
+                self.ticku as f64,
+            );
+            // Síť se počítá z provozu, ten je v kbelíku celý i s procesy,
+            // které mezi dvěma vzorky stihly skončit.
+            let bajtu = |a: &SitAplikace| a.cile.iter().map(|c| c.rx + c.tx).sum::<u64>();
+            let vede = sit
+                .iter()
+                .max_by_key(|a| bajtu(a))
+                .map(|a| Top {
+                    identity_key: a.identity_key.clone(),
+                    app_name: a.app_name.clone(),
+                    publisher: a.publisher.clone(),
+                    hodnota: bajtu(a) as f64 / KROK_S as f64,
+                })
+                .filter(|t| store::prehled::stoji_za_rec(SIT, t.hodnota));
+            top.push((SIT, vede));
+        }
         Kbelik {
             ts: self.ts,
             sit,
@@ -263,6 +326,35 @@ pub fn historie(pamet: &[Kbelik], key: &str, from: i64, to: i64) -> Vec<(i64, u6
 
 fn vyber(pamet: &[Kbelik], from: i64, to: i64) -> impl Iterator<Item = &Kbelik> {
     pamet.iter().filter(move |k| k.ts >= from && k.ts <= to)
+}
+
+/// Přidá k nejnáročnějším aplikacím z databáze hotové kbelíky z paměti.
+/// Rozdělaný ne: UI se na stejný čas podruhé neptá a zůstala by mu
+/// půlka odpovědi.
+pub fn pridej_top(
+    aplikace: &mut Vec<(String, String)>,
+    body: &mut Vec<(i64, u32, f32)>,
+    pamet: &[Kbelik],
+    druh: u8,
+    from: i64,
+    to: i64,
+) {
+    let od = body.last().map_or(from, |b| from.max(b.0 + 1));
+    let hotove = &pamet[..pamet.len().saturating_sub(1)];
+    for k in vyber(hotove, od, to) {
+        let Some((_, t)) = k.top.iter().find(|(d, _)| *d == druh) else {
+            continue;
+        };
+        let (key, jmeno, hodnota) = match t {
+            Some(t) => (t.identity_key.as_str(), t.app_name.as_str(), t.hodnota),
+            None => ("", "", 0.0),
+        };
+        let i = aplikace.iter().position(|a| a.0 == key).unwrap_or_else(|| {
+            aplikace.push((key.to_string(), jmeno.to_string()));
+            aplikace.len() - 1
+        });
+        body.push((k.ts, i as u32, hodnota as f32));
+    }
 }
 
 /// Přidá k protějškům z databáze ty z paměti.
@@ -463,7 +555,62 @@ mod tests {
         // Dva procesy po 20 % dohromady přebijí jeden s 30 %.
         s.pricti_zatez(&[p("a", 20.0), p("a", 20.0), p("b", 30.0)], 1024);
         let k = s.posun(1010).unwrap();
-        assert_eq!(k.top.unwrap().identity_key, "a");
+        let kdo = |druh| {
+            let t = &k.top.iter().find(|t| t.0 == druh).unwrap().1;
+            t.as_ref().map(|t| t.identity_key.as_str())
+        };
+        assert_eq!((kdo(SYS), kdo(CPU)), (Some("a"), Some("a")));
+        assert_eq!((kdo(GPU), kdo(DISK), kdo(SIT)), (None, None, None));
+    }
+
+    #[test]
+    fn kazdy_druh_ma_sveho_viteze() {
+        let p = |key: &str, cpu: f32, gpu: f32, disk: u64, ws_mb: u64| ProcRow {
+            identity_key: key.into(),
+            app_name: key.into(),
+            cpu_pct: cpu,
+            gpu_pct: gpu,
+            disk_r_bps: disk,
+            ws_bytes: ws_mb * 1024 * 1024,
+            ..Default::default()
+        };
+        let mut s = Sber::default();
+        s.posun(1000);
+        for _ in 0..2 {
+            s.pricti_zatez(
+                &[
+                    p("cpu", 50.0, 0.0, 0, 10),
+                    p("hra", 10.0, 90.0, 0, 20),
+                    p("zaloha", 1.0, 0.0, 9_000_000, 30),
+                    p("pamet", 0.0, 0.0, 0, 800),
+                ],
+                1024,
+            );
+        }
+        s.pricti_sit(&[raw(1, "1.1.1.1", 50_000, 0)].into_iter().collect(), self::kdo);
+        s.posun(1010);
+        let (_, pamet) = s.pamet();
+        let mut jmena = Vec::new();
+        for druh in [CPU, RAM, GPU, DISK, SIT] {
+            let (mut a, mut b) = (Vec::new(), Vec::new());
+            pridej_top(&mut a, &mut b, &pamet, druh, 0, 2000);
+            assert_eq!(b.len(), 1, "rozdělaný kbelík se neposílá");
+            jmena.push((a[b[0].1 as usize].0.clone(), b[0].2.round()));
+        }
+        let cekam = [
+            ("cpu", 50.0),
+            ("pamet", 78.0),
+            ("hra", 90.0),
+            ("zaloha", 9_000_000.0),
+            ("app:x", 5000.0),
+        ];
+        for (j, c) in jmena.iter().zip(cekam) {
+            assert_eq!((j.0.as_str(), j.1), c);
+        }
+        // Co už je z databáze, se z paměti nepřidá podruhé.
+        let (mut a, mut b) = (vec![("cpu".into(), "cpu".into())], vec![(1000, 0, 50.0)]);
+        pridej_top(&mut a, &mut b, &pamet, CPU, 0, 2000);
+        assert_eq!(b.len(), 1);
     }
 
     // Vzorec musí sedět s lib/sysload.js.

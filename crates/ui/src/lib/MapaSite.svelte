@@ -10,9 +10,10 @@
 	import { onMount, untrack } from 'svelte';
 	import { SvelteMap } from 'svelte/reactivity';
 	import { invoke } from '@tauri-apps/api/core';
-	import { Monitor, X, Maximize } from 'lucide-svelte';
+	import { Monitor, X, Maximize, CloudOff } from 'lucide-svelte';
 	import AppIcon from '$lib/AppIcon.svelte';
 	import { fmtObjem } from '$lib/barvy.js';
+	import { prefs, setPref } from '$lib/prefs.svelte.js';
 	import {
 		SIRKA,
 		VYSKA,
@@ -30,6 +31,8 @@
 
 	let data = $state.raw(null);
 	let zive = $state.raw({ sekund: 1, radky: [] });
+	// Kdo s kým mluvil za posledních 24 h: [klíč, protějšek, naposledy].
+	let nedavne = $state.raw([]);
 	let chyba = $state('');
 	// Adresa → kód země (null = v tabulce není).
 	const zeme = new SvelteMap();
@@ -76,22 +79,38 @@
 			chyba = String(e);
 		}
 	}
+	async function nactiNedavne() {
+		if (document.hidden || !prefs.sitNedavne) return;
+		try {
+			nedavne = await invoke('query_net_mista', { from: Math.floor(Date.now() / 1000) - 86400 });
+		} catch (e) {
+			chyba = String(e);
+		}
+	}
+	$effect(() => {
+		if (prefs.sitNedavne) untrack(nactiNedavne);
+		else nedavne = [];
+	});
 	onMount(() => {
 		import('$lib/mapa-data.json').then((m) => (data = m.default));
 		nacti();
 		const t = setInterval(nacti, 2000);
-		return () => clearInterval(t);
+		const t2 = setInterval(nactiNedavne, 30000);
+		return () => {
+			clearInterval(t);
+			clearInterval(t2);
+		};
 	});
 
-	// Všechny dvojice aplikace–server: živý provoz a k němu otevřená
-	// spojení, která zrovna mlčí.
+	// Všechny dvojice aplikace–server: živý provoz, otevřená spojení,
+	// která zrovna mlčí, a na přání i nedávné (`drive` = teď už nic).
 	const spoje = $derived.by(() => {
 		const m = new Map();
 		const aplikace = new Map(rows.map((r) => [r.identity_key, r]));
 		const pridej = (r, adresa, jmeno) => {
 			const id = r.identity_key + '|' + adresa;
 			let s = m.get(id);
-			if (!s) m.set(id, (s = { app: r, adresa, jmeno: null, rx: 0, tx: 0 }));
+			if (!s) m.set(id, (s = { app: r, adresa, jmeno: null, rx: 0, tx: 0, drive: null }));
 			s.jmeno ??= jmeno ?? null;
 			return s;
 		};
@@ -106,6 +125,11 @@
 			for (const c of r.conns)
 				if (c.state === 'established' && naInternetu(c.remote))
 					pridej(r, c.remote, c.remote_name);
+		for (const [key, c, ts] of nedavne) {
+			const r = aplikace.get(key);
+			if (!r || !naInternetu(c.adresa) || m.has(key + '|' + c.adresa)) continue;
+			pridej(r, c.adresa, c.jmeno).drive = { ts, rx: c.rx, tx: c.tx };
+		}
 		return [...m.values()];
 	});
 
@@ -130,70 +154,124 @@
 				bod: promitni(lon, lat)
 			};
 		}
-		if (anycast(s.adresa))
-			return { id: 'blizko', cc: null, jmeno: 'Nejbližší pobočka', pozn: 'sítě, které odpovídají z mnoha měst naráz', bod: null };
+		const sit = anycast(s.adresa);
+		if (sit)
+			return {
+				id: 'anycast',
+				jmeno: 'Sítě bez jednoho místa',
+				pozn: 'Cloudflare a podobné odpovídají z mnoha měst naráz. Data jdou z pobočky nejblíž k tobě, ale ze které, se z adresy poznat nedá.',
+				bod: null,
+				sit
+			};
+		if (!zeme.has(s.adresa)) return null;
 		const cc = zeme.get(s.adresa);
 		const stred = cc && data.stredy[cc];
-		if (!stred) return null;
+		if (!stred)
+			return { id: 'nezname', jmeno: 'Neznámá poloha', pozn: 'Tyhle adresy v tabulce zemí nejsou.', bod: null };
 		return { id: cc, cc, jmeno: jmenoZeme(cc), pozn: 'město neznáme, bod je uprostřed země', bod: promitni(...stred) };
 	}
 
 	const mista = $derived.by(() => {
-		if (!data) return { body: [], neznamych: 0 };
+		if (!data) return [];
 		const m = new Map();
-		const nezname = new Set();
 		for (const s of spoje) {
 			const kde = misto(s);
-			if (!kde) {
-				if (zeme.has(s.adresa)) nezname.add(s.adresa);
-				continue;
-			}
+			if (!kde) continue;
 			let b = m.get(kde.id);
-			if (!b) m.set(kde.id, (b = { ...kde, rx: 0, tx: 0, aplikace: new Map() }));
+			if (!b) m.set(kde.id, (b = { ...kde, rx: 0, tx: 0, zive: false, spoje: [] }));
 			b.rx += s.rx;
 			b.tx += s.tx;
-			let a = b.aplikace.get(s.app.identity_key);
-			if (!a) b.aplikace.set(s.app.identity_key, (a = { app: s.app, rx: 0, tx: 0, servery: [] }));
-			a.rx += s.rx;
-			a.tx += s.tx;
-			a.servery.push(s.jmeno ?? s.adresa);
+			b.zive ||= !s.drive;
+			b.spoje.push(kde.sit ? { ...s, sit: kde.sit } : s);
 		}
-		return {
-			body: [...m.values()].sort((a, b) => b.rx + b.tx - a.rx - a.tx),
-			neznamych: nezname.size
-		};
+		return [...m.values()].sort((a, b) => b.zive - a.zive || b.rx + b.tx - a.rx - a.tx);
 	});
-	const sousedi = $derived(new Set(mista.body.map((b) => b.cc)));
+	const sousedi = $derived(new Set(mista.filter((b) => b.zive).map((b) => b.cc)));
+	// Co na mapě místo nemá, má vlastní tlačítko mimo ni.
+	const bezMista = $derived(mista.filter((b) => !b.bod));
 	const pc = $derived(data ? promitni(...polohaPocitace(data.zony)) : [SIRKA / 2, VYSKA / 2]);
 
-	// Server ve stejném městě by ležel pod ikonou počítače. Odsune se
-	// kousek stranou, aby byla čára vidět.
-	const ODSTUP = 34;
+	// Místo, které při téhle lupě leží pod ikonou počítače, patří k ní:
+	// body se nikam neodsouvají, každý je přesně tam, kde je.
+	const POD_IKONOU = 17;
+	const naMape = $derived.by(() => {
+		const a = naObraz(pc);
+		const u = { tady: [], jinde: [] };
+		for (const b of mista) {
+			if (!b.bod) continue;
+			const p = naObraz(b.bod);
+			const blizko = Math.hypot(p[0] - a[0], p[1] - a[1]) < POD_IKONOU;
+			(blizko ? u.tady : u.jinde).push({ ...b, p });
+		}
+		return u;
+	});
+	// Všechna místa pod ikonou počítače dohromady.
+	const tady = $derived.by(() => {
+		const t = naMape.tady;
+		if (!t.length) return null;
+		const jmena = t.map((b) => b.jmeno);
+		return {
+			id: 'tady',
+			jmeno: jmena.length > 2 ? `${jmena[0]} a ${jmena.length - 1} další` : jmena.join(' a '),
+			pozn: t.length > 1 ? `${jmena.join(', ')}. Po přiblížení se místa rozdělí.` : (t[0].pozn ?? ''),
+			rx: t.reduce((s, b) => s + b.rx, 0),
+			tx: t.reduce((s, b) => s + b.tx, 0),
+			zive: t.some((b) => b.zive),
+			spoje: t.flatMap((b) => b.spoje)
+		};
+	});
 	const uzly = $derived.by(() => {
 		const a = naObraz(pc);
-		const popisky = [];
-		return mista.body.map((b) => {
-			let p = b.bod ? naObraz(b.bod) : [a[0] + ODSTUP * 1.5, a[1] - ODSTUP * 1.1];
-			const dx = p[0] - a[0];
-			const dy = p[1] - a[1];
-			const d = Math.hypot(dx, dy);
-			if (d < ODSTUP) {
-				const [ux, uy] = d > 3 ? [dx / d, dy / d] : [-0.8, 0.6];
-				p = [a[0] + ux * ODSTUP, a[1] + uy * ODSTUP];
-			}
+		const popisky = tady ? [[a[0] + 14, a[1] - 8, a[0] + 22 + tady.jmeno.length * 6.6, a[1] + 8]] : [];
+		return naMape.jinde.map((b) => {
+			const p = b.p;
 			const c = vrchol(a, p);
 			const tece = b.rx + b.tx >= 1;
-			// Popisek jen tam, kde nepřekryje jiný; větší provoz má přednost.
+			// Popisek vpravo, když tam něco je, tak vlevo, jinak žádný. Větší
+			// provoz má přednost.
 			const w = b.jmeno.length * 6.6 + 8;
-			const r = [p[0] + 8, p[1] - 8, p[0] + 8 + w, p[1] + 8];
-			const volno =
-				!(r[0] < a[0] + 14 && r[2] > a[0] - 14 && r[1] < a[1] + 12 && r[3] > a[1] - 12) &&
-				popisky.every((o) => r[2] < o[0] || r[0] > o[2] || r[3] < o[1] || r[1] > o[3]);
-			if (volno) popisky.push(r);
-			return { ...b, p, c, tece, volno, r: 3 + Math.min(5, Math.log10(1 + b.rx + b.tx) * 0.8) };
+			const r = [
+				[p[0] + 8, p[1] - 8, p[0] + 8 + w, p[1] + 8],
+				[p[0] - 8 - w, p[1] - 8, p[0] - 8, p[1] + 8]
+			].find(
+				(r) =>
+					!(r[0] < a[0] + 14 && r[2] > a[0] - 14 && r[1] < a[1] + 12 && r[3] > a[1] - 12) &&
+					popisky.every((o) => r[2] < o[0] || r[0] > o[2] || r[3] < o[1] || r[1] > o[3])
+			);
+			if (r) popisky.push(r);
+			return { ...b, c, tece, volno: !!r, vlevo: !!r && r[0] < p[0], r: 3 + Math.min(5, Math.log10(1 + b.rx + b.tx) * 0.8) };
 		});
 	});
-	const detail = $derived(mista.body.find((b) => b.id === vybrane) ?? null);
+	const detail = $derived.by(() => {
+		const b = vybrane === 'tady' ? tady : mista.find((x) => x.id === vybrane);
+		if (!b) return null;
+		const m = new Map();
+		for (const s of b.spoje) {
+			let a = m.get(s.app.identity_key);
+			if (!a)
+				m.set(s.app.identity_key, (a = { app: s.app, rx: 0, tx: 0, zive: false, drive: 0, objem: 0, servery: [] }));
+			a.rx += s.rx;
+			a.tx += s.tx;
+			a.zive ||= !s.drive;
+			if (s.drive) {
+				a.drive = Math.max(a.drive, s.drive.ts);
+				a.objem += s.drive.rx + s.drive.tx;
+			}
+			a.servery.push({
+				id: s.adresa,
+				text: (s.jmeno ?? s.adresa) + (s.sit ? ` · ${s.sit}` : ''),
+				drive: !!s.drive
+			});
+		}
+		for (const a of m.values()) a.servery.sort((x, y) => x.drive - y.drive);
+		return {
+			...b,
+			aplikace: [...m.values()].sort(
+				(x, y) => y.zive - x.zive || y.rx + y.tx - x.rx - x.tx || y.drive - x.drive
+			)
+		};
+	});
+	const cas = (t) => new Date(t * 1000).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
 
 	// ── tečky ──
 	let platno = $state();
@@ -343,6 +421,7 @@
 				<path
 					class="cara"
 					class:tece={u.tece}
+					class:drive={!u.zive}
 					class:ztlum={vybrane && vybrane !== u.id}
 					d="M{a[0]} {a[1]}Q{u.c[0]} {u.c[1]} {u.p[0]} {u.p[1]}"
 				/>
@@ -356,6 +435,7 @@
 			<g
 				class="uzel"
 				class:vybrany={vybrane === u.id}
+				class:drive={!u.zive}
 				class:ztlum={vybrane && vybrane !== u.id}
 				transform="translate({u.p[0]} {u.p[1]})"
 				role="button"
@@ -367,9 +447,9 @@
 				onpointerleave={() => (nad = null)}
 			>
 				<circle r="13" class="chytit" />
-				<circle r={u.r} class="tecka" class:tece={u.tece} class:blizko={!u.bod} />
+				<circle r={u.r} class="tecka" class:tece={u.tece} />
 				{#if u.volno || nad === u.id || vybrane === u.id}
-					<text x="10" y="4">{u.jmeno}</text>
+					<text x={u.vlevo ? -10 : 10} y="4" text-anchor={u.vlevo ? 'end' : 'start'}>{u.jmeno}</text>
 				{/if}
 			</g>
 		{/each}
@@ -377,9 +457,21 @@
 
 	{#if data && sirka}
 		{@const a = naObraz(pc)}
-		<span class="pc" style:left="{a[0]}px" style:top="{a[1]}px" title="Tenhle počítač (místo podle časového pásma Windows)">
+		<button
+			class="pc"
+			class:tece={tady && tady.rx + tady.tx >= 1}
+			class:vybrany={vybrane === 'tady'}
+			disabled={!tady}
+			style:left="{a[0]}px"
+			style:top="{a[1]}px"
+			title={tady
+				? `Tenhle počítač a servery hned u něj: ${tady.jmeno}`
+				: 'Tenhle počítač (místo podle časového pásma Windows)'}
+			onclick={() => klik('tady')}
+		>
 			<Monitor size={15} />
-		</span>
+			{#if tady}<span class="u-pc" class:drive={!tady.zive}>{tady.jmeno}</span>{/if}
+		</button>
 	{/if}
 
 	<div class="legenda label-tech">
@@ -388,13 +480,38 @@
 		<span title="Zem se hledá v tabulce přibalené v aplikaci, adresy se nikam neposílají. Město je známé jen u sítí, které ho mají v jménu serveru.">
 			poloha je odhad
 		</span>
-		{#if mista.neznamych}<span>{mista.neznamych}× poloha neznámá</span>{/if}
 		{#if chyba}<span class="chyba">{chyba}</span>
-		{:else if data && !uzly.length}<span>teď žádné spojení do internetu</span>{/if}
+		{:else if data && !mista.length}<span>teď žádné spojení do internetu</span>{/if}
 	</div>
 
-	{#if lupa > 1}
-		<button class="cely" onclick={() => omez(1, [0, 0])}><Maximize size={13} /> Celý svět</button>
+	<div class="ovladani">
+		<button
+			class="prepni"
+			role="switch"
+			aria-checked={prefs.sitNedavne}
+			title="Šedě přidá i místa za posledních 24 hodin, se kterými teď spojení není"
+			onclick={() => setPref('sitNedavne', !prefs.sitNedavne)}
+		>
+			<span class="sw" class:on={prefs.sitNedavne}><span class="knob"></span></span>
+			I nedávné (24 h)
+		</button>
+		{#if lupa > 1}
+			<button onclick={() => omez(1, [0, 0])}><Maximize size={13} /> Celý svět</button>
+		{/if}
+	</div>
+
+	{#if bezMista.length}
+		<div class="bez-mista">
+			<span class="label-tech">mimo mapu</span>
+			{#each bezMista as b (b.id)}
+				<button class:vybrany={vybrane === b.id} class:drive={!b.zive} onclick={() => klik(b.id)}>
+					<CloudOff size={13} />
+					{b.jmeno}
+					{#if b.rx >= 1}<span class="value-mono down">↓ {rychlost(b.rx)}</span>{/if}
+					{#if b.tx >= 1}<span class="value-mono up">↑ {rychlost(b.tx)}</span>{/if}
+				</button>
+			{/each}
+		</div>
 	{/if}
 
 	{#if detail}
@@ -406,13 +523,15 @@
 				</div>
 				<button class="zavri" aria-label="Zavřít" onclick={() => (vybrane = null)}><X size={15} /></button>
 			</header>
-			<p class="value-mono souhrn">
-				<span class="down">↓ {rychlost(detail.rx)}</span>
-				<span class="up">↑ {rychlost(detail.tx)}</span>
-			</p>
+			{#if detail.zive}
+				<p class="value-mono souhrn">
+					<span class="down">↓ {rychlost(detail.rx)}</span>
+					<span class="up">↑ {rychlost(detail.tx)}</span>
+				</p>
+			{/if}
 			<ul>
-				{#each [...detail.aplikace.values()].sort((x, y) => y.rx + y.tx - x.rx - x.tx) as p (p.app.identity_key)}
-					<li>
+				{#each detail.aplikace as p (p.app.identity_key)}
+					<li class:drive={!p.zive}>
 						<button title="Ukázat v seznamu" onclick={() => onaplikace(p.app.identity_key)}>
 							<AppIcon
 								src={ikony[p.app.identity_key]}
@@ -425,9 +544,14 @@
 							<span class="jm">{p.app.app_name}</span>
 							{#if p.rx >= 1}<span class="value-mono down">↓ {rychlost(p.rx)}</span>{/if}
 							{#if p.tx >= 1}<span class="value-mono up">↑ {rychlost(p.tx)}</span>{/if}
+							{#if !p.zive}
+								<span class="value-mono kdy" title="kdy spolu mluvili naposledy a kolik za 24 hodin přenesli">
+									{cas(p.drive)} · {fmtObjem(p.objem)}
+								</span>
+							{/if}
 						</button>
 						<p class="servery value-mono">
-							{#each p.servery.slice(0, 5) as s (s)}<span>{s}</span>{/each}
+							{#each p.servery.slice(0, 5) as s (s.id)}<span class:drive={s.drive}>{s.text}</span>{/each}
 							{#if p.servery.length > 5}<span>a další {p.servery.length - 5}</span>{/if}
 						</p>
 					</li>
@@ -488,6 +612,10 @@
 	.cara.tece {
 		opacity: 0.55;
 	}
+	.cara.drive {
+		stroke: #8a8a93;
+		opacity: 0.3;
+	}
 	.cara.ztlum {
 		opacity: 0.08;
 	}
@@ -510,12 +638,14 @@
 	.tecka.tece {
 		fill: #fff;
 	}
-	/* Bez skutečné polohy: jen kroužek vedle počítače, ne bod na mapě. */
-	.tecka.blizko {
-		fill: #1b1c22;
-		stroke: #fff;
-		stroke-width: 1.5;
-		stroke-dasharray: 2.5 2;
+	.uzel.drive .tecka {
+		fill: #6f6f78;
+	}
+	.uzel.drive text {
+		fill: #a0a0aa;
+	}
+	.uzel.vybrany text {
+		fill: var(--text);
 	}
 	.uzel:hover .tecka,
 	.uzel:focus-visible .tecka,
@@ -540,7 +670,52 @@
 		border-radius: 50%;
 		background: #1b1c22;
 		border: 1px solid rgba(255, 255, 255, 0.55);
+		padding: 0;
 		color: #fff;
+		cursor: pointer;
+	}
+	.pc:disabled {
+		cursor: default;
+	}
+	/* Servery hned u počítače čáru nemají, provoz s nimi ukáže kruh. */
+	.pc.tece::after {
+		content: '';
+		position: absolute;
+		inset: -1px;
+		border: 1px solid var(--net-down);
+		border-radius: 50%;
+		animation: kruh 1.8s ease-out infinite;
+		pointer-events: none;
+	}
+	.pc.vybrany,
+	.pc:not(:disabled):hover {
+		box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.2);
+	}
+	@keyframes kruh {
+		from {
+			opacity: 0.9;
+		}
+		to {
+			transform: scale(1.8);
+			opacity: 0;
+		}
+	}
+	@media (prefers-reduced-motion: reduce) {
+		.pc.tece::after {
+			animation: none;
+		}
+	}
+	.u-pc {
+		position: absolute;
+		left: 30px;
+		font-size: 11.5px;
+		white-space: nowrap;
+		text-shadow:
+			0 0 3px #0f1014,
+			0 0 3px #0f1014;
+	}
+	.u-pc.drive {
+		color: #a0a0aa;
 	}
 	.legenda {
 		position: absolute;
@@ -569,10 +744,23 @@
 	.chyba {
 		color: var(--warn);
 	}
-	.cely {
+	.ovladani {
 		position: absolute;
 		left: 12px;
 		top: 12px;
+		display: flex;
+		gap: 8px;
+	}
+	.bez-mista {
+		position: absolute;
+		right: 12px;
+		bottom: 10px;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+	}
+	.ovladani button,
+	.bez-mista button {
 		display: inline-flex;
 		align-items: center;
 		gap: 6px;
@@ -585,15 +773,48 @@
 		font-size: var(--fs-sm);
 		cursor: pointer;
 	}
-	.cely:hover {
+	.ovladani button:hover,
+	.bez-mista button:hover,
+	.bez-mista button.vybrany,
+	.prepni[aria-checked='true'] {
 		color: var(--text);
+	}
+	.bez-mista button.vybrany {
+		border-color: rgba(255, 255, 255, 0.4);
+	}
+	.bez-mista button.drive {
+		color: var(--text-faint);
+	}
+	.sw {
+		position: relative;
+		width: 28px;
+		height: 16px;
+		border: 1px solid var(--border-strong);
+		border-radius: 999px;
+		background: var(--surface-hover);
+	}
+	.knob {
+		position: absolute;
+		top: 2px;
+		left: 2px;
+		width: 10px;
+		height: 10px;
+		border-radius: 50%;
+		background: var(--text-faint);
+		transition:
+			transform 200ms cubic-bezier(0.3, 0.8, 0.25, 1),
+			background 200ms ease;
+	}
+	.sw.on .knob {
+		transform: translateX(12px);
+		background: var(--text);
 	}
 	aside {
 		position: absolute;
 		top: 12px;
 		right: 12px;
 		width: 300px;
-		max-height: calc(100% - 24px);
+		max-height: calc(100% - 64px);
 		overflow-y: auto;
 		padding: 12px;
 		border: 1px solid var(--border-strong);
@@ -664,6 +885,20 @@
 	}
 	aside li button:hover {
 		background: var(--surface-hover);
+	}
+	aside li.drive .jm,
+	.kdy {
+		color: var(--text-dim);
+	}
+	.kdy {
+		font-size: var(--fs-xs);
+	}
+	aside li.drive :global(img) {
+		filter: grayscale(0.8);
+		opacity: 0.6;
+	}
+	.servery .drive {
+		color: #85858e;
 	}
 	.jm {
 		flex: 1;

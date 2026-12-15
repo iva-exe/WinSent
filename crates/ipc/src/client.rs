@@ -791,9 +791,9 @@ pub fn query_security() -> Result<core_types::proc::SecurityReport, Error> {
 
 /// Nejnáročnější aplikace v čase: aplikace a body, viz [`Response::TopHistory`].
 #[allow(clippy::type_complexity)]
-pub fn query_top_history(from: i64, to: i64) -> Result<(Vec<(String, String)>, Vec<(i64, u32, f32)>), Error> {
+pub fn query_top_history(druh: u8, from: i64, to: i64) -> Result<(Vec<(String, String)>, Vec<(i64, u32, f32)>), Error> {
     let mut stream = connect()?;
-    match request(&mut stream, &Request::QueryTopHistory { from, to })? {
+    match request(&mut stream, &Request::QueryTopHistory { druh, from, to })? {
         Response::TopHistory { aplikace, body } => Ok((aplikace, body)),
         Response::Error { message } => Err(Error::Remote { message }),
         other => Err(Error::Remote {
@@ -832,6 +832,19 @@ pub fn query_net_zive() -> Result<(u32, Vec<(String, core_types::proc::NetCilRow
     let mut stream = connect()?;
     match request(&mut stream, &Request::QueryNetZive)? {
         Response::NetZive(s, r) => Ok((s, r)),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
+/// S kým mluvily všechny aplikace od `from` a kdy naposledy.
+#[allow(clippy::type_complexity)]
+pub fn query_net_mista(from: i64) -> Result<Vec<(String, core_types::proc::NetCilRow, i64)>, Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryNetMista { from })? {
+        Response::NetMista(r) => Ok(r),
         Response::Error { message } => Err(Error::Remote { message }),
         other => Err(Error::Remote {
             message: format!("nečekaná odpověď: {other:?}"),

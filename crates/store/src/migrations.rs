@@ -296,6 +296,24 @@ const MIGRATIONS: &[&str] = &[
         sys_pm INTEGER NOT NULL
     ) WITHOUT ROWID;
     INSERT OR REPLACE INTO meta (key, value) VALUES ('sit_od', strftime('%s','now'));",
+    // → nejnáročnější aplikace zvlášť pro každý druh zátěže, ne jen SYS.
+    //
+    // druh viz prehled.rs (0 SYS … 5 síť), app_id 0 = měřilo se, ale
+    // nikdo nic nedělal. Síť se dopočítá z provozu, který už uložený je;
+    // ostatní druhy doplní služba z historie procesů.
+    "CREATE TABLE top_druh_10s (
+        ts      INTEGER NOT NULL,
+        druh    INTEGER NOT NULL,
+        app_id  INTEGER NOT NULL,
+        hodnota INTEGER NOT NULL,
+        PRIMARY KEY (ts, druh)
+    ) WITHOUT ROWID;
+    INSERT INTO top_druh_10s SELECT ts, 0, app_id, sys_pm FROM top_10s;
+    INSERT INTO top_druh_10s
+        SELECT ts, 5, app_id, MAX(b) / 10
+        FROM (SELECT ts, app_id, SUM(rx + tx) b FROM sit_10s GROUP BY ts, app_id)
+        GROUP BY ts;
+    DROP TABLE top_10s;",
 ];
 
 /// Aplikuje všechny dosud neaplikované migrace. Bezpečné volat při
@@ -344,6 +362,36 @@ mod uklid_tests {
             .iter()
             .position(|m| m.contains(znak))
             .expect("migrace v seznamu")
+    }
+
+    /// Dřívější SYS zůstane a vítěz sítě se dopočítá z uloženého provozu.
+    #[test]
+    fn top_se_rozdeli_na_druhy() {
+        let conn = Connection::open_in_memory().unwrap();
+        let i = index_migrace("CREATE TABLE top_druh_10s");
+        for m in &MIGRATIONS[..i] {
+            conn.execute_batch(m).unwrap();
+        }
+        conn.pragma_update(None, "user_version", i as u32).unwrap();
+        conn.execute_batch(
+            "INSERT INTO top_10s VALUES (1000, 1, 420);
+             INSERT INTO sit_10s VALUES
+                (1000, 1, 1, 443, 30000, 0), (1000, 1, 2, 443, 30000, 0),
+                (1000, 2, 1, 443, 50000, 0), (1010, 2, 1, 443, 100, 20);",
+        )
+        .unwrap();
+        run(&conn).unwrap();
+        let radky: Vec<(i64, i64, i64, i64)> = conn
+            .prepare("SELECT ts, druh, app_id, hodnota FROM top_druh_10s ORDER BY ts, druh")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(
+            radky,
+            [(1000, 0, 1, 420), (1000, 5, 1, 6000), (1010, 5, 2, 12)]
+        );
     }
 
     /// Falešné záseky ze spánku zmizí, skutečné zůstanou.

@@ -23,7 +23,8 @@ function dolniMez(body, t) {
 	return lo;
 }
 
-/// `body` = [{ ts, key, name, sys }] seřazené podle času, okno ⟨a, b⟩,
+/// `body` = [{ ts, key, name, sys }] seřazené podle času (prázdný klíč =
+/// v tu chvíli nikdo, sekci jen ukončí), okno ⟨a, b⟩,
 /// `krok` = nejkratší úsek, který se ještě kreslí zvlášť. Kratší
 /// střídání se sloučí pod aplikaci, která v úseku zatěžovala víc.
 /// Úseky jsou zarovnané na násobky kroku, takže se sekce při posunu
@@ -36,6 +37,7 @@ export function sestavSekce(body, a, b, krok) {
 	for (let i = dolniMez(body, prvni - PLATI_S); i < body.length; i++) {
 		const p = body[i];
 		if (p.ts >= b) break;
+		if (!p.key) continue;
 		const od = Math.max(p.ts, prvni);
 		const do_ = Math.min(body[i + 1]?.ts ?? Infinity, p.ts + PLATI_S, b);
 		for (let t = od; t < do_; ) {

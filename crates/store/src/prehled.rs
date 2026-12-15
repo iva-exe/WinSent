@@ -35,13 +35,33 @@ pub struct SitAplikace {
     pub cile: Vec<Cil>,
 }
 
-/// Nejnáročnější aplikace kbelíku (průměrná zátěž SYS v procentech).
+/// Druhy zátěže, pro které se nejnáročnější aplikace sleduje. Čísla
+/// jsou v databázi i v protokolu, neměnit.
+pub const SYS: u8 = 0;
+pub const CPU: u8 = 1;
+pub const RAM: u8 = 2;
+pub const GPU: u8 = 3;
+pub const DISK: u8 = 4;
+pub const SIT: u8 = 5;
+
+/// Hodnota druhu je v procentech; disk a síť jsou v bajtech za sekundu.
+fn procenta(druh: u8) -> bool {
+    druh <= GPU
+}
+
+/// Nejnáročnější aplikace kbelíku a její průměrná zátěž.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Top {
     pub identity_key: String,
     pub app_name: String,
     pub publisher: Option<String>,
-    pub sys_pct: f32,
+    pub hodnota: f64,
+}
+
+/// Nejmenší zátěž, která za zmínku stojí. Pod ní je odpověď „nikdo":
+/// vybírat vítěze mezi nulami by na osu psalo náhodná jména.
+pub fn stoji_za_rec(druh: u8, hodnota: f64) -> bool {
+    hodnota >= if procenta(druh) { 0.1 } else { 1024.0 }
 }
 
 /// Jeden hotový kbelík, jak ho posílá sampler.
@@ -50,7 +70,8 @@ pub struct Kbelik {
     /// Začátek, zarovnaný na [`KROK_S`].
     pub ts: i64,
     pub sit: Vec<SitAplikace>,
-    pub top: Option<Top>,
+    /// Druh zátěže a kdo v něm vedl; None = měřilo se, ale nikdo.
+    pub top: Vec<(u8, Option<Top>)>,
 }
 
 fn app_id(
@@ -113,10 +134,19 @@ pub fn zapis_in(tx: &Connection, kbeliky: &[Kbelik]) -> Result<(), rusqlite::Err
                 ])?;
             }
         }
-        if let Some(t) = &k.top {
-            let app = app_id(tx, &t.identity_key, &t.app_name, t.publisher.as_deref())?;
-            tx.prepare_cached("INSERT OR REPLACE INTO top_10s (ts, app_id, sys_pm) VALUES (?1, ?2, ?3)")?
-                .execute(params![k.ts, app, (t.sys_pct * 10.0) as i64])?;
+        for (druh, t) in &k.top {
+            let (app, hodnota) = match t {
+                Some(t) => (
+                    app_id(tx, &t.identity_key, &t.app_name, t.publisher.as_deref())?,
+                    t.hodnota * if procenta(*druh) { 10.0 } else { 1.0 },
+                ),
+                None => (0, 0.0),
+            };
+            tx.prepare_cached(
+                "INSERT OR REPLACE INTO top_druh_10s (ts, druh, app_id, hodnota)
+                 VALUES (?1, ?2, ?3, ?4)",
+            )?
+            .execute(params![k.ts, *druh as i64, app, hodnota as i64])?;
         }
     }
     Ok(())
@@ -129,10 +159,15 @@ pub fn zapis(conn: &mut Connection, kbeliky: &[Kbelik]) -> Result<(), rusqlite::
     tx.commit()
 }
 
-/// Je přehled nejnáročnějších aplikací prázdný (první start po aktualizaci)?
+/// Je přehled nejnáročnějších aplikací prázdný (první start po
+/// aktualizaci)? Rozhoduje CPU: SYS a síť přenesla už migrace.
 pub fn top_prazdny(conn: &Connection) -> bool {
-    conn.query_row("SELECT NOT EXISTS (SELECT 1 FROM top_10s)", [], |r| r.get(0))
-        .unwrap_or(false)
+    conn.query_row(
+        "SELECT NOT EXISTS (SELECT 1 FROM top_druh_10s WHERE druh = 1)",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap_or(false)
 }
 
 /// Odkdy se provoz aplikací zapisuje. Starší úsek osy je „neměřeno",
@@ -147,22 +182,25 @@ pub fn sit_od(conn: &Connection) -> i64 {
 }
 
 /// Nejnáročnější aplikace v čase: `(aplikace, body)`, kde aplikace je
-/// `(identity_key, jméno)` a bod `(ts, index aplikace, SYS %)`.
+/// `(identity_key, jméno)` a bod `(ts, index aplikace, hodnota)`.
+/// Prázdný identity_key = v tu chvíli nikdo.
 #[allow(clippy::type_complexity)]
 pub fn top_historie(
     conn: &Connection,
+    druh: u8,
     from: i64,
     to: i64,
 ) -> Result<(Vec<(String, String)>, Vec<(i64, u32, f32)>), rusqlite::Error> {
     let mut stmt = conn.prepare_cached(
-        "SELECT t.ts, t.app_id, t.sys_pm, a.identity_key, a.app_name
-         FROM top_10s t JOIN prov_app a ON a.id = t.app_id
-         WHERE t.ts BETWEEN ?1 AND ?2 ORDER BY t.ts",
+        "SELECT t.ts, t.app_id, t.hodnota, COALESCE(a.identity_key, ''), COALESCE(a.app_name, '')
+         FROM top_druh_10s t LEFT JOIN prov_app a ON a.id = t.app_id
+         WHERE t.ts BETWEEN ?1 AND ?2 AND t.druh = ?3 ORDER BY t.ts",
     )?;
     let mut aplikace = Vec::new();
     let mut index: HashMap<i64, u32> = HashMap::new();
     let mut body = Vec::new();
-    let mut rows = stmt.query(params![from, to])?;
+    let delitel = if procenta(druh) { 10.0 } else { 1.0 };
+    let mut rows = stmt.query(params![from, to, druh as i64])?;
     while let Some(r) = rows.next()? {
         let id: i64 = r.get(1)?;
         let i = match index.get(&id) {
@@ -174,7 +212,7 @@ pub fn top_historie(
                 i
             }
         };
-        body.push((r.get(0)?, i, r.get::<_, i64>(2)? as f32 / 10.0));
+        body.push((r.get(0)?, i, r.get::<_, i64>(2)? as f32 / delitel));
     }
     Ok((aplikace, body))
 }
@@ -224,6 +262,37 @@ pub fn sit_cile(
             rx: r.get::<_, i64>(2)?.max(0) as u64,
             tx: r.get::<_, i64>(3)?.max(0) as u64,
         })
+    })?;
+    rows.collect()
+}
+
+/// Všechny dvojice aplikace–protějšek od `from` a kdy spolu mluvily
+/// naposledy (nedávná místa na mapě). Největší objem první.
+pub fn sit_mista(
+    conn: &Connection,
+    from: i64,
+    strop: u32,
+) -> Result<Vec<(String, Cil, i64)>, rusqlite::Error> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT a.identity_key, c.adresa, s.port, s.rx, s.tx, s.last_ts
+         FROM (SELECT app_id, cil_id, MAX(port) port, SUM(rx) rx, SUM(tx) tx, MAX(ts) last_ts
+               FROM sit_10s WHERE ts >= ?1 AND cil_id > 0 GROUP BY app_id, cil_id
+               ORDER BY SUM(rx + tx) DESC LIMIT ?2) s
+         JOIN prov_app a ON a.id = s.app_id
+         JOIN prov_cil c ON c.id = s.cil_id
+         ORDER BY s.rx + s.tx DESC",
+    )?;
+    let rows = stmt.query_map(params![from, strop], |r| {
+        Ok((
+            r.get(0)?,
+            Cil {
+                adresa: r.get(1)?,
+                port: r.get::<_, i64>(2)? as u16,
+                rx: r.get::<_, i64>(3)?.max(0) as u64,
+                tx: r.get::<_, i64>(4)?.max(0) as u64,
+            },
+            r.get(5)?,
+        ))
     })?;
     rows.collect()
 }
@@ -368,12 +437,18 @@ mod tests {
                 publisher: None,
                 cile,
             }],
-            top: Some(Top {
-                identity_key: key.into(),
-                app_name: key.to_uppercase(),
-                publisher: None,
-                sys_pct: 12.5,
-            }),
+            top: vec![
+                (
+                    CPU,
+                    Some(Top {
+                        identity_key: key.into(),
+                        app_name: key.to_uppercase(),
+                        publisher: None,
+                        hodnota: 12.5,
+                    }),
+                ),
+                (DISK, None),
+            ],
         }
     }
 
@@ -404,7 +479,18 @@ mod tests {
         assert_eq!((apps[0].identity_key.as_str(), apps[0].rx), ("a", 51));
         assert!(sit_historie(&c, "neznama", 0, 2000).unwrap().is_empty());
 
-        let (apps, body) = top_historie(&c, 0, 2000).unwrap();
+        let mista = sit_mista(&c, 0, 10).unwrap();
+        assert_eq!(mista.len(), 2, "ostatní místo nemají");
+        assert_eq!(
+            (mista[0].0.as_str(), mista[0].1.rx, mista[0].2),
+            ("a", 151, 1010)
+        );
+
+        // Druhy se nemíchají a „nikdo" je v odpovědi vidět.
+        let (apps, body) = top_historie(&c, DISK, 0, 2000).unwrap();
+        assert_eq!((body.len(), apps[0].0.as_str()), (2, ""));
+        assert!(top_historie(&c, GPU, 0, 2000).unwrap().1.is_empty());
+        let (apps, body) = top_historie(&c, CPU, 0, 2000).unwrap();
         assert_eq!(body.len(), 2);
         assert_eq!(apps[body[0].1 as usize].0, "a");
         assert!((body[0].2 - 12.5).abs() < 0.01);
@@ -417,7 +503,7 @@ mod tests {
         let mut c = db();
         zapis(&mut c, &[kbelik(1000, "a", vec![cil("1.1.1.1", 1, 1)])]).unwrap();
         crate::retention::tick(&c).unwrap();
-        for t in ["sit_10s", "top_10s"] {
+        for t in ["sit_10s", "top_druh_10s"] {
             let n: i64 = c
                 .query_row(&format!("SELECT COUNT(*) FROM {t}"), [], |r| r.get(0))
                 .unwrap();
