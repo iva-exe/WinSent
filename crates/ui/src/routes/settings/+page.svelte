@@ -852,6 +852,18 @@
 				</button>
 			</span>
 		</div>
+		<div class="row">
+			<span class="row-main">
+				<span class="row-name">Dashboard Icons</span>
+				<span class="row-why">Ikony aplikací a her (homarr-labs) pro procesy, které vlastní ikonu nemají. Přibalené SVG, zobrazují se jen jako obrázky a jen u ověřeného programu — podle podpisu vydavatele nebo instalační složky.</span>
+			</span>
+			<span class="row-act">
+				<span class="value-mono zdroj-stav">Apache-2.0</span>
+				<button class="v-btn" onclick={() => otevriProjekt('dashboard-icons')}>
+					<ExternalLink size={14} /> GitHub
+				</button>
+			</span>
+		</div>
 		{#if zdrojeChyba}
 			<p class="row-err">{zdrojeChyba}</p>
 		{/if}

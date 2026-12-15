@@ -3784,15 +3784,31 @@ fn vyhodnot(tools: &[DevTool], v: &Vysledky, jen: Option<&HashSet<String>>) -> M
                 }
             } else if t.id == "bun" {
                 match (v.npm.get("bun"), v.github.get("bun")) {
-                    (Some(Ok(n)), _) => podle(cur, Some(n.verze.clone()), Some("Podle registru npm (balík bun)".into())),
-                    (_, Some(Ok(l))) => podle(cur, Some(l.clone()), Some("Podle vydání oven-sh/bun na GitHubu".into())),
+                    (Some(Ok(n)), _) => podle(
+                        cur,
+                        Some(n.verze.clone()),
+                        Some("Podle registru npm (balík bun)".into()),
+                    ),
+                    (_, Some(Ok(l))) => podle(
+                        cur,
+                        Some(l.clone()),
+                        Some("Podle vydání oven-sh/bun na GitHubu".into()),
+                    ),
                     (Some(Err(e)), _) | (_, Some(Err(e))) => neznamo(e),
                     _ => neznamo("Nejnovější verzi se nepodařilo zjistit"),
                 }
             } else if matches!(t.id.as_str(), "deno" | "wsl") && i.exe.is_some() {
-                let kde = if t.id == "deno" { "denoland/deno" } else { "microsoft/WSL" };
+                let kde = if t.id == "deno" {
+                    "denoland/deno"
+                } else {
+                    "microsoft/WSL"
+                };
                 match v.github.get(t.id.as_str()) {
-                    Some(Ok(l)) => podle(cur, Some(l.clone()), Some(format!("Podle vydání {kde} na GitHubu"))),
+                    Some(Ok(l)) => podle(
+                        cur,
+                        Some(l.clone()),
+                        Some(format!("Podle vydání {kde} na GitHubu")),
+                    ),
                     Some(Err(e)) => neznamo(e),
                     None => neznamo("Nejnovější verzi se nepodařilo zjistit"),
                 }
@@ -4024,7 +4040,9 @@ fn sestav_prikaz(tools: &[DevTool], tool: &DevTool, inst: &DevInstall) -> Option
 /// Proč pro nástroj příkaz není (pro UpdateInfo.note, když je zastaralý).
 fn bez_prikazu(tool: &DevTool, inst: &DevInstall) -> &'static str {
     match (tool.id.as_str(), inst.source.as_deref()) {
-        (_, Some("nvm")) => "Verzi Node.js přepíná nvm: nvm install <verze> a nvm use <verze> (nvm.exe se nenašlo)",
+        (_, Some("nvm")) => {
+            "Verzi Node.js přepíná nvm: nvm install <verze> a nvm use <verze> (nvm.exe se nenašlo)"
+        }
         (_, Some("corepack")) => "Spravuje ho Corepack: corepack use <nástroj>@latest v projektu",
         ("msvc", _) => "Aktualizuje ho Visual Studio Installer",
         ("node", _) => "Node.js bez winget: nainstaluj winget, nebo novou verzi z nodejs.org",
@@ -4039,7 +4057,11 @@ fn bez_prikazu(tool: &DevTool, inst: &DevInstall) -> &'static str {
 /// jsou a SDK je aspoň 8 (`dotnet tool update --all` starší SDK nezná).
 fn dotnet_ma_nastroje(inst: &DevInstall) -> bool {
     let sdk = inst.path.to_lowercase().contains(r"\sdk");
-    let v8 = inst.version.as_deref().and_then(hlavni).is_some_and(|m| m >= 8);
+    let v8 = inst
+        .version
+        .as_deref()
+        .and_then(hlavni)
+        .is_some_and(|m| m >= 8);
     let slozka = proc_env("USERPROFILE").join(r".dotnet\tools");
     sdk && v8
         && std::fs::read_dir(slozka).is_ok_and(|rd| {
@@ -4103,7 +4125,8 @@ fn sestav_prikaz_vse(
     let s = |x: &str| x.to_string();
     let exe = inst.exe.clone().ok_or("Spustitelný soubor nenalezen")?;
     let e = exe.to_string_lossy().to_string();
-    let balicky = |b: &[String]| -> Vec<String> { b.iter().filter(|x| platne_id(x)).cloned().collect() };
+    let balicky =
+        |b: &[String]| -> Vec<String> { b.iter().filter(|x| platne_id(x)).cloned().collect() };
     let (argv, note): (Vec<String>, Option<String>) = match tool.id.as_str() {
         "winget" => (
             vec![e, s("upgrade"), s("--all")],
@@ -4235,7 +4258,9 @@ fn doplnky(tool: &DevTool, inst: &DevInstall, zjistit: bool) -> Result<Doplnky, 
                     Ok(t) => cargo_k_aktualizaci(&t)
                         .ok_or("Záznam cargo install (.crates2.json) nejde přečíst")?,
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
-                    Err(_) => return Err("Záznam cargo install (.crates2.json) nejde přečíst".into()),
+                    Err(_) => {
+                        return Err("Záznam cargo install (.crates2.json) nejde přečíst".into())
+                    }
                 };
             }
         }
@@ -4733,7 +4758,15 @@ fn spust_konzoli(
     let (exe, args) = argv.split_first().ok_or("Prázdný příkaz")?;
     let mut cmd = Command::new(exe);
     cmd.args(args);
-    spust_proces(cmd, cwd, posli, Ucel { cely_strom: true, nastroje })
+    spust_proces(
+        cmd,
+        cwd,
+        posli,
+        Ucel {
+            cely_strom: true,
+            nastroje,
+        },
+    )
 }
 
 /// Spustí řádek, který uživatel napsal do konzole, přes cmd.exe — pod
@@ -5026,7 +5059,10 @@ fn ikona_nastroje(tool_id: &str) -> Option<Ikona> {
     // obecné „okno programu" — to je horší než ikona kategorie.
     let ikona = kandidati_ikony(&tools, t, &pf86)
         .iter()
-        .find_map(|p| win_sys::icon::extract_pe(&p.to_string_lossy()))
+        .find_map(|p| {
+            win_sys::icon::extract_pe(&p.to_string_lossy())
+                .filter(|i| !win_sys::icon::je_genericka(i))
+        })
         .map(|i| Ikona {
             w: i.w,
             h: i.h,
@@ -5166,8 +5202,11 @@ pub async fn devtool_run_text(
     text: String,
 ) -> Result<u32, String> {
     super::v_poolu(move || {
-        let (cwd, kontext) =
-            slozka_textu(tool_id.as_deref(), install_key.as_deref(), project_id.as_deref())?;
+        let (cwd, kontext) = slozka_textu(
+            tool_id.as_deref(),
+            install_key.as_deref(),
+            project_id.as_deref(),
+        )?;
         if !cwd.is_dir() {
             return Err("Pracovní složka konzole neexistuje".into());
         }
@@ -5841,18 +5880,68 @@ mod tests {
         std::fs::create_dir_all(home.join("v20.1.0")).unwrap();
         std::fs::write(home.join("nvm.exe"), b"").unwrap();
         let node_exe = home.join(r"v20.1.0\node.exe");
-        let mut nvm_inst = inst("nv", &node_exe.to_string_lossy(), Some("nvm"), Some("20.1.0"));
+        let mut nvm_inst = inst(
+            "nv",
+            &node_exe.to_string_lossy(),
+            Some("nvm"),
+            Some("20.1.0"),
+        );
         nvm_inst = s_upd(nvm_inst, "20.18.1");
         let tools = vec![
-            nastroj("winget", vec![inst("w", w, Some("winget:Microsoft.AppInstaller"), Some("1.9"))]),
-            nastroj("node", vec![
-                nvm_inst,
-                inst("msi", r"C:\Program Files\nodejs\node.exe", Some("installer"), Some("22.1.0")),
-                inst("cur", r"D:\node23\node.exe", Some("standalone"), Some("23.1.0")),
-            ]),
-            nastroj("bun", vec![inst("b", r"C:\Users\X\.bun\bin\bun.exe", Some("standalone"), Some("1.1.0"))]),
-            nastroj("deno", vec![inst("d", r"C:\Users\X\.deno\bin\deno.exe", Some("standalone"), Some("2.0.0"))]),
-            nastroj("wsl", vec![inst("l", r"C:\Program Files\WSL\wsl.exe", Some("installer"), Some("2.3.24.0"))]),
+            nastroj(
+                "winget",
+                vec![inst(
+                    "w",
+                    w,
+                    Some("winget:Microsoft.AppInstaller"),
+                    Some("1.9"),
+                )],
+            ),
+            nastroj(
+                "node",
+                vec![
+                    nvm_inst,
+                    inst(
+                        "msi",
+                        r"C:\Program Files\nodejs\node.exe",
+                        Some("installer"),
+                        Some("22.1.0"),
+                    ),
+                    inst(
+                        "cur",
+                        r"D:\node23\node.exe",
+                        Some("standalone"),
+                        Some("23.1.0"),
+                    ),
+                ],
+            ),
+            nastroj(
+                "bun",
+                vec![inst(
+                    "b",
+                    r"C:\Users\X\.bun\bin\bun.exe",
+                    Some("standalone"),
+                    Some("1.1.0"),
+                )],
+            ),
+            nastroj(
+                "deno",
+                vec![inst(
+                    "d",
+                    r"C:\Users\X\.deno\bin\deno.exe",
+                    Some("standalone"),
+                    Some("2.0.0"),
+                )],
+            ),
+            nastroj(
+                "wsl",
+                vec![inst(
+                    "l",
+                    r"C:\Program Files\WSL\wsl.exe",
+                    Some("installer"),
+                    Some("2.3.24.0"),
+                )],
+            ),
         ];
         let p = |tid: &str, key: &str| {
             let t = tools.iter().find(|t| t.id == tid).unwrap();
@@ -5860,15 +5949,38 @@ mod tests {
             sestav_prikaz(&tools, t, i)
         };
         let nvm = p("node", "nv").unwrap();
-        assert_eq!(nvm.argv, s(&[&home.join("nvm.exe").to_string_lossy(), "install", "20.18.1"]));
+        assert_eq!(
+            nvm.argv,
+            s(&[
+                &home.join("nvm.exe").to_string_lossy(),
+                "install",
+                "20.18.1"
+            ])
+        );
         assert!(nvm.note.as_deref().unwrap().contains("nvm use 20.18.1"));
-        assert_eq!(p("node", "msi").unwrap().argv, s(&[w, "install", "--id", "OpenJS.NodeJS.LTS", "-e"]));
-        assert_eq!(p("node", "cur").unwrap().argv, s(&[w, "install", "--id", "OpenJS.NodeJS", "-e"]));
-        assert_eq!(p("bun", "b").unwrap().argv, s(&[r"C:\Users\X\.bun\bin\bun.exe", "upgrade"]));
-        assert_eq!(p("deno", "d").unwrap().argv, s(&[r"C:\Users\X\.deno\bin\deno.exe", "upgrade"]));
-        assert_eq!(p("wsl", "l").unwrap().argv, s(&[r"C:\Program Files\WSL\wsl.exe", "--update"]));
+        assert_eq!(
+            p("node", "msi").unwrap().argv,
+            s(&[w, "install", "--id", "OpenJS.NodeJS.LTS", "-e"])
+        );
+        assert_eq!(
+            p("node", "cur").unwrap().argv,
+            s(&[w, "install", "--id", "OpenJS.NodeJS", "-e"])
+        );
+        assert_eq!(
+            p("bun", "b").unwrap().argv,
+            s(&[r"C:\Users\X\.bun\bin\bun.exe", "upgrade"])
+        );
+        assert_eq!(
+            p("deno", "d").unwrap().argv,
+            s(&[r"C:\Users\X\.deno\bin\deno.exe", "upgrade"])
+        );
+        assert_eq!(
+            p("wsl", "l").unwrap().argv,
+            s(&[r"C:\Program Files\WSL\wsl.exe", "--update"])
+        );
         // Bez winget Node.js z instalátoru příkaz nemá (jen poznámku).
-        let bez_wingetu: Vec<DevTool> = tools.iter().filter(|t| t.id != "winget").cloned().collect();
+        let bez_wingetu: Vec<DevTool> =
+            tools.iter().filter(|t| t.id != "winget").cloned().collect();
         let t = bez_wingetu.iter().find(|t| t.id == "node").unwrap();
         assert_eq!(sestav_prikaz(&bez_wingetu, t, &t.installs[1]), None);
         let _ = std::fs::remove_dir_all(&home);
@@ -5878,40 +5990,91 @@ mod tests {
         t2[0].installs[0].path_pos = Some(3);
         let argv = s(&[w, "upgrade", "--id", "Git.Git", "-e"]);
         assert_eq!(zobraz_kratce(&t2, &argv), "winget upgrade --id Git.Git -e");
-        assert_eq!(zobraz_kratce(&tools, &argv), format!("{w} upgrade --id Git.Git -e"));
+        assert_eq!(
+            zobraz_kratce(&tools, &argv),
+            format!("{w} upgrade --id Git.Git -e")
+        );
         t2[0].installs[0].active = false;
         assert!(zobraz_kratce(&t2, &argv).starts_with(w));
         // pip: na PATH je Scripts\pip.exe, spouští se python.exe — `python`
         // na PATH může být jiný interpret, takže plná cesta.
         let py = r"C:\Python313\python.exe";
-        let mut pip = inst("pp", r"C:\Python313\Scripts\pip.exe", Some("installer"), Some("24.0"));
+        let mut pip = inst(
+            "pp",
+            r"C:\Python313\Scripts\pip.exe",
+            Some("installer"),
+            Some("24.0"),
+        );
         pip.exe = Some(PathBuf::from(py));
         pip.path_pos = Some(1);
         let t3 = vec![nastroj("pip", vec![pip])];
         let argv = s(&[py, "-m", "pip", "install", "--upgrade", "numpy"]);
         assert!(zobraz_kratce(&t3, &argv).starts_with(py));
 
-        assert_eq!(parse_github_tag(r#"{"tag_name":"bun-v1.1.38"}"#, "bun-v").as_deref(), Some("1.1.38"));
-        assert_eq!(parse_github_tag(r#"{"tag_name":"v2.1.4"}"#, "v").as_deref(), Some("2.1.4"));
-        assert_eq!(parse_github_tag(r#"{"tag_name":"2.3.26"}"#, "").as_deref(), Some("2.3.26"));
+        assert_eq!(
+            parse_github_tag(r#"{"tag_name":"bun-v1.1.38"}"#, "bun-v").as_deref(),
+            Some("1.1.38")
+        );
+        assert_eq!(
+            parse_github_tag(r#"{"tag_name":"v2.1.4"}"#, "v").as_deref(),
+            Some("2.1.4")
+        );
+        assert_eq!(
+            parse_github_tag(r#"{"tag_name":"2.3.26"}"#, "").as_deref(),
+            Some("2.3.26")
+        );
         assert_eq!(parse_github_tag(r#"{"tag_name":"nightly"}"#, ""), None);
     }
 
     #[test]
     fn winget_parovani_podle_aplikaci_a_funkci() {
         // CMake z MSI výrobce: winget ho zná pod jiným ID, než má katalog.
-        let mut i = inst("c", r"C:\Program Files\CMake\bin\cmake.exe", Some("installer"), Some("3.28.1"));
+        let mut i = inst(
+            "c",
+            r"C:\Program Files\CMake\bin\cmake.exe",
+            Some("installer"),
+            Some("3.28.1"),
+        );
         i.arp = Some(("CMake".into(), Some("3.28.1".into())));
-        let mut dlouhy = inst("l", r"C:\Program Files\LLVM\bin\clang.exe", Some("installer"), Some("18.1.8"));
-        dlouhy.arp = Some(("LLVM toolchain for Windows with a very long display name".into(), None));
+        let mut dlouhy = inst(
+            "l",
+            r"C:\Program Files\LLVM\bin\clang.exe",
+            Some("installer"),
+            Some("18.1.8"),
+        );
+        dlouhy.arp = Some((
+            "LLVM toolchain for Windows with a very long display name".into(),
+            None,
+        ));
         let tools = vec![nastroj("cmake", vec![i]), nastroj("llvm", vec![dlouhy])];
         let radky = vec![
-            WingetRadek { nazev: "CMake".into(), id: "KitwareInc.CMake".into(), verze: "3.28.1".into(), dostupna: Some("3.31.2".into()), zdroj: Some("winget".into()) },
-            WingetRadek { nazev: "LLVM toolchain for Windows with…".into(), id: "LLVMorg.LLVM".into(), verze: "18.1.8".into(), dostupna: None, zdroj: Some("winget".into()) },
-            WingetRadek { nazev: "CMake".into(), id: "ARP\\Machine\\X64\\{1}".into(), verze: "3.28.1".into(), dostupna: None, zdroj: None },
+            WingetRadek {
+                nazev: "CMake".into(),
+                id: "KitwareInc.CMake".into(),
+                verze: "3.28.1".into(),
+                dostupna: Some("3.31.2".into()),
+                zdroj: Some("winget".into()),
+            },
+            WingetRadek {
+                nazev: "LLVM toolchain for Windows with…".into(),
+                id: "LLVMorg.LLVM".into(),
+                verze: "18.1.8".into(),
+                dostupna: None,
+                zdroj: Some("winget".into()),
+            },
+            WingetRadek {
+                nazev: "CMake".into(),
+                id: "ARP\\Machine\\X64\\{1}".into(),
+                verze: "3.28.1".into(),
+                dostupna: None,
+                zdroj: None,
+            },
         ];
         let m = sparuj_winget(&tools, &radky);
-        assert_eq!(m[&("cmake".to_string(), "c".to_string())].id, "KitwareInc.CMake");
+        assert_eq!(
+            m[&("cmake".to_string(), "c".to_string())].id,
+            "KitwareInc.CMake"
+        );
         assert_eq!(m[&("llvm".to_string(), "l".to_string())].id, "LLVMorg.LLVM");
         assert!(jmeno_winget_sedi("Git", "git") && !jmeno_winget_sedi("Gi…", "Git for Windows"));
     }
@@ -6500,13 +6663,7 @@ mod tests {
         // Ručně napsaný řádek jde přes cmd.exe doslova (jako v terminálu,
         // včetně & a uvozovek) a v zadané složce.
         let slozka = std::env::temp_dir();
-        let id = spust_text(
-            r#"echo "a b"& cd& exit 5"#,
-            &slozka,
-            "test",
-            posli.clone(),
-        )
-        .unwrap();
+        let id = spust_text(r#"echo "a b"& cd& exit 5"#, &slozka, "test", posli.clone()).unwrap();
         let (radky, konec) = cekej_konec(&rx);
         assert_eq!((konec.run_id, konec.code), (id, Some(5)));
         assert!(radky.iter().any(|r| r.line == "\"a b\""), "{radky:?}");
@@ -6516,8 +6673,17 @@ mod tests {
             "{radky:?}"
         );
         // Víc řádků, NUL, prázdno, přes délku: odmítnout, nic nespustit.
-        for zly in ["echo a\r\necho b", "echo a\nb", "a\0b", "   ", &"x".repeat(MAX_DELKA_PRIKAZU + 1)] {
-            assert!(spust_text(zly, &slozka, "test", posli.clone()).is_err(), "{zly:?}");
+        for zly in [
+            "echo a\r\necho b",
+            "echo a\nb",
+            "a\0b",
+            "   ",
+            &"x".repeat(MAX_DELKA_PRIKAZU + 1),
+        ] {
+            assert!(
+                spust_text(zly, &slozka, "test", posli.clone()).is_err(),
+                "{zly:?}"
+            );
         }
 
         // Strop souběžných běhů.
@@ -6545,8 +6711,18 @@ mod tests {
         }
 
         // Související aktualizace souběžně ne, nesouvisející ano.
-        let set = |ids: &[&str]| ids.iter().map(|s| s.to_string()).collect::<HashSet<String>>();
-        let a = spust_konzoli(&argv, None, posli.clone(), set(&["rust", "cargo", "rustup"])).unwrap();
+        let set = |ids: &[&str]| {
+            ids.iter()
+                .map(|s| s.to_string())
+                .collect::<HashSet<String>>()
+        };
+        let a = spust_konzoli(
+            &argv,
+            None,
+            posli.clone(),
+            set(&["rust", "cargo", "rustup"]),
+        )
+        .unwrap();
         assert!(spust_konzoli(&argv, None, posli.clone(), set(&["cargo"])).is_err());
         let b = spust_konzoli(&argv, None, posli.clone(), set(&["git"])).unwrap();
         for id in [a, b] {
@@ -6562,7 +6738,13 @@ mod tests {
         // Ručně napsaný řádek nečeká na proces, který nechal běžet
         // (drží i zděděné roury) — konec s cmd, nejvýš 3 s na dočtení.
         let t = Instant::now();
-        let id = spust_text(r#"start /b "" ping -n 8 127.0.0.1 >nul 2>nul <nul"#, &slozka, "test", posli.clone()).unwrap();
+        let id = spust_text(
+            r#"start /b "" ping -n 8 127.0.0.1 >nul 2>nul <nul"#,
+            &slozka,
+            "test",
+            posli.clone(),
+        )
+        .unwrap();
         let (_, konec) = cekej_konec(&rx);
         assert_eq!(konec.run_id, id);
         assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
@@ -6626,7 +6808,12 @@ mod tests {
         let mut tools = vzorove_nastroje();
         tools.push(nastroj(
             "cargo",
-            vec![inst("cg", r"C:\Users\X\.cargo\bin\cargo.exe", Some("rustup"), Some("1.100.1"))],
+            vec![inst(
+                "cg",
+                r"C:\Users\X\.cargo\bin\cargo.exe",
+                Some("rustup"),
+                Some("1.100.1"),
+            )],
         ));
         let nic = Doplnky::default();
         let p = |tid: &str, key: &str, d: &Doplnky| {
@@ -6647,35 +6834,93 @@ mod tests {
         assert!(c.display.contains("upgrade --all"));
         // pip: jen zjištěné zastaralé balíčky, a jen platná jména.
         assert!(p("pip", "p", &nic).is_err(), "bez zjištění nic");
-        let d = Doplnky { pip: Some(vec![]), ..Default::default() };
+        let d = Doplnky {
+            pip: Some(vec![]),
+            ..Default::default()
+        };
         assert!(p("pip", "p", &d).unwrap_err().contains("aktuální"));
         let d = Doplnky {
-            pip: Some(vec!["requests".into(), "x & calc".into(), "--index-url".into()]),
+            pip: Some(vec![
+                "requests".into(),
+                "x & calc".into(),
+                "--index-url".into(),
+            ]),
             ..Default::default()
         };
         assert_eq!(
             argv("pip", "p", &d),
-            [r"C:\Python312\python.exe", "-m", "pip", "install", "--upgrade", "requests"]
+            [
+                r"C:\Python312\python.exe",
+                "-m",
+                "pip",
+                "install",
+                "--upgrade",
+                "requests"
+            ]
         );
         // cargo: s cargo-update jeden příkaz, jinak cargo install se jmény.
-        let d = Doplnky { cargo_update: true, ..Default::default() };
+        let d = Doplnky {
+            cargo_update: true,
+            ..Default::default()
+        };
         assert_eq!(argv("cargo", "cg", &d)[1..], ["install-update", "-a"]);
-        let d = Doplnky { cargo: vec!["ripgrep".into(), "bad;x".into()], ..Default::default() };
+        let d = Doplnky {
+            cargo: vec!["ripgrep".into(), "bad;x".into()],
+            ..Default::default()
+        };
         assert_eq!(argv("cargo", "cg", &d)[1..], ["install", "ripgrep"]);
         assert!(p("cargo", "cg", &nic).is_err());
         // .crates2.json: jen crates.io bez vlastních voleb.
         let host = format!("{}-pc-windows-msvc", std::env::consts::ARCH);
         let zaznam = |k: &str, req: &str, feat: &str, ndf: bool, prof: &str| {
-            format!(r#""{k}": {{"version_req": {req}, "bins": ["x.exe"], "features": [{feat}], "all_features": false, "no_default_features": {ndf}, "profile": "{prof}", "target": "{host}", "rustc": "rustc 1.83.0"}}"#)
+            format!(
+                r#""{k}": {{"version_req": {req}, "bins": ["x.exe"], "features": [{feat}], "all_features": false, "no_default_features": {ndf}, "profile": "{prof}", "target": "{host}", "rustc": "rustc 1.83.0"}}"#
+            )
         };
         let crates2 = format!(
             r#"{{"installs": {{{}, {}, {}, {}, {}, {}}}}}"#,
-            zaznam("ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)", "null", "", false, "release"),
-            zaznam("bat 0.24.0 (sparse+https://index.crates.io/)", "null", "", false, "release"),
-            zaznam("sqlx-cli 0.8.0 (registry+https://github.com/rust-lang/crates.io-index)", "null", r#""postgres""#, true, "release"),
-            zaznam("foo 1.2.0 (registry+https://github.com/rust-lang/crates.io-index)", r#""=1.2""#, "", false, "release"),
-            zaznam("dbg 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)", "null", "", false, "dev"),
-            zaznam("tauri-cli 2.0.0 (git+https://github.com/tauri-apps/tauri#abc)", "null", "", false, "release"),
+            zaznam(
+                "ripgrep 14.1.0 (registry+https://github.com/rust-lang/crates.io-index)",
+                "null",
+                "",
+                false,
+                "release"
+            ),
+            zaznam(
+                "bat 0.24.0 (sparse+https://index.crates.io/)",
+                "null",
+                "",
+                false,
+                "release"
+            ),
+            zaznam(
+                "sqlx-cli 0.8.0 (registry+https://github.com/rust-lang/crates.io-index)",
+                "null",
+                r#""postgres""#,
+                true,
+                "release"
+            ),
+            zaznam(
+                "foo 1.2.0 (registry+https://github.com/rust-lang/crates.io-index)",
+                r#""=1.2""#,
+                "",
+                false,
+                "release"
+            ),
+            zaznam(
+                "dbg 1.0.0 (registry+https://github.com/rust-lang/crates.io-index)",
+                "null",
+                "",
+                false,
+                "dev"
+            ),
+            zaznam(
+                "tauri-cli 2.0.0 (git+https://github.com/tauri-apps/tauri#abc)",
+                "null",
+                "",
+                false,
+                "release"
+            ),
         );
         assert_eq!(cargo_k_aktualizaci(&crates2).unwrap(), ["bat", "ripgrep"]);
         assert_eq!(cargo_k_aktualizaci("nesmysl"), None);
@@ -6688,9 +6933,12 @@ mod tests {
     fn obnova_po_prikazu_bere_souvisejici_nastroje() {
         let tools = vzorove_nastroje();
         let s = |ids: &[&str]| {
-            let mut v: Vec<String> = souvisejici(&tools, &ids.iter().map(|x| x.to_string()).collect::<Vec<_>>())
-                .into_iter()
-                .collect();
+            let mut v: Vec<String> = souvisejici(
+                &tools,
+                &ids.iter().map(|x| x.to_string()).collect::<Vec<_>>(),
+            )
+            .into_iter()
+            .collect();
             v.sort();
             v
         };

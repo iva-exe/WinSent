@@ -9,7 +9,7 @@
 	import MiniGraf from './MiniGraf.svelte';
 	import AppIcon from '$lib/AppIcon.svelte';
 	import { data, serie } from './data.svelte.js';
-	import { ikony, chciIkonu } from './ikony.svelte.js';
+	import { ikony, bezIkony, chciIkonu } from './ikony.svelte.js';
 	import { barvaZateze, bps, velikost, doba } from './pomoc.js';
 	import { zatezSystemu } from '$lib/sysload.js';
 	import { barvaBunky, fmtMem, fmtBps, ROZPOCET } from '$lib/barvy.js';
@@ -82,12 +82,18 @@
 			const a = m.get(key) ?? {
 				key,
 				name: p.app_name || p.name,
+				// První proces skupiny — z něj si AppIcon vezme záložní
+				// ikonu (PID) a u jediného procesu i systémovou (jméno).
+				pid: p.pid,
+				exe: p.name,
+				procesu: 0,
 				cpu: 0,
 				ram: 0,
 				disk: 0,
 				gpu: 0,
 				sys: 0
 			};
+			a.procesu += 1;
 			a.cpu += p.cpu_pct;
 			a.ram += p.ws_bytes;
 			a.disk += p.disk_r_bps + p.disk_w_bps;
@@ -247,7 +253,15 @@
 			{@const text = hodnotaZrouta(a)}
 			<li>
 				<button class="w-klik w-row" onclick={() => goto('/tasks?q=' + encodeURIComponent(a.name))}>
-					<AppIcon src={ikony[a.key]} name={a.name} size={15} />
+					<AppIcon
+						src={ikony[a.key]}
+						name={a.name}
+						size={15}
+						klic={a.key}
+						exe={a.procesu === 1 ? a.exe : ''}
+						pid={a.pid}
+						zaloha={!!bezIkony[a.key]}
+					/>
 					<span class="w-name">{a.name}</span>
 					<span class="w-mono" style:color={barvaZrouta(a, text)}>
 						{text}

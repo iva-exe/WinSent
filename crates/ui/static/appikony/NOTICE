@@ -1,0 +1,15 @@
+Winsent — přibalené ikony aplikací
+
+Tato složka obsahuje SVG ikony z projektu dashboard-icons
+(Copyright homarr-labs a přispěvatelé dashboard-icons), šířeného pod
+licencí Apache License 2.0 (viz LICENSE v této složce).
+
+Zdroj: https://github.com/homarr-labs/dashboard-icons/tree/a3b1928ca23eb004d33577c7473474aeb0d58bef/svg
+
+Změny: soubory jsou očištěné (bez deklarace XML, komentářů, metadat,
+titulků, skriptů, obslužných atributů a odkazů mimo soubor) a zmenšené
+o bílé znaky. Kresba je beze změny.
+
+Všechny názvy produktů, ochranné známky a registrované ochranné známky
+patří jejich vlastníkům. Ikony slouží jen k rozpoznání aplikace a
+neznamenají žádné doporučení ani spojení s jejich vlastníky.

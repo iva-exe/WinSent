@@ -204,6 +204,34 @@ fn signature_kind(pkg: &windows::ApplicationModel::Package) -> SignatureKind {
     }
 }
 
+/// Instalační složka balíčku podle plného jména
+/// (`Name_verze_arch_res_publisherId`) — jen když je balíček v systému
+/// opravdu zaregistrovaný (`GetPackagePathByFullName`). Pro cokoli
+/// jiného None. UI tím ověřuje, že AppxManifest.xml u .exe patří
+/// skutečnému balíčku a ne souboru, který někdo položil vedle .exe.
+pub fn package_path(full_name: &str) -> Option<String> {
+    use windows::core::{PCWSTR, PWSTR};
+    use windows::Win32::Foundation::ERROR_SUCCESS;
+    use windows::Win32::Storage::Packaging::Appx::GetPackagePathByFullName;
+    // Plné jméno balíčku má nejvýš 127 znaků a žádné oddělovače cesty.
+    if full_name.is_empty() || full_name.len() > 127 || full_name.contains(['\\', '/', ':', '\0']) {
+        return None;
+    }
+    let w: Vec<u16> = full_name.encode_utf16().chain(Some(0)).collect();
+    let mut buf = vec![0u16; 1024];
+    let mut len = buf.len() as u32;
+    // SAFETY: vstup je NUL-ukončený, `len` nese skutečnou délku bufferu;
+    // API do něj zapíše nejvýš `len` znaků včetně NUL.
+    let r = unsafe {
+        GetPackagePathByFullName(PCWSTR(w.as_ptr()), &mut len, Some(PWSTR(buf.as_mut_ptr())))
+    };
+    if r != ERROR_SUCCESS || len < 2 {
+        return None;
+    }
+    let n = (len as usize - 1).min(buf.len());
+    Some(String::from_utf16_lossy(&buf[..n])).filter(|s| !s.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,6 +265,14 @@ mod tests {
         ] {
             assert!(!is_system_family(f), "{f} součást Windows není");
         }
+    }
+
+    #[test]
+    fn cesta_balicku_jen_pro_platne_jmeno() {
+        assert_eq!(package_path(""), None);
+        assert_eq!(package_path(r"..\..\Users"), None);
+        assert_eq!(package_path(r"\\host\share"), None);
+        assert_eq!(package_path("Neexistuje_1.0.0.0_x64__abcdefghijklm"), None);
     }
 
     #[test]

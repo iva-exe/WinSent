@@ -46,8 +46,15 @@
 		return c.toDataURL();
 	}
 
+	// Klíče, ke kterým služba ikonu nemá (a `pid:` bez identity) — AppIcon
+	// pak řekne hostiteli o zálohu podle PID prvního spojení.
+	let bezIkony = $state({});
+
 	async function fetchIcon(key) {
-		if (key.startsWith('pid:')) return;
+		if (key.startsWith('pid:')) {
+			bezIkony[key] = true;
+			return;
+		}
 		const st = iconState.get(key) ?? 0;
 		if (st >= 6 || st === 'done') return;
 		iconState.set(key, st + 1);
@@ -56,6 +63,8 @@
 			if (icon) {
 				iconUrls[key] = rgbaToUrl(icon);
 				iconState.set(key, 'done');
+			} else {
+				bezIkony[key] = true;
 			}
 		} catch {
 			/* služba mimo — zkusí se příště */
@@ -239,7 +248,14 @@
 							class:active={selectedKey === r.identity_key}
 							onclick={() => (selectedKey = r.identity_key)}
 						>
-							<AppIcon src={iconUrls[r.identity_key]} name={r.app_name} size={20} />
+							<AppIcon
+								src={iconUrls[r.identity_key]}
+								name={r.app_name}
+								size={20}
+								klic={r.identity_key}
+								pid={r.conns?.[0]?.pid ?? 0}
+								zaloha={!!bezIkony[r.identity_key]}
+							/>
 							<span class="row-main">
 								<span class="row-title">{r.app_name}</span>
 								<span class="row-pub">{r.publisher ?? '—'}</span>
@@ -281,7 +297,14 @@
 					</div>
 				{:else}
 					<div class="d-head">
-						<AppIcon src={iconUrls[selected.identity_key]} name={selected.app_name} size={30} />
+						<AppIcon
+							src={iconUrls[selected.identity_key]}
+							name={selected.app_name}
+							size={30}
+							klic={selected.identity_key}
+							pid={selected.conns?.[0]?.pid ?? 0}
+							zaloha={!!bezIkony[selected.identity_key]}
+						/>
 						<div>
 							<h2>{selected.app_name}</h2>
 							<p class="d-sub">

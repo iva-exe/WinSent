@@ -192,7 +192,7 @@ fn enumeruj_appsfolder() -> Polozky {
         CoInitializeEx, CoTaskMemFree, CoUninitialize, COINIT_APARTMENTTHREADED,
     };
     use windows::Win32::UI::Shell::{
-        SHCreateItemFromParsingName, BHID_EnumItems, IEnumShellItems, IShellItem,
+        BHID_EnumItems, IEnumShellItems, IShellItem, SHCreateItemFromParsingName,
         SIGDN_DESKTOPABSOLUTEPARSING, SIGDN_NORMALDISPLAY,
     };
 
@@ -213,7 +213,9 @@ fn enumeruj_appsfolder() -> Polozky {
                         if en.Next(&mut davka, Some(&mut nacteno)).is_err() || nacteno == 0 {
                             break;
                         }
-                        let Some(polozka) = davka[0].take() else { break };
+                        let Some(polozka) = davka[0].take() else {
+                            break;
+                        };
                         let Ok(jmeno_w) = polozka.GetDisplayName(SIGDN_NORMALDISPLAY) else {
                             continue;
                         };
@@ -364,9 +366,16 @@ fn najdi_exe(identity_key: &str, display_name: &str) -> Option<PathBuf> {
             let stem = slova(&p.file_stem().unwrap_or_default().to_string_lossy());
             // Odinstalátory a pomocné nástroje spouštět NECHCEME —
             // kliknutí na aplikaci nesmí náhodou spustit odinstalaci.
-            if ["uninstall", "uninst", "unins000", "setup", "crashreport", "update"]
-                .iter()
-                .any(|z| stem.contains(z))
+            if [
+                "uninstall",
+                "uninst",
+                "unins000",
+                "setup",
+                "crashreport",
+                "update",
+            ]
+            .iter()
+            .any(|z| stem.contains(z))
             {
                 return;
             }
@@ -555,7 +564,19 @@ pub fn ikona_polozky(aumid: &str) -> Option<core_types::proc::IconData> {
                     px[3] = 255;
                 }
             }
-            Some(core_types::proc::IconData { w, h, rgba: buf })
+            // Položka bez vlastní ikony dostane od shellu generické
+            // „okýnko" Windows. To se počítá jako žádná ikona — UI pak
+            // sáhne po záložních zdrojích (lib/AppIcon.svelte) místo
+            // toho, aby kreslilo výchozí okno Windows.
+            let surova = win_sys::icon::IconRgba { w, h, rgba: buf };
+            if win_sys::icon::je_genericka(&surova) {
+                return None;
+            }
+            Some(core_types::proc::IconData {
+                w,
+                h,
+                rgba: surova.rgba,
+            })
         })();
         // RPC_E_CHANGED_MODE = vlákno už COM mělo v jiném režimu;
         // uvolňovat ho po sobě nesmíme.
@@ -613,7 +634,9 @@ mod tests {
         // hrách; nabídnout je ke spuštění znamená slíbit chybu.
         assert!(chybejici_cil(r"D:\hry\Neexistuje\hra.exe"));
         // AUMID balíčku není cesta a existencí souboru se neměří.
-        assert!(!chybejici_cil("Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"));
+        assert!(!chybejici_cil(
+            "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"
+        ));
         // Položka shellu (Ovládací panely) taky ne.
         assert!(!chybejici_cil("{21EC2020-3AEA-1069-A2DD-08002B30309D}"));
     }
@@ -627,4 +650,3 @@ mod tests {
         assert!((a.1, a.0.len(), a.0) < (b.1, b.0.len(), b.0));
     }
 }
-

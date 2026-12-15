@@ -8,11 +8,9 @@
 	import { goto } from '$app/navigation';
 	import AppIcon from '$lib/AppIcon.svelte';
 	import { data } from './data.svelte.js';
-	import { ikony, chciIkonu } from './ikony.svelte.js';
+	import { ikony, bezIkony, chciIkonu } from './ikony.svelte.js';
 	import { nacti as nactiPosledni, zapamatuj } from '$lib/recent.js';
-	import { Folder, File } from 'lucide-svelte';
-	import SymIkona from '$lib/SymIkona.svelte';
-	import { symbolSouboru } from '$lib/symboly.js';
+	import SouborIkona from '$lib/SouborIkona.svelte';
 	import { den, pred } from './pomoc.js';
 
 	// Rozměry přicházejí v jednotkách mřížky: šířka ve sloupcích,
@@ -181,13 +179,15 @@
 			<li>
 				<button class="w-klik w-row" onclick={() => otevri(it)} disabled={!!spousti} title={it.path || it.name}>
 					{#if it.kind === 'app'}
-						<AppIcon src={ikony[it.identity_key]} name={it.name} size={15} />
-					{:else if it.kind === 'dir'}
-						<Folder size={15} color="var(--warn)" />
-					{:else if symbolSouboru(it.name)}
-						<SymIkona src={symbolSouboru(it.name)} size={15} />
+						<AppIcon
+							src={ikony[it.identity_key]}
+							name={it.name}
+							size={15}
+							aumid={it.aumid}
+							zaloha={!it.identity_key || !!bezIkony[it.identity_key]}
+						/>
 					{:else}
-						<File size={15} color="var(--text-faint)" />
+						<SouborIkona cesta={it.path} jmeno={it.name} slozka={it.kind === 'dir'} size={15} />
 					{/if}
 					<span class="w-name">{it.name}</span>
 					<span class="w-sub">{it.sub}</span>

@@ -13,6 +13,7 @@
 	import DevIkona from '$lib/DevIkona.svelte';
 	import { symbolBalicku } from '$lib/symboly.js';
 	import SymIkona from '$lib/SymIkona.svelte';
+	import ZalozniIkona from '$lib/ZalozniIkona.svelte';
 	import DevSekce from '$lib/DevSekce.svelte';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
@@ -280,7 +281,7 @@
 												title="{u.package} v {u.manifest}{u.installed ? '' : ' — nenainstalováno, verze z manifestu'}{u.dev ? ' (dev)' : ''} · otevřít v záložce Projekty"
 												onclick={() => otevritProjekt(u)}
 											>
-												{#if symbolBalicku(u.package)}<SymIkona src={symbolBalicku(u.package)} size={12} mezera />{/if}{u.project_name}
+												{#if symbolBalicku(u.package)}<SymIkona src={symbolBalicku(u.package)} size={12} mezera />{:else}<ZalozniIkona jmeno="balik" size={12} mezera />{/if}{u.project_name}
 												{#if u.version}<span class="mono fw-v">{u.version}</span>{/if}
 											</button>
 										{/each}
@@ -358,7 +359,7 @@
 								{#each balicky as b, i (`${b.name}\u0000${i}`)}
 									<tr oncontextmenu={(e) => menuBalicku(e, b)}>
 										<td class="k-name">
-											{#if symbolBalicku(b.name, vybrany.tool_id)}<SymIkona src={symbolBalicku(b.name, vybrany.tool_id)} size={13} mezera />{/if}{b.name}
+											{#if symbolBalicku(b.name, vybrany.tool_id)}<SymIkona src={symbolBalicku(b.name, vybrany.tool_id)} size={13} mezera />{:else}<ZalozniIkona jmeno="balik" size={13} mezera />{/if}{b.name}
 										</td>
 										<td class="mono">{b.version ?? '—'}</td>
 										{#if vybrany.checked_ts}

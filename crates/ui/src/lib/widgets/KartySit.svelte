@@ -9,7 +9,7 @@
 	import AppIcon from '$lib/AppIcon.svelte';
 	import MiniGraf from './MiniGraf.svelte';
 	import { data, serie } from './data.svelte.js';
-	import { ikony, chciIkonu } from './ikony.svelte.js';
+	import { ikony, bezIkony, chciIkonu } from './ikony.svelte.js';
 	import { openMenu, akceKopirovat } from '$lib/itemmenu.svelte.js';
 	import { bps, pocet } from './pomoc.js';
 	// Signál na stupnici stránky Connection (dřív tu 70/40 proti tamním
@@ -122,7 +122,14 @@
 			{@const tx = bps(r.tx_bps)}
 			<li>
 				<button class="w-klik w-row" onclick={() => goto('/network?q=' + encodeURIComponent(r.app_name))}>
-					<AppIcon src={ikony[r.identity_key]} name={r.app_name} size={15} />
+					<AppIcon
+						src={ikony[r.identity_key]}
+						name={r.app_name}
+						size={15}
+						klic={r.identity_key}
+						pid={r.conns?.[0]?.pid ?? 0}
+						zaloha={!!bezIkony[r.identity_key]}
+					/>
 					<span class="w-name">{r.app_name}</span>
 					<span class="w-mono" style:color={barvaSmeru(rx, 'var(--net-down)')}>{rx}</span>
 					{#if velka}<span class="w-mono" style:color={barvaSmeru(tx, 'var(--net-up)')}>{tx}</span>{/if}

@@ -10,6 +10,10 @@ import { invoke } from '@tauri-apps/api/core';
 /// identity_key → data URL. Čte se přímo v šabloně.
 export const ikony = $state({});
 
+/// Klíče, ke kterým služba odpověděla „ikonu nemám" (nebo identitu
+/// nemají vůbec, `pid:`). AppIcon u nich smí požádat hostitele o zálohu.
+export const bezIkony = $state({});
+
 /// Kolikrát se o klíč už pokoušelo. Ikona, kterou služba nezná, se
 /// nemá zkoušet donekonečna při každém tiku.
 const pokusy = new Map();
@@ -25,7 +29,11 @@ function naUrl(icon) {
 
 /// Zajistí ikonu pro klíč. Volá se ze šablony při vykreslení řádku.
 export async function chciIkonu(key) {
-	if (!key || key.startsWith('pid:') || ikony[key]) return;
+	if (!key || ikony[key]) return;
+	if (key.startsWith('pid:')) {
+		bezIkony[key] = true;
+		return;
+	}
 	const st = pokusy.get(key) ?? 0;
 	if (st >= 3) return;
 	pokusy.set(key, st + 1);
@@ -34,6 +42,8 @@ export async function chciIkonu(key) {
 		if (icon) {
 			ikony[key] = naUrl(icon);
 			pokusy.set(key, 99);
+		} else {
+			bezIkony[key] = true;
 		}
 	} catch {
 		/* služba mimo — zkusí se při dalším vykreslení */

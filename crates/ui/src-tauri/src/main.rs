@@ -7,6 +7,7 @@ mod autostart;
 mod devtools;
 mod display;
 mod hotkey;
+mod ikony;
 mod launch;
 mod repair;
 mod roura;
@@ -175,11 +176,15 @@ fn query_app_map(identity_key: String) -> Result<Vec<core_types::proc::AppPathRo
 
 /// Spočítá velikosti cest (pomalé — async přes spawn_blocking Tauri).
 #[tauri::command]
-async fn compute_app_sizes(identity_key: String) -> Result<Vec<core_types::proc::AppPathRow>, String> {
+async fn compute_app_sizes(
+    identity_key: String,
+) -> Result<Vec<core_types::proc::AppPathRow>, String> {
     v_poolu(move || compute_app_sizes_blok(identity_key)).await?
 }
 
-fn compute_app_sizes_blok(identity_key: String) -> Result<Vec<core_types::proc::AppPathRow>, String> {
+fn compute_app_sizes_blok(
+    identity_key: String,
+) -> Result<Vec<core_types::proc::AppPathRow>, String> {
     roura::volej(|| ipc::client::compute_app_sizes(identity_key.clone())).map_err(|e| e.to_string())
 }
 
@@ -230,8 +235,6 @@ fn query_security() -> Result<core_types::proc::SecurityReport, String> {
     roura::volej(|| ipc::client::query_security()).map_err(|e| e.to_string())
 }
 
-
-
 /// Součty použití všech oprávnění za období (v9D) — jeden dotaz.
 #[tauri::command(async)]
 fn query_perm_use_totals(days: u32) -> Result<Vec<(String, String, i64)>, String> {
@@ -251,9 +254,6 @@ fn query_perm_use(app: String, capability: String, days: u32) -> Result<PermUseD
         .map(|(sessions, total_s)| PermUseDto { sessions, total_s })
         .map_err(|e| e.to_string())
 }
-
-
-
 
 /// Uloží textový záznam (incident nebo celý počítač) a vrátí cestu.
 ///
@@ -277,7 +277,11 @@ fn save_report_blok(name: String, text: String) -> Result<String, String> {
         .unwrap_or_else(|_| std::env::temp_dir());
     // Když složka Stažené soubory neexistuje (přesunutá knihovna),
     // spadne se do dočasné složky, ať se záznam neztratí.
-    let dir = if base.is_dir() { base } else { std::env::temp_dir() };
+    let dir = if base.is_dir() {
+        base
+    } else {
+        std::env::temp_dir()
+    };
     let path = dir.join(&name);
     std::fs::write(&path, text).map_err(|e| format!("nelze zapsat {}: {e}", path.display()))?;
     Ok(path.to_string_lossy().into_owned())
@@ -288,7 +292,6 @@ fn save_report_blok(name: String, text: String) -> Result<String, String> {
 fn query_crash_reports(limit: u32) -> Result<Vec<core_types::proc::CrashReportRow>, String> {
     roura::volej(|| ipc::client::query_crash_reports(limit)).map_err(|e| e.to_string())
 }
-
 
 /// Výpisy paměti k incidentu — čte je služba, protože do
 /// C:\Windows\Minidump a do cizích profilů uživatel nevidí.
@@ -383,15 +386,19 @@ fn build_file_index_blok(letter: char) -> Result<u64, String> {
 
 /// Hledání v MFT indexu.
 #[tauri::command]
-async fn search_files(letter: char,
+async fn search_files(
+    letter: char,
     query: String,
-    limit: u32) -> Result<Vec<core_types::proc::FileHit>, String> {
+    limit: u32,
+) -> Result<Vec<core_types::proc::FileHit>, String> {
     v_poolu(move || search_files_blok(letter, query, limit)).await?
 }
 
-fn search_files_blok(letter: char,
+fn search_files_blok(
+    letter: char,
     query: String,
-    limit: u32) -> Result<Vec<core_types::proc::FileHit>, String> {
+    limit: u32,
+) -> Result<Vec<core_types::proc::FileHit>, String> {
     roura::volej(|| ipc::client::search_files(letter, query.clone(), limit))
         .map_err(|e| e.to_string())
 }
@@ -561,7 +568,8 @@ fn delete_to_recycle_blok(plan_id: u64, owner: Option<isize>) -> Result<DeleteRe
     // Služba výsledek ověří sama (disk) a doplní k auditu i s tím, kolik
     // položek jde obnovit z koše. Když hlášení neprojde, smazané zůstává
     // smazané — jen historie ukáže „probíhá".
-    let _ = roura::volej(|| ipc::client::report_delete(audit_id, ok, v_kosi as u32, detail.clone()));
+    let _ =
+        roura::volej(|| ipc::client::report_delete(audit_id, ok, v_kosi as u32, detail.clone()));
     Ok(DeleteResult {
         ok,
         aborted,
@@ -595,7 +603,12 @@ fn popis_mazani(
     // Zmizelo, ale Windows o tom nic neohlásily — slibovat koš nejde.
     let neovereno = pryc - v_kosi - natrvalo;
     if zbylo == 0 && v_kosi == celkem {
-        return (true, false, v_kosi, format!("přesunuto do koše: {celkem} položek"));
+        return (
+            true,
+            false,
+            v_kosi,
+            format!("přesunuto do koše: {celkem} položek"),
+        );
     }
     let mut casti = Vec::new();
     if v_kosi > 0 {
@@ -638,7 +651,6 @@ fn plan_uninstall(identity_key: String) -> Result<PlanOrDeny, String> {
     })
     .map_err(|e| e.to_string())
 }
-
 
 /// T1 plán úklidu záznamu po programu, který na disku není (v10).
 #[tauri::command(async)]
@@ -812,7 +824,10 @@ fn find_duplicates_blok(root: String, min_size: u64) -> Result<Vec<(u64, Vec<Str
 fn quoted(p: &std::path::Path) -> String {
     let s = p.display().to_string();
     let tail = s.len() - s.trim_end_matches(char::from(92u8)).len();
-    format!("\"{s}{}\"", String::from_utf8(vec![92u8; tail]).unwrap_or_default())
+    format!(
+        "\"{s}{}\"",
+        String::from_utf8(vec![92u8; tail]).unwrap_or_default()
+    )
 }
 
 /// Otevře cestu v Průzkumníku (adresář přímo, soubor s /select).
@@ -950,7 +965,10 @@ fn search_web(query: String) -> Result<(), String> {
     if rc.0 as usize > 32 {
         Ok(())
     } else {
-        Err(format!("prohlížeč se nepodařilo otevřít (kód {})", rc.0 as usize))
+        Err(format!(
+            "prohlížeč se nepodařilo otevřít (kód {})",
+            rc.0 as usize
+        ))
     }
 }
 
@@ -987,6 +1005,8 @@ fn open_project_page(id: String) -> Result<(), String> {
         "pawnio-moduly" => "https://github.com/namazso/PawnIO.Modules/tree/0.2.11",
         // Ikony souborů a jazyků (MIT), přibalené ve static/symboly.
         "symbols" => "https://github.com/miguelsolorio/vscode-symbols",
+        // Ikony aplikací a her (Apache-2.0), přibalené ve static/appikony.
+        "dashboard-icons" => "https://github.com/homarr-labs/dashboard-icons",
         _ => return Err(format!("neznámý projekt: {id}")),
     };
 
@@ -1000,7 +1020,10 @@ fn open_project_page(id: String) -> Result<(), String> {
     if rc.0 as usize > 32 {
         Ok(())
     } else {
-        Err(format!("prohlížeč se nepodařilo otevřít (kód {})", rc.0 as usize))
+        Err(format!(
+            "prohlížeč se nepodařilo otevřít (kód {})",
+            rc.0 as usize
+        ))
     }
 }
 
@@ -1038,7 +1061,10 @@ fn open_settings_page(page: String) -> Result<(), String> {
     if rc.0 as usize > 32 {
         Ok(())
     } else {
-        Err(format!("Nastavení se nepodařilo otevřít (kód {})", rc.0 as usize))
+        Err(format!(
+            "Nastavení se nepodařilo otevřít (kód {})",
+            rc.0 as usize
+        ))
     }
 }
 
@@ -1166,6 +1192,21 @@ fn query_launchable_icon(aumid: String) -> Option<core_types::proc::IconData> {
     launch::ikona_polozky(&aumid)
 }
 
+/// Záložní ikona procesu, souboru nebo položky Startu, když ji služba nemá (src/ikony.rs):
+/// logo balíčku, DisplayIcon, zástupce ve Startu, nebo přibalená ikona
+/// značky s pojistkou podpisu / instalační složky. `null` = nic z toho;
+/// UI pak kreslí ikonu z lucide. `exe` = jméno image, které řádek čeká
+/// (pojistka proti recyklovanému PID).
+#[tauri::command]
+async fn query_fallback_icon(
+    pid: Option<u32>,
+    path: Option<String>,
+    aumid: Option<String>,
+    exe: Option<String>,
+) -> Result<Option<ikony::Zaloha>, String> {
+    v_poolu(move || ikony::zaloha(pid, path, aumid, exe)).await
+}
+
 /// Jaká zkratka vyvolává vyhledávací lištu.
 #[tauri::command(async)]
 fn get_spotlight_hotkey() -> String {
@@ -1247,7 +1288,11 @@ fn get_spotlight_enabled() -> bool {
 #[tauri::command(async)]
 fn set_spotlight_enabled(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
     hotkey::save_zapnuta(enabled)?;
-    let zapis = if enabled { hotkey::load() } else { String::new() };
+    let zapis = if enabled {
+        hotkey::load()
+    } else {
+        String::new()
+    };
     let vysledek = hotkey::set(&zapis);
     if !enabled {
         let h = app.clone();
@@ -1482,12 +1527,14 @@ fn overit_znovu(posledni: Option<&Overeni>, raw: &str, ted: std::time::Instant) 
 /// změna, o které má uživatel vědět.
 #[tauri::command]
 async fn check_update() -> UpdateInfo {
-    v_poolu(check_update_blok).await.unwrap_or_else(|e| UpdateInfo {
-        current: String::new(),
-        latest: String::new(),
-        available: false,
-        error: Some(e),
-    })
+    v_poolu(check_update_blok)
+        .await
+        .unwrap_or_else(|e| UpdateInfo {
+            current: String::new(),
+            latest: String::new(),
+            available: false,
+            error: Some(e),
+        })
 }
 
 fn check_update_blok() -> UpdateInfo {
@@ -1659,16 +1706,7 @@ fn launch_elevated(exe: &std::path::Path, args: &str) -> Result<(), String> {
     let params = HSTRING::from(args);
     // SAFETY: všechny řetězce žijí až za volání; ShellExecuteW vrací
     // pseudohandle, který se nezavírá.
-    let rc = unsafe {
-        ShellExecuteW(
-            None,
-            &verb,
-            &file,
-            &params,
-            None,
-            SW_SHOWNORMAL,
-        )
-    };
+    let rc = unsafe { ShellExecuteW(None, &verb, &file, &params, None, SW_SHOWNORMAL) };
     // Návratová hodnota ≤ 32 je chybový kód; 5 = uživatel odmítl UAC.
     let code = rc.0 as usize;
     match code {
@@ -1783,6 +1821,7 @@ fn main() {
             launch_app,
             query_launchables,
             query_launchable_icon,
+            query_fallback_icon,
             query_autostart,
             set_autostart,
             get_spotlight_hotkey,
@@ -1994,7 +2033,10 @@ mod tests {
         // Jedna se nevešla a uživatel potvrdil smazání natrvalo.
         let (ok, ab, kos, d) = popis_mazani(2, 0, &r(false, 1, 1));
         assert_eq!((ok, ab, kos), (true, false, 1));
-        assert!(d.contains("natrvalo 1") && !d.starts_with("přesunuto"), "{d}");
+        assert!(
+            d.contains("natrvalo 1") && !d.starts_with("přesunuto"),
+            "{d}"
+        );
 
         // Zrušeno na dotaz Windows, nic se nestalo.
         let (ok, ab, kos, d) = popis_mazani(1, 1, &r(true, 0, 0));
@@ -2004,7 +2046,10 @@ mod tests {
         // Zrušeno v půlce: jedna v koši, druhá zůstala.
         let (ok, ab, kos, d) = popis_mazani(2, 1, &r(true, 1, 0));
         assert_eq!((ok, ab, kos), (false, true, 1));
-        assert!(d.starts_with("zrušeno — ") && d.contains("zůstalo na místě 1"), "{d}");
+        assert!(
+            d.starts_with("zrušeno — ") && d.contains("zůstalo na místě 1"),
+            "{d}"
+        );
 
         // Počty z Windows se ořežou na to, co z disku opravdu zmizelo;
         // co zmizelo bez hlášení, koš neslibuje.
@@ -2014,10 +2059,7 @@ mod tests {
         assert_eq!((ok, kos), (true, 0));
         assert!(d.contains("bez potvrzení"), "{d}");
 
-        let chyba = Err(win_sys::Error::Win32 {
-            call: "x",
-            code: 5,
-        });
+        let chyba = Err(win_sys::Error::Win32 { call: "x", code: 5 });
         let (ok, ab, kos, d) = popis_mazani(1, 1, &chyba);
         assert_eq!((ok, ab, kos), (false, false, 0));
         assert!(d.starts_with("přesun do koše selhal"), "{d}");
@@ -2064,11 +2106,19 @@ mod tests {
     // taky začíná GUIDem známé složky.
     #[test]
     fn launchable_systemovy_jen_slozky_windows() {
-        assert!(launchable_systemovy(r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe"));
-        assert!(launchable_systemovy(r"{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}\odbcad32.exe"));
-        assert!(launchable_systemovy(r"{F38BF404-1D43-42F2-9305-67DE0B28FC23}\regedit.exe"));
+        assert!(launchable_systemovy(
+            r"{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\cmd.exe"
+        ));
+        assert!(launchable_systemovy(
+            r"{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}\odbcad32.exe"
+        ));
+        assert!(launchable_systemovy(
+            r"{F38BF404-1D43-42F2-9305-67DE0B28FC23}\regedit.exe"
+        ));
         let sysroot = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
-        assert!(launchable_systemovy(&format!(r"{sysroot}\System32\notepad.exe")));
+        assert!(launchable_systemovy(&format!(
+            r"{sysroot}\System32\notepad.exe"
+        )));
         for a in [
             r"{6D809377-6AF0-444B-8957-A3773F02200E}\Focusrite\Focusrite Control 2.exe",
             r"{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}\Git\cmd\git-gui.exe",

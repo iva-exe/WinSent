@@ -18,8 +18,7 @@
 		ExternalLink,
 		Copy,
 		FolderOpen,
-		ChevronDown,
-		Activity
+		ChevronDown
 	} from 'lucide-svelte';
 	import { goto } from '$app/navigation';
 	import DevSekce from '$lib/DevSekce.svelte';
@@ -27,6 +26,8 @@
 	import DevIkona from '$lib/DevIkona.svelte';
 	import { symbolSady, symbolBalicku, symbolSouboru } from '$lib/symboly.js';
 	import SymIkona from '$lib/SymIkona.svelte';
+	import ZalozniIkona from '$lib/ZalozniIkona.svelte';
+	import AppIcon from '$lib/AppIcon.svelte';
 	import DevStrom from '$lib/DevStrom.svelte';
 	import DevGitGraf from '$lib/DevGitGraf.svelte';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
@@ -639,7 +640,17 @@
 								{#each proc.list as p (p.pid)}
 									<li>
 										<button class="pr-row" title="Ukázat v Procesech" onclick={() => doProcesu(p)} oncontextmenu={(e) => menuProcesu(e, p)}>
-											<Activity size={14} />
+											<!-- Ikona procesu (node.exe, cargo.exe…) od hostitele;
+											     bez ní ikona aktivity jako dřív, nikdy prázdno. -->
+											<AppIcon
+												name={p.name}
+												size={14}
+												exe={p.name}
+												klic={p.identity_key}
+												pid={p.pid}
+												zaloha
+												typ="aktivita"
+											/>
 											<span class="pr-name">{p.name}</span>
 											<span class="mono pr-pid">{p.pid}</span>
 											<span class="pr-why" title={p.detail ?? ''}>
@@ -708,7 +719,7 @@
 												{@const st = STAV_MODULU[d.status] ?? STAV_MODULU.unknown}
 												<tr title={d.note ?? ''}>
 													<td class="md-n">
-														{#if symbolBalicku(d.name, m.manager ?? m.kind)}<SymIkona src={symbolBalicku(d.name, m.manager ?? m.kind)} size={13} mezera />{/if}{d.name}
+														{#if symbolBalicku(d.name, m.manager ?? m.kind)}<SymIkona src={symbolBalicku(d.name, m.manager ?? m.kind)} size={13} mezera />{:else}<ZalozniIkona jmeno="balik" size={13} mezera />{/if}{d.name}
 														{#if SEKCE[d.section]}<span class="md-sec">{SEKCE[d.section]}</span>{/if}
 													</td>
 													<td class="mono">{d.wanted ?? '—'}</td>
@@ -793,7 +804,7 @@
 											{#each b.items.slice(0, 60) as z, j (`${z.package}\u0000${z.id ?? ''}\u0000${j}`)}
 												<tr title={z.id ?? ''}>
 													<td class="md-n">
-														{#if symbolBalicku(z.package) ?? symbolSouboru(b.manifest)}<SymIkona src={symbolBalicku(z.package) ?? symbolSouboru(b.manifest)} size={13} mezera />{/if}{z.package}{#if z.direct}<span class="md-sec">přímá</span>{/if}
+														{#if symbolBalicku(z.package) ?? symbolSouboru(b.manifest)}<SymIkona src={symbolBalicku(z.package) ?? symbolSouboru(b.manifest)} size={13} mezera />{:else}<ZalozniIkona jmeno="balik" size={13} mezera />{/if}{z.package}{#if z.direct}<span class="md-sec">přímá</span>{/if}
 													</td>
 													<td><span class="sev {z.severity}">{ZAVAZNOST[z.severity] ?? z.severity}</span></td>
 													<td class="zd-title">{z.title}</td>
@@ -837,7 +848,7 @@
 											{#each b.items as z, j (`${z.name}\u0000${j}`)}
 												<tr>
 													<td class="md-n">
-														{#if symbolBalicku(z.name) ?? symbolSouboru(b.manifest)}<SymIkona src={symbolBalicku(z.name) ?? symbolSouboru(b.manifest)} size={13} mezera />{/if}{z.name}
+														{#if symbolBalicku(z.name) ?? symbolSouboru(b.manifest)}<SymIkona src={symbolBalicku(z.name) ?? symbolSouboru(b.manifest)} size={13} mezera />{:else}<ZalozniIkona jmeno="balik" size={13} mezera />{/if}{z.name}
 													</td>
 													<td class="mono">{z.current ?? '—'}</td>
 													<td class="mono">{z.wanted ?? '—'}</td>

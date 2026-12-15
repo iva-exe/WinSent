@@ -22,6 +22,7 @@
 	import SystemBadge from '$lib/SystemBadge.svelte';
 	import { prefs } from '$lib/prefs.svelte.js';
 	import AppIcon from '$lib/AppIcon.svelte';
+	import { cestaZPrikazu, plnaCesta } from '$lib/ikonyzaloha.js';
 
 	/// Kolik položek se v kartě ukáže před rozkliknutím (karty tak mají
 	/// jednotnou výšku a stránka se nesype dlouhými seznamy).
@@ -43,6 +44,9 @@
 
 	// Ikony aplikací (sdílená cache služby, klíč = identity_key).
 	let iconUrls = $state({});
+	// Klíče, ke kterým služba ikonu nemá — skupina si pak řekne hostiteli
+	// o zálohu podle .exe své první položky.
+	let bezIkony = $state({});
 	const iconState = new Map();
 	function rgbaToUrl(icon) {
 		const c = document.createElement('canvas');
@@ -66,6 +70,8 @@
 				if (icon) {
 					iconUrls[key] = rgbaToUrl(icon);
 					iconState.set(key, 'done');
+				} else {
+					bezIkony[key] = true;
 				}
 			} catch {
 				/* služba mimo */
@@ -96,6 +102,25 @@
 		shell: { label: 'Winlogon', icon: TriangleAlert }
 	};
 	const srcOf = (s) => sources[s] ?? { label: s, icon: Cog };
+
+	// Ikona skupiny bez aplikace (pojmenované podle zdroje) — podle zdroje,
+	// ať hlavička nikdy nezůstane bez ikony (lib/ZalozniIkona.svelte).
+	const TYP_ZDROJE = {
+		task: 'kalendar',
+		service: 'sluzba',
+		msix: 'balik',
+		folder_user: 'slozka',
+		folder_common: 'slozka',
+		shell: 'shield'
+	};
+	/// Plná cesta k .exe první položky skupiny, která nějakou má.
+	function cestaSkupiny(g) {
+		for (const i of g.items) {
+			const p = plnaCesta(i.exe_path ?? cestaZPrikazu(i.command));
+			if (p) return p;
+		}
+		return '';
+	}
 
 	// Bezpečnostní software (antivirus) služba zamyká stejně jako položky
 	// Windows — `system` + důvod (PLAN §5) — protože jeho vypnutí patří do
@@ -220,19 +245,7 @@
 	// exe_from_command: v uvozovkách do další uvozovky, jinak po první
 	// `.exe`. %VAR% se tu rozvinout nedá — taková cesta se do Průzkumníku
 	// neposílá (neexistuje), jen se z ní vezme jméno pro hledání.
-	function exeZPrikazu(cmd) {
-		const c = (cmd ?? '').trim();
-		let p;
-		if (c.startsWith('"')) {
-			const end = c.indexOf('"', 1);
-			p = end < 0 ? c.slice(1) : c.slice(1, end);
-		} else {
-			const at = c.toLowerCase().indexOf('.exe');
-			if (at < 0) return null;
-			p = c.slice(0, at + 4);
-		}
-		return p.toLowerCase().endsWith('.exe') ? p : null;
-	}
+	const exeZPrikazu = cestaZPrikazu;
 	function menuPolozka(e, i) {
 		const cesta = i.exe_path ?? exeZPrikazu(i.command);
 		const exe = (cesta ?? '').split(/[\\/]/).pop() ?? '';
@@ -380,7 +393,14 @@
 				{@const visible = open ? g.items : g.items.slice(0, COLLAPSED)}
 				<section class="card grp" class:collapsed={!open && g.items.length > COLLAPSED}>
 					<header class="g-head">
-						<AppIcon src={g.identity_key ? iconUrls[g.identity_key] : null} name={g.label} size={21} />
+						<AppIcon
+							src={g.identity_key ? iconUrls[g.identity_key] : null}
+							name={g.label}
+							size={21}
+							path={cestaSkupiny(g)}
+							zaloha={!g.identity_key || !!bezIkony[g.identity_key]}
+							typ={g.identity_key ? '' : (TYP_ZDROJE[g.items[0]?.source] ?? 'krabice')}
+						/>
 						<span class="g-name">{g.label}</span>
 						{#if skupinaWindows(g)}
 							<SystemBadge compact title="Součást Windows — Winsent ji nepřepíná" />

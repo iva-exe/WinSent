@@ -25,7 +25,16 @@ pub struct IconRgba {
 }
 
 /// Extrahuje ikonu binárky. None = nemá ikonu / nelze načíst.
+///
+/// Generická ikona Windows („okýnko“ pro .exe bez vlastní ikony) se
+/// počítá jako žádná ikona: v seznamu vypadá jako závada a schovala by
+/// lepší záložní zdroje (logo balíčku, DisplayIcon, zástupce, …), které
+/// volající zkouší až po None.
 pub fn extract(path: &str) -> Option<IconRgba> {
+    extract_raw(path).filter(|i| !je_genericka(i))
+}
+
+fn extract_raw(path: &str) -> Option<IconRgba> {
     // Samostatný .ico — hodně instalátorů (FabFilter, balenaEtcher,
     // League of Legends…) míří DisplayIconem právě sem. Není to PE
     // soubor, takže by resource cesta níž selhala.
@@ -268,7 +277,7 @@ pub fn extract_spec(spec: &str) -> Option<IconRgba> {
         }
         let result = icon_to_rgba(hicon);
         let _ = DestroyIcon(hicon);
-        result
+        result.filter(|i| !je_genericka(i))
     }
 }
 
@@ -374,5 +383,241 @@ unsafe fn cleanup(ii: &ICONINFO) {
     }
     if !ii.hbmMask.is_invalid() {
         let _ = DeleteObject(HGDIOBJ(ii.hbmMask.0));
+    }
+}
+
+// ── Generická ikona Windows ─────────────────────────────────────────
+//
+// Shell vrací pro .exe bez vlastní ikony (a služba v session 0 i pro
+// leccos dalšího) obecné „okýnko“ Windows. Na seznamu procesů pak
+// vypadá jako závada a hlavně zakryje lepší záložní zdroje. Pozná se
+// porovnáním s tou samou ikonou, jak ji systém sám vydává — ne podle
+// pevného otisku v kódu, ten by se rozešel s jinou verzí Windows.
+//
+// Porovnává se OTISK: průměry RGBA v mřížce 8×8. Je malý (256 B na
+// velikost, v cache jich bývá pár), nezávislý na drobnostech
+// převzorkování a dvě různé aplikace se v něm nesejdou.
+
+/// Otisk ikony — průměrné RGBA v mřížce 8×8 políček.
+pub type Otisk = [u8; 256];
+
+/// Otisk obrázku. None = rozměry neodpovídají datům.
+pub fn otisk(i: &IconRgba) -> Option<Otisk> {
+    let (w, h) = (i.w as usize, i.h as usize);
+    if w == 0 || h == 0 || i.rgba.len() < w * h * 4 {
+        return None;
+    }
+    let mut out = [0u8; 256];
+    for gy in 0..8 {
+        let y0 = gy * h / 8;
+        let y1 = ((gy + 1) * h / 8).max(y0 + 1).min(h);
+        for gx in 0..8 {
+            let x0 = gx * w / 8;
+            let x1 = ((gx + 1) * w / 8).max(x0 + 1).min(w);
+            let mut sum = [0u32; 4];
+            let mut n = 0u32;
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let p = (y * w + x) * 4;
+                    for (c, s) in sum.iter_mut().enumerate() {
+                        *s += i.rgba[p + c] as u32;
+                    }
+                    n += 1;
+                }
+            }
+            let o = (gy * 8 + gx) * 4;
+            for c in 0..4 {
+                out[o + c] = (sum[c] / n.max(1)) as u8;
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Jsou si dva otisky tak blízko, že jde o tutéž ikonu? Tolerance
+/// pokryje zaokrouhlení při jiném převzorkování; skutečně odlišná
+/// ikona se liší o desítky v mnoha políčkách.
+pub fn otisky_shodne(a: &Otisk, b: &Otisk) -> bool {
+    let mut soucet = 0u32;
+    let mut nejvic = 0u8;
+    for (x, y) in a.iter().zip(b.iter()) {
+        let d = x.abs_diff(*y);
+        soucet += d as u32;
+        nejvic = nejvic.max(d);
+    }
+    soucet / 256 <= 3 && nejvic <= 48
+}
+
+/// Je to generická ikona aplikace Windows (žádná skutečná ikona)?
+pub fn je_genericka(i: &IconRgba) -> bool {
+    let Some(o) = otisk(i) else {
+        return false;
+    };
+    genericke_otisky(i.w.max(i.h))
+        .iter()
+        .any(|g| otisky_shodne(&o, g))
+}
+
+/// Otisky generických ikon v dané velikosti — cache pro pár velikostí
+/// (32 ze služby, 48 ze shellu v UI). Malá a trvalá: drží jen otisky.
+fn genericke_otisky(hrana: u32) -> Vec<Otisk> {
+    use std::sync::{Mutex, OnceLock};
+    /// (hrana, otisky generických ikon v té velikosti)
+    type Cache = Mutex<Vec<(u32, Vec<Otisk>)>>;
+    static CACHE: OnceLock<Cache> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(Vec::new()));
+    if let Ok(c) = cache.lock() {
+        if let Some((_, v)) = c.iter().find(|(h, _)| *h == hrana) {
+            return v.clone();
+        }
+    }
+    let v: Vec<Otisk> = genericke_ikony(hrana).iter().filter_map(otisk).collect();
+    if let Ok(mut c) = cache.lock() {
+        // Velikostí je v praxi pár; pojistka proti růstu bez konce.
+        if c.len() >= 8 {
+            c.remove(0);
+        }
+        c.push((hrana, v.clone()));
+    }
+    v
+}
+
+/// Generické ikony, jak je vydává systém: „aplikace bez ikony“
+/// (SIID_APPLICATION — tu shell dává .exe bez vlastní ikony) a výchozí
+/// ikona okna (IDI_APPLICATION — tu mají okna bez ikony).
+pub(crate) fn genericke_ikony(hrana: u32) -> Vec<IconRgba> {
+    use windows::Win32::UI::Shell::{
+        SHDefExtractIconW, SHGetStockIconInfo, SHGSI_ICONLOCATION, SHSTOCKICONINFO,
+        SIID_APPLICATION,
+    };
+    use windows::Win32::UI::WindowsAndMessaging::{
+        LoadImageW, IDI_APPLICATION, IMAGE_ICON, LR_SHARED,
+    };
+    let hrana = hrana.clamp(16, 256);
+    let mut out = Vec::new();
+    // SAFETY: SHSTOCKICONINFO má nastavenou velikost; HICON ze
+    // SHDefExtractIcon uvolníme, sdílený HICON z LoadImage (LR_SHARED)
+    // se uvolňovat nesmí.
+    unsafe {
+        let mut info = SHSTOCKICONINFO {
+            cbSize: std::mem::size_of::<SHSTOCKICONINFO>() as u32,
+            ..Default::default()
+        };
+        if SHGetStockIconInfo(SIID_APPLICATION, SHGSI_ICONLOCATION, &mut info).is_ok() {
+            let mut hicon = HICON::default();
+            let hr = SHDefExtractIconW(
+                PCWSTR(info.szPath.as_ptr()),
+                info.iIcon,
+                0,
+                Some(&mut hicon),
+                None,
+                hrana,
+            );
+            if hr.is_ok() && !hicon.is_invalid() {
+                if let Some(i) = icon_to_rgba(hicon) {
+                    out.push(i);
+                }
+                let _ = DestroyIcon(hicon);
+            }
+        }
+        if let Ok(h) = LoadImageW(
+            None,
+            IDI_APPLICATION,
+            IMAGE_ICON,
+            hrana as i32,
+            hrana as i32,
+            LR_SHARED,
+        ) {
+            if let Some(i) = icon_to_rgba(HICON(h.0)) {
+                out.push(i);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn plna(w: u32, h: u32, px: [u8; 4]) -> IconRgba {
+        IconRgba {
+            w,
+            h,
+            rgba: px
+                .iter()
+                .copied()
+                .cycle()
+                .take((w * h * 4) as usize)
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn otisk_plne_barvy_je_ta_barva() {
+        let o = otisk(&plna(32, 32, [10, 20, 30, 255])).unwrap();
+        assert!(o.chunks_exact(4).all(|c| c == [10, 20, 30, 255]));
+        // Nesedící délka dat = žádný otisk, ne panika.
+        let vadna = IconRgba {
+            w: 4,
+            h: 4,
+            rgba: vec![0; 3],
+        };
+        assert!(otisk(&vadna).is_none());
+    }
+
+    #[test]
+    fn shoda_otisku_snese_sum_ale_ne_jinou_ikonu() {
+        let a = otisk(&plna(32, 32, [100, 100, 100, 255])).unwrap();
+        let b = otisk(&plna(48, 48, [101, 99, 100, 255])).unwrap();
+        let c = otisk(&plna(32, 32, [200, 40, 40, 255])).unwrap();
+        assert!(otisky_shodne(&a, &a));
+        assert!(otisky_shodne(&a, &b));
+        assert!(!otisky_shodne(&a, &c));
+    }
+
+    #[test]
+    fn genericka_ikona_se_pozna_a_skutecna_ne() {
+        // Samotná generická ikona systému se musí poznat v obou
+        // velikostech, ve kterých ikony chodí (služba 32, shell UI 48).
+        for hrana in [32, 48] {
+            let g = genericke_ikony(hrana);
+            assert!(!g.is_empty(), "systém nevydal generickou ikonu {hrana}");
+            assert!(g.iter().all(je_genericka));
+        }
+        // Skutečná ikona (Průzkumník) generická není.
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let explorer = extract_pe(&format!(r"{windir}\explorer.exe")).expect("ikona Průzkumníka");
+        assert!(!je_genericka(&explorer));
+        // Plná barva taky ne.
+        assert!(!je_genericka(&plna(32, 32, [200, 40, 40, 255])));
+    }
+
+    #[test]
+    fn exe_bez_ikony_nevraci_genericke_okynko() {
+        // Shell by pro .exe bez ikony vrátil „okýnko“; extract() ho musí
+        // zahodit. Hledá se systémové .exe, které ikonu v resource nemá.
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into());
+        let kandidati = [
+            "svchost.exe",
+            "smss.exe",
+            "csrss.exe",
+            "wininit.exe",
+            "lsass.exe",
+        ];
+        let Some(bez) = kandidati
+            .iter()
+            .map(|n| format!(r"{windir}\System32\{n}"))
+            .find(|p| std::path::Path::new(p).is_file() && extract_pe(p).is_none())
+        else {
+            return; // na tomhle systému mají všechny ikonu — nic k ověření
+        };
+        if let Some(raw) = extract_raw(&bez) {
+            assert!(
+                je_genericka(&raw),
+                "shell vrátil pro {bez} něco jiného než okýnko"
+            );
+        }
+        assert!(extract(&bez).is_none());
     }
 }

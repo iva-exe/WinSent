@@ -17,23 +17,9 @@
 	import { onMount } from 'svelte';
 	import {
 		Search,
-		Folder,
-		File,
 		Loader,
 		CornerDownLeft,
 		Clock,
-		Image,
-		Film,
-		Music,
-		FileArchive,
-		FileText,
-		FileSpreadsheet,
-		Presentation,
-		FileCode,
-		Terminal,
-		AppWindow,
-		Binary,
-		Database,
 		PackageX,
 		Play
 	} from 'lucide-svelte';
@@ -41,8 +27,7 @@
 	import SystemBadge from '$lib/SystemBadge.svelte';
 	import { isSystemApp, systemPathInfo, titulek } from '$lib/mandatory.js';
 	import { typSouboru } from '$lib/filetype.js';
-	import { symbolSouboru } from '$lib/symboly.js';
-	import SymIkona from '$lib/SymIkona.svelte';
+	import SouborIkona from '$lib/SouborIkona.svelte';
 	import { nacti as nactiPosledni, zapamatuj, zapomen, zapomenJednu } from '$lib/recent.js';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 
@@ -77,38 +62,6 @@
 	/// jdou první, ale nesmí vytlačit soubory z první obrazovky —
 	/// koho zajímají jen ony, přepne se filtrem a uvidí všechny.
 	const APPS_VE_VSEM = 6;
-
-	// ── Ikony ────────────────────────────────────────────────────────
-	const IKONY_TYPU = {
-		obrazek: Image,
-		video: Film,
-		zvuk: Music,
-		archiv: FileArchive,
-		dokument: FileText,
-		tabulka: FileSpreadsheet,
-		prezentace: Presentation,
-		kod: FileCode,
-		skript: Terminal,
-		program: AppWindow,
-		knihovna: Binary,
-		databaze: Database,
-		soubor: File
-	};
-	// Barvy jsou tlumené a je jich málo: v seznamu o padesáti řádcích
-	// dělá duha šum, ne informaci. Jde jen o to, aby šel obrázek od
-	// videa poznat periferním viděním.
-	const BARVY_TYPU = {
-		obrazek: 'var(--net-up)',
-		video: 'var(--net-up)',
-		zvuk: 'var(--net-down)',
-		archiv: 'var(--warn)',
-		tabulka: 'var(--ok)',
-		prezentace: 'var(--warn)',
-		kod: 'var(--net-down)',
-		skript: 'var(--net-down)',
-		program: 'var(--ok)',
-		databaze: 'var(--net-down)'
-	};
 
 	// ── Data od služby ───────────────────────────────────────────────
 	async function nacistSvazky() {
@@ -172,6 +125,10 @@
 	// jsou zrovna vidět. Načíst ikonu ke každé nainstalované aplikaci
 	// by při každém stisku klávesy znamenalo stovky dotazů přes pipe.
 	let iconUrls = $state({});
+	// Řádky, ke kterým ani služba, ani shell ikonu nedali — AppIcon pak
+	// zkusí zálohu hostitele (cesta z AUMID → DisplayIcon, zástupce,
+	// ikona značky) a nakonec monogram.
+	let bezIkony = $state({});
 	const iconState = new Map();
 
 	function rgbaToUrl(icon) {
@@ -199,6 +156,7 @@
 				icon = await invoke('query_launchable_icon', { aumid: it.aumid });
 			}
 			if (icon) iconUrls[it.key] = rgbaToUrl(icon);
+			else bezIkony[it.key] = true;
 		} catch {
 			// Nezapamatovat si neúspěch — příště to může vyjít.
 			iconState.delete(it.key);
@@ -968,7 +926,6 @@
 		<ul class="fs-list">
 			{#each vysledky as it, i (it.key)}
 				{@const bezi = pocetBehu(it)}
-				{@const typ = it.kind === 'file' ? typSouboru(it.name) : null}
 				<li>
 					<button
 						class="fs-row"
@@ -981,18 +938,15 @@
 					>
 						<span class="fs-ico">
 							{#if it.kind === 'app'}
-								<AppIcon src={iconUrls[it.key]} name={it.name} size={18} />
-							{:else if it.kind === 'dir'}
-								<Folder size={17} color="var(--warn)" />
-							{:else if symbolSouboru(it.name)}
-								<SymIkona src={symbolSouboru(it.name)} size={17} title={typ.popis} />
-							{:else}
-								{@const Ikona = IKONY_TYPU[typ.id]}
-								<Ikona
-									size={17}
-									color={BARVY_TYPU[typ.id] ?? 'var(--text-faint)'}
-									aria-label={typ.popis}
+								<AppIcon
+									src={iconUrls[it.key]}
+									name={it.name}
+									size={18}
+									aumid={it.aumid}
+									zaloha={!!bezIkony[it.key]}
 								/>
+							{:else}
+								<SouborIkona cesta={it.path} jmeno={it.name} slozka={it.kind === 'dir'} size={17} />
 							{/if}
 						</span>
 						<span class="fs-main">

@@ -13,6 +13,7 @@
 	import Sparkline from '$lib/Sparkline.svelte';
 	import Num from '$lib/Num.svelte';
 	import SystemBadge from '$lib/SystemBadge.svelte';
+	import AppIcon from '$lib/AppIcon.svelte';
 	import { isSystemApp } from '$lib/mandatory.js';
 	import { ukonceniProcesu, nejprisnejsi, VAROVANI_SLUZBA } from '$lib/procesy.js';
 	import {
@@ -382,6 +383,11 @@
 			sys_pct: zatezSystemu([cpu_pct, total > 0 ? (p.ws_bytes / total) * 100 : null]),
 			// Identita aplikace (v2). Historie ji nemá → fallback na jméno.
 			identity_key: p.identity_key ?? `name:${p.name}`,
+			// Surová identita (null u historie bez identit) — pro ikony.
+			// Náhradní `name:` klíč výš slouží jen seskupení; jako `klic`
+			// pro AppIcon by vypadal jako chráněný systémový proces a dal
+			// by systémovou ikonu i lsass.exe ze Stažených.
+			identita: p.identity_key ?? null,
 			app_name: p.app_name ?? p.name,
 			// '' místo null → řazení podle vydavatele funguje stringově.
 			publisher: p.publisher ?? '',
@@ -421,6 +427,7 @@
 			if (!g) {
 				g = {
 					key: p.identity_key,
+					identita: p.identita,
 					app_name: p.app_name,
 					publisher: p.publisher,
 					// Nejpřísnější třída ve skupině (pro ikonu zámku).
@@ -824,6 +831,11 @@
 	// Cache identity_key → data URL. Ikonu extrahuje služba z .exe na
 	// background vlákně; UI si ji vyžádá jednou a vykreslí na canvas.
 	let iconUrls = $state({});
+	// Klíče, ke kterým služba odpověděla „ikonu nemám" (třeba jen zatím).
+	// AppIcon pak smí požádat hostitele o zálohu — logo balíčku,
+	// DisplayIcon, zástupce, ikonu značky. Dorazí-li ikona od služby
+	// později, má přednost.
+	let bezIkony = $state({});
 	const iconState = new Map(); // key → 'pending' | 'done' | počet neúspěchů
 
 	function rgbaToUrl(icon) {
@@ -850,9 +862,11 @@
 			} else {
 				// worker ji ještě nedodělal → povolit další pokus
 				iconState.set(key, (typeof st === 'number' ? st : 0) + 1);
+				bezIkony[key] = true;
 			}
 		} catch {
 			iconState.set(key, (typeof st === 'number' ? st : 0) + 1);
+			bezIkony[key] = true;
 		}
 	}
 
@@ -1803,11 +1817,15 @@
 								</td>
 								<td class="t-name">
 									<span class="tw">
-										{#if iconUrls[g.key]}
-											<img class="app-icon" src={iconUrls[g.key]} alt="" />
-										{:else}
-											<span class="app-icon placeholder"></span>
-										{/if}
+										<AppIcon
+											src={iconUrls[g.key]}
+											name={g.app_name}
+											size={22}
+											klic={g.identita}
+											exe={single ? g.children[0].name : ''}
+											pid={histProcs ? 0 : (g.children[0]?.pid ?? 0)}
+											zaloha={!!bezIkony[g.key]}
+										/>
 										<span class="app-name" class:guess={g.confidence === 'guess'}>{g.app_name}</span>
 										<!-- Štítek i podle verdiktu ukončení: štítek a nabídka
 										     nesmí o téže skupině říkat každý něco jiného. -->
@@ -1877,11 +1895,15 @@
 								</td>
 								<td class="t-name">
 									<span class="tw">
-										{#if iconUrls[p.identity_key]}
-											<img class="app-icon" src={iconUrls[p.identity_key]} alt="" />
-										{:else}
-											<span class="app-icon placeholder"></span>
-										{/if}
+										<AppIcon
+											src={iconUrls[p.identity_key]}
+											name={p.name}
+											size={16}
+											klic={p.identita}
+											exe={p.name}
+											pid={histProcs ? 0 : p.pid}
+											zaloha={!!bezIkony[p.identity_key]}
+										/>
 										<span class="app-name">{p.name}</span>
 										{#if p.ukonceni?.windows}<SystemBadge compact title={NEUKONCOVAT} />{/if}
 										{#if p.protection === 'critical'}
@@ -2291,7 +2313,6 @@
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.tw .app-icon,
 	.tw .count,
 	.tw .caret,
 	.tw :global(.lock-ico),
@@ -2309,25 +2330,10 @@
 	.caret.open {
 		transform: rotate(90deg);
 	}
-	/* Ikona aplikace extrahovaná z .exe. */
-	.app-icon {
-		width: 16px;
-		height: 16px;
-		flex-shrink: 0;
-		object-fit: contain;
-		image-rendering: -webkit-optimize-contrast;
-	}
-	/* Řádek aplikace (jen seskupený) — o něco větší ikona i název. */
-	.grp .app-icon {
-		width: 22px;
-		height: 22px;
-	}
+	/* Řádek aplikace (jen seskupený) — o něco větší ikona (AppIcon
+	   size 22) i název. */
 	.grp .app-name {
 		font-size: 1.02rem;
-	}
-	.app-icon.placeholder {
-		border-radius: 3px;
-		background: var(--surface-hover);
 	}
 	.app-name {
 		font-weight: 500;

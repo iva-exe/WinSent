@@ -9,7 +9,8 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import AppIcon from '$lib/AppIcon.svelte';
 	import { data } from './data.svelte.js';
-	import { ikony, chciIkonu } from './ikony.svelte.js';
+	import { ikony, bezIkony, chciIkonu } from './ikony.svelte.js';
+	import { cestaZPrikazu, plnaCesta } from '$lib/ikonyzaloha.js';
 	import { ochranaRadky } from '$lib/protection.js';
 	import { skryte, jeSkryty, klicIncidentu } from '$lib/hidden.svelte.js';
 	import { pred, doba, pocet } from './pomoc.js';
@@ -265,7 +266,13 @@
 		     r.id, klíč each na něj nemá vliv. -->
 		{#each prepinatelne as r, ix (r.id + '#' + ix)}
 			<li class="w-row">
-				<AppIcon src={ikony[r.identity_key]} name={r.app_name || r.name} size={15} />
+				<AppIcon
+					src={ikony[r.identity_key]}
+					name={r.app_name || r.name}
+					size={15}
+					path={plnaCesta(cestaZPrikazu(r.command))}
+					zaloha={!r.identity_key || !!bezIkony[r.identity_key]}
+				/>
 				<span class="w-name" title={r.command}>{r.app_name || r.name}</span>
 				<span class="w-sub">{r.source}</span>
 				<button

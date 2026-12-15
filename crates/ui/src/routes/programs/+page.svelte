@@ -702,7 +702,14 @@
 								onclick={() => select(a)}
 								oncontextmenu={(e) => menuProgram(e, a, run)}
 							>
-								<AppIcon src={iconUrls[a.identity_key]} name={a.display_name} size={19} />
+								<!-- KB aktualizace ikonu nemají nikde — šipky obnovy
+								     řeknou víc než monogram „A". -->
+								<AppIcon
+									src={iconUrls[a.identity_key]}
+									name={a.display_name}
+									size={19}
+									typ={a.is_update ? 'aktualizace' : ''}
+								/>
 								<span class="row-main">
 									<span class="row-title">
 										{a.display_name}
@@ -745,7 +752,12 @@
 				{:else}
 					{@const ks = klas(selected)}
 					<div class="d-head">
-						<AppIcon src={iconUrls[selected.identity_key]} name={selected.display_name} size={30} />
+						<AppIcon
+							src={iconUrls[selected.identity_key]}
+							name={selected.display_name}
+							size={30}
+							typ={selected.is_update ? 'aktualizace' : ''}
+						/>
 						<div class="d-title">
 							<h2>
 								{selected.display_name}
