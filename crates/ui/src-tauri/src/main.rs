@@ -6,6 +6,7 @@
 mod autostart;
 mod devtools;
 mod display;
+mod geo;
 mod hotkey;
 mod ikony;
 mod launch;
@@ -398,6 +399,12 @@ fn query_net_detail(
 ) -> Result<Vec<core_types::proc::NetCilRow>, String> {
     roura::volej(|| ipc::client::query_net_detail(identity_key.clone(), from, to))
         .map_err(|e| e.to_string())
+}
+
+/// S kým teď mluví všechny aplikace (mapa v Network).
+#[tauri::command(async)]
+fn query_net_zive() -> Result<(u32, Vec<(String, core_types::proc::NetCilRow)>), String> {
+    roura::volej(ipc::client::query_net_zive).map_err(|e| e.to_string())
 }
 
 /// Aplikace, které od `from` něco stáhly nebo odeslaly.
@@ -1070,6 +1077,9 @@ fn open_project_page(id: String) -> Result<(), String> {
         "symbols" => "https://github.com/miguelsolorio/vscode-symbols",
         // Ikony aplikací a her (Apache-2.0), přibalené ve static/appikony.
         "dashboard-icons" => "https://github.com/homarr-labs/dashboard-icons",
+        // Země podle IP (PDDL) a tvar světa (public domain) pro mapu v Network.
+        "ip-location-db" => "https://github.com/sapics/ip-location-db",
+        "natural-earth" => "https://github.com/nvkelso/natural-earth-vector",
         _ => return Err(format!("neznámý projekt: {id}")),
     };
 
@@ -1923,6 +1933,8 @@ fn main() {
             query_top_history,
             query_net_history,
             query_net_detail,
+            query_net_zive,
+            geo::geo_zeme,
             query_net_apps,
             query_app_history,
             query_recent_apps,

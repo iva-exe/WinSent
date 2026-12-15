@@ -1266,7 +1266,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
         // je vlákno na pozadí — lookup umí blokovat sekundy a obslužné
         // vlákno pipe na něj nesmí čekat. `None` v cache = „zkoušeno,
         // jméno není" (běžné), ať se tatáž adresa nezkouší dokola.
-        type DnsCache = std::collections::HashMap<std::net::IpAddr, Option<String>>;
+        use crate::prehled::DnsCache;
         let dns_cache: Arc<std::sync::Mutex<DnsCache>> =
             Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
         let (dns_tx, dns_rx) = std::sync::mpsc::sync_channel::<std::net::IpAddr>(256);
@@ -1332,32 +1332,24 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         let mut cache = dns_cache.lock().expect("dns cache lock");
                         let rows = cile
                             .into_iter()
-                            .map(|c| {
-                                let ip: Option<std::net::IpAddr> = c.adresa.parse().ok();
-                                let jmeno = ip.and_then(|ip| match cache.get(&ip) {
-                                    Some(j) => j.clone(),
-                                    None => {
-                                        if collector_net::stoji_za_preklad(ip) {
-                                            let _ = dns_tx.try_send(ip);
-                                        } else {
-                                            cache.insert(ip, None);
-                                        }
-                                        None
-                                    }
-                                });
-                                core_types::proc::NetCilRow {
-                                    adresa: c.adresa,
-                                    jmeno,
-                                    port: c.port,
-                                    rx: c.rx,
-                                    tx: c.tx,
-                                }
-                            })
+                            .map(|c| crate::prehled::cil_se_jmenem(c, &mut cache, |ip| { let _ = dns_tx.try_send(ip); }))
                             .collect();
                         Response::NetDetail(rows)
                     }
                     Err(e) => historie_chyba(e),
                 }
+            }
+            Request::QueryNetZive => {
+                let (_, pamet) = sber_ipc.lock().expect("sber lock").pamet();
+                let (sekund, cile) = crate::prehled::zive(&pamet, unix_now());
+                let mut cache = dns_cache.lock().expect("dns cache lock");
+                let rows = cile
+                    .into_iter()
+                    .map(|(key, c)| {
+                        (key, crate::prehled::cil_se_jmenem(c, &mut cache, |ip| { let _ = dns_tx.try_send(ip); }))
+                    })
+                    .collect();
+                Response::NetZive(sekund, rows)
             }
             Request::QueryNetApps { from } => {
                 let (pamet_od, pamet) = sber_ipc.lock().expect("sber lock").pamet();

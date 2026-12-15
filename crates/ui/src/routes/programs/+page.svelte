@@ -23,14 +23,14 @@
 		ShieldCheck,
 		PackageX,
 		Eraser,
-		History,
-		FolderOpen
+		History
 	} from 'lucide-svelte';
 	import SystemBadge from '$lib/SystemBadge.svelte';
 	import { roleProSoubor, systemPathInfo, titulek } from '$lib/mandatory.js';
 	import { infoProgramu, odinstalace, patriWindows } from '$lib/programy.js';
 	import AppIcon from '$lib/AppIcon.svelte';
 	import NahledProcesu from '$lib/NahledProcesu.svelte';
+	import { prefs, setPref } from '$lib/prefs.svelte.js';
 
 	// Popisek štítku „součást Windows" v Programs — mluví o tom, co se
 	// tady s položkou dá dělat.
@@ -251,9 +251,9 @@
 		return new Date(ts * 1000).toLocaleDateString('cs-CZ');
 	}
 
-	// Pravý panel místo souborů ukazuje grafy zátěže programu
-	// (pravý klik → Náhled procesů).
-	let nahled = $state(false);
+	// Pravý panel místo souborů ukazuje grafy zátěže programu. Přepíná
+	// se vedle hledání, pravý klik → Náhled procesů přepínač zapne.
+	const nahled = $derived(prefs.programyNahled);
 	// identity_key → kdy naposledy běžel; jen posledních 24 hodin.
 	let nedavno = $state.raw(new Map());
 
@@ -279,8 +279,7 @@
 		}
 	}
 
-	async function select(a, graf = false) {
-		nahled = graf;
+	async function select(a) {
 		selected = a;
 		map = [];
 		try {
@@ -417,7 +416,10 @@
 					label: 'Náhled procesů',
 					icon: 'graf',
 					hint: run || nedavno.has(a.identity_key) ? '' : 'za 24 h neběžel',
-					run: () => select(a, true)
+					run: () => {
+						setPref('programyNahled', true);
+						select(a);
+					}
 				},
 				run
 					? {
@@ -674,6 +676,18 @@
 			<option value="date">dle instalace</option>
 			<option value="paths">dle počtu cest</option>
 		</select>
+		<button
+			class="prepni"
+			role="switch"
+			aria-checked={nahled}
+			aria-label="Náhled procesů místo souborů"
+			title="Co ukazuje pravý panel"
+			onclick={() => setPref('programyNahled', !nahled)}
+		>
+			<span class:zap={!nahled}>Soubory</span>
+			<span class="sw" class:on={nahled}><span class="knob"></span></span>
+			<span class:zap={nahled}>Náhled procesů</span>
+		</button>
 		<div class="filter">
 			<Search size={14} />
 			<input placeholder="hledat aplikaci…" bind:value={filter} />
@@ -850,9 +864,6 @@
 						{/if}
 					</div>
 					{#if nahled}
-						<button class="zpet" onclick={() => (nahled = false)}>
-							<FolderOpen size={14} /> Zpět na soubory
-						</button>
 						<NahledProcesu klic={selected.identity_key} />
 					{:else}
 					<!-- Co je program zač a proč tu případně chybí
@@ -1153,7 +1164,6 @@
 		font-size: var(--fs-sm);
 	}
 	.filter {
-		margin-left: auto;
 		display: flex;
 		align-items: center;
 		gap: 6px;
@@ -1602,23 +1612,51 @@
 		flex: none;
 		color: var(--text-faint);
 	}
-	.zpet {
+	.prepni {
+		margin-left: auto;
 		display: inline-flex;
 		align-items: center;
-		gap: 6px;
-		margin-bottom: 10px;
-		padding: 4px 10px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		background: var(--surface);
-		color: var(--text-dim);
+		gap: 8px;
+		padding: 4px 2px;
+		border: 0;
+		background: none;
+		color: var(--text-faint);
 		font: inherit;
 		font-size: var(--fs-sm);
+		white-space: nowrap;
 		cursor: pointer;
 	}
-	.zpet:hover {
+	.prepni:hover {
+		color: var(--text-dim);
+	}
+	.prepni .zap {
 		color: var(--text);
-		border-color: var(--border-strong);
+	}
+	.prepni span {
+		transition: color 180ms ease;
+	}
+	/* Bílý, ne zelený: obě strany jsou rovnocenné, nic se nezapíná. */
+	.prepni .sw {
+		position: relative;
+		flex: none;
+		width: 38px;
+		height: 21px;
+		border-radius: 999px;
+		border: 1px solid var(--border-strong);
+		background: var(--surface-hover);
+	}
+	.prepni .knob {
+		position: absolute;
+		top: 2px;
+		left: 2px;
+		width: 15px;
+		height: 15px;
+		border-radius: 50%;
+		background: var(--text);
+		transition: transform 200ms cubic-bezier(0.3, 0.8, 0.25, 1);
+	}
+	.prepni .sw.on .knob {
+		transform: translateX(17px);
 	}
 	.run-dot {
 		font-family: var(--font-mono);

@@ -178,7 +178,7 @@
 
 <div bind:this={obal}>
 	{#if chyba}<p class="dim">Historii programu nejde načíst: {chyba}</p>{/if}
-	<SadaGrafu {grafy} {osa} {ted} {pinned} vyska={70} onpin={(t) => (pinned = t)} />
+	<SadaGrafu {grafy} {osa} {ted} {pinned} vyska={96} onpin={(t) => (pinned = t)} />
 
 	<h3 class="label-tech">
 		// procesy {pinned == null ? 'právě teď' : new Date(pinned * 1000).toLocaleTimeString('cs-CZ')} ({radky.length})

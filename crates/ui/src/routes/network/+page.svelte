@@ -21,10 +21,14 @@
 		ArrowUpRight,
 		Ear,
 		ExternalLink,
+		List,
+		Globe,
 		Network as NetIcon
 	} from 'lucide-svelte';
 	import AppIcon from '$lib/AppIcon.svelte';
 	import SitGraf from '$lib/SitGraf.svelte';
+	import MapaSite from '$lib/MapaSite.svelte';
+	import { prefs, setPref } from '$lib/prefs.svelte.js';
 	import { fmtObjem } from '$lib/barvy.js';
 
 	let rows = $state([]);
@@ -271,6 +275,14 @@
 				<span class="rate up"><ArrowUp size={14} />{bps(totals.tx) ?? '—'}</span>
 			</span>
 		{/if}
+		<div class="seg" use:posuvne>
+			<button class:on={!prefs.sitMapa} onclick={() => setPref('sitMapa', false)}>
+				<List size={14} /> Seznam
+			</button>
+			<button class:on={prefs.sitMapa} onclick={() => setPref('sitMapa', true)}>
+				<Globe size={14} /> Mapa
+			</button>
+		</div>
 		<div class="filter">
 			<Search size={16} />
 			<input placeholder="hledat aplikaci, adresu, doménu…" bind:value={filter} />
@@ -284,6 +296,16 @@
 
 	{#if loadError}
 		<p class="empty">Nelze načíst spojení: {loadError}</p>
+	{:else if prefs.sitMapa}
+		<MapaSite
+			rows={shown}
+			ikony={iconUrls}
+			{bezIkony}
+			onaplikace={(key) => {
+				selectedKey = key;
+				setPref('sitMapa', false);
+			}}
+		/>
 	{:else}
 		<div class="cols">
 			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
@@ -459,8 +481,31 @@
 		font-weight: 600;
 		margin: 0;
 	}
-	.filter {
+	.seg {
 		margin-left: auto;
+		display: inline-flex;
+		padding: 2px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+	}
+	.seg button {
+		display: inline-flex;
+		align-items: center;
+		gap: 6px;
+		padding: 4px 11px;
+		border: 0;
+		border-radius: calc(var(--radius-sm) - 2px);
+		background: none;
+		color: var(--text-dim);
+		font: inherit;
+		font-size: var(--fs-sm);
+		cursor: pointer;
+	}
+	.seg button:hover,
+	.seg button.on {
+		color: var(--text);
+	}
+	.filter {
 		display: flex;
 		align-items: center;
 		gap: 6px;

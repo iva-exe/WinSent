@@ -16,6 +16,7 @@ export function posuvne(obal, { vyber = VYBER, druh = 'seg' } = {}) {
 	obal.appendChild(pruh);
 
 	let vybrana = null;
+	let naposled = '';
 
 	function srovnej() {
 		const el = obal.querySelector(vyber);
@@ -35,17 +36,24 @@ export function posuvne(obal, { vyber = VYBER, druh = 'seg' } = {}) {
 		}
 		if (!el) {
 			pruh.style.opacity = '0';
+			naposled = '';
 			return;
 		}
 		const o = obal.getBoundingClientRect();
 		const r = el.getBoundingClientRect();
+		const x = r.left - o.left - obal.clientLeft + obal.scrollLeft;
+		const y = r.top - o.top - obal.clientTop + obal.scrollTop;
+		// Na stejném místě se nesahá na nic. ResizeObserver se po novém
+		// pozorování ozve vždycky, hned v témže snímku — vypnutí přechodu
+		// by tu rozjetou animaci zrušilo a pozadí by skočilo.
+		const misto = [x, y, r.width, r.height].map(Math.round).join();
+		if (misto === naposled) return;
+		naposled = misto;
 		pruh.style.transition = animovat ? '' : 'none';
 		pruh.style.opacity = '1';
 		pruh.style.borderRadius = getComputedStyle(el).borderRadius;
 		pruh.style.width = `${r.width}px`;
 		pruh.style.height = `${r.height}px`;
-		const x = r.left - o.left - obal.clientLeft + obal.scrollLeft;
-		const y = r.top - o.top - obal.clientTop + obal.scrollTop;
 		pruh.style.transform = `translate(${x}px, ${y}px)`;
 	}
 

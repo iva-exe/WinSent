@@ -865,6 +865,30 @@
 				</button>
 			</span>
 		</div>
+		<div class="row">
+			<span class="row-main">
+				<span class="row-name">ip-location-db</span>
+				<span class="row-why">Tabulka zemí podle IP adresy (sapics) pro mapu v Network. Přibalená v aplikaci; hledá se v ní jen v počítači a adresy se nikam neposílají.</span>
+			</span>
+			<span class="row-act">
+				<span class="value-mono zdroj-stav">PDDL</span>
+				<button class="v-btn" onclick={() => otevriProjekt('ip-location-db')}>
+					<ExternalLink size={14} /> GitHub
+				</button>
+			</span>
+		</div>
+		<div class="row">
+			<span class="row-main">
+				<span class="row-name">Natural Earth</span>
+				<span class="row-why">Tvar světa na mapě v Network. Polohy měst jsou z OurAirports a databáze časových pásem tz, obojí taky volné dílo. Všechno přibalené.</span>
+			</span>
+			<span class="row-act">
+				<span class="value-mono zdroj-stav">public domain</span>
+				<button class="v-btn" onclick={() => otevriProjekt('natural-earth')}>
+					<ExternalLink size={14} /> GitHub
+				</button>
+			</span>
+		</div>
 		{#if zdrojeChyba}
 			<p class="row-err">{zdrojeChyba}</p>
 		{/if}

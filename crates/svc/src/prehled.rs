@@ -284,6 +284,67 @@ pub fn pridej_cile(cile: &mut Vec<Cil>, pamet: &[Kbelik], key: &str, from: i64, 
     cile.sort_by_key(|c| std::cmp::Reverse(c.rx + c.tx));
 }
 
+/// Protějšky všech aplikací za poslední úseky (mapa v Network). Vrací
+/// i délku v sekundách, aby z ní šla spočítat rychlost.
+pub fn zive(pamet: &[Kbelik], now: i64) -> (u32, Vec<(String, Cil)>) {
+    let od = now - now.rem_euclid(KROK_S) - 2 * KROK_S;
+    let mut m: HashMap<(&str, &str, u16), (u64, u64)> = HashMap::new();
+    for a in vyber(pamet, od, now).flat_map(|k| &k.sit) {
+        for c in &a.cile {
+            let e = m
+                .entry((&a.identity_key, &c.adresa, c.port))
+                .or_default();
+            e.0 += c.rx;
+            e.1 += c.tx;
+        }
+    }
+    let mut v: Vec<(String, Cil)> = m
+        .into_iter()
+        .map(|((key, adresa, port), (rx, tx))| {
+            let cil = Cil {
+                adresa: adresa.to_string(),
+                port,
+                rx,
+                tx,
+            };
+            (key.to_string(), cil)
+        })
+        .collect();
+    v.sort_by_key(|(_, c)| std::cmp::Reverse(c.rx + c.tx));
+    v.truncate(500);
+    ((now - od).max(1) as u32, v)
+}
+
+/// Jména adres z reverzního DNS; None = zkoušeno, jméno není.
+pub type DnsCache = HashMap<std::net::IpAddr, Option<String>>;
+
+/// Protějšek pro UI. Neznámou adresu dá přeložit na pozadí.
+pub fn cil_se_jmenem(
+    c: Cil,
+    cache: &mut DnsCache,
+    preloz: impl Fn(std::net::IpAddr),
+) -> core_types::proc::NetCilRow {
+    let ip: Option<std::net::IpAddr> = c.adresa.parse().ok();
+    let jmeno = ip.and_then(|ip| match cache.get(&ip) {
+        Some(j) => j.clone(),
+        None => {
+            if collector_net::stoji_za_preklad(ip) {
+                preloz(ip);
+            } else {
+                cache.insert(ip, None);
+            }
+            None
+        }
+    });
+    core_types::proc::NetCilRow {
+        adresa: c.adresa,
+        jmeno,
+        port: c.port,
+        rx: c.rx,
+        tx: c.tx,
+    }
+}
+
 /// Přidá k součtům aplikací z databáze ty z paměti.
 pub fn pridej_aplikace(apps: &mut Vec<NetAppDen>, pamet: &[Kbelik], from: i64) {
     let mut zname: HashSet<String> = apps.iter().map(|a| a.identity_key.clone()).collect();
@@ -329,6 +390,19 @@ mod tests {
             app_name: "X".into(),
             publisher: None,
         })
+    }
+
+    #[test]
+    fn zive_bere_jen_posledni_useky() {
+        let mut s = Sber::default();
+        for (t, rx) in [(1000, 100), (1010, 7), (1020, 5), (1030, 1)] {
+            s.posun(t);
+            s.pricti_sit(&[raw(1, "1.1.1.1", rx, 2)].into_iter().collect(), kdo);
+        }
+        let (sekund, v) = zive(&s.pamet().1, 1034);
+        assert_eq!(sekund, 24);
+        assert_eq!(v.len(), 1);
+        assert_eq!((v[0].0.as_str(), v[0].1.rx, v[0].1.tx), ("app:x", 13, 6));
     }
 
     #[test]

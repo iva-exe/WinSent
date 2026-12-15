@@ -30,6 +30,12 @@ const DEFAULTS = {
 	// z čísel.
 	nulaJakoPomlcka: false,
 
+	// Pravý panel v Programs: false = soubory, true = náhled procesů.
+	programyNahled: false,
+
+	// Network: false = seznam, true = mapa světa.
+	sitMapa: false,
+
 	// Sekce, které se v aplikaci neukazují (cesty jako '/network').
 	// Je to čistě zobrazení: nic se tím nevypíná, služba měří dál
 	// a data zůstávají — jen se to, co uživatel nepoužívá, neplete

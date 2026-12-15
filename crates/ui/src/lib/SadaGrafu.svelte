@@ -15,7 +15,7 @@
 		ted = null,
 		pinned = null,
 		markers = [],
-		vyska = 78,
+		vyska = 112,
 		onhover = () => {},
 		onpin = () => {},
 		onmarker = () => {},
@@ -81,7 +81,7 @@
 	{#each grafy as g, i (g.id)}
 		{@const posledni = i === grafy.length - 1}
 		<div class="pas">
-			<div class="popis label-tech" style:left="{osa.levo + 8}px">
+			<div class="popis label-tech" style:padding-left="{osa.levo}px">
 				<b>{g.nazev}</b>
 				{#if g.mode === 'net'}
 					<span class="down">{g.popisky?.[0] ?? '↓'} {fmtBps(cteni[i].a)}</span>
@@ -131,18 +131,12 @@
 		position: relative;
 	}
 	.pas + .pas {
-		border-top: 1px dotted var(--border);
+		margin-top: 10px;
 	}
 	.popis {
-		position: absolute;
-		top: 4px;
-		z-index: 1;
 		display: flex;
 		gap: 0.7rem;
-		padding: 0 5px;
-		border-radius: var(--radius-sm);
-		background: rgba(20, 21, 26, 0.7);
-		pointer-events: none;
+		line-height: 18px;
 		font-variant-numeric: tabular-nums;
 		text-transform: none;
 		letter-spacing: 0.02em;

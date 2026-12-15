@@ -33,7 +33,7 @@ $gates = if ($Only) { $Only } else { $all }
 
 # Brány v JavaScriptu. Generátor záznamu o počítači je JS, takže jeho
 # kontroly nejsou .exe a běží zvlášť (viz níž).
-$jsGates = if ($Only) { @() } else { @('crates\ui\tests\maskcheck.mjs', 'crates\ui\tests\reportcheck.mjs') }
+$jsGates = if ($Only) { @() } else { @('crates\ui\tests\maskcheck.mjs', 'crates\ui\tests\reportcheck.mjs', 'crates\ui\tests\sekcecheck.mjs', 'crates\ui\tests\mapacheck.mjs') }
 
 Write-Host "Winsent — brány ($($gates.Count + $jsGates.Count))" -ForegroundColor Cyan
 

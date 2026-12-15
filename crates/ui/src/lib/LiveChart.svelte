@@ -345,6 +345,16 @@
 		ctx.restore();
 	}
 
+	// Nulová čára: grafy v sadě stojí těsně pod sebou a bez ní není
+	// poznat, kde jeden končí.
+	function drawNula(uu) {
+		const { left, width } = uu.bbox;
+		const dpr = window.devicePixelRatio || 1;
+		const y = Math.round(uu.valToPos(0, 'y', true));
+		uu.ctx.fillStyle = 'rgba(255,255,255,0.32)';
+		uu.ctx.fillRect(left, y, width, dpr);
+	}
+
 	// Markery incidentů — kreslí se přímo do canvasu grafu (draw hook),
 	// takže drží pozici při pan/zoomu bez DOM overlaye.
 	function drawMarkers(uu) {
@@ -649,6 +659,7 @@
 						(uu) => {
 							drawGaps(uu);
 							if (sloupce) drawSloupce(uu);
+							if (vSade) drawNula(uu);
 							drawMarkers(uu);
 							positionPin();
 							const dpr = window.devicePixelRatio || 1;

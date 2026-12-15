@@ -827,6 +827,18 @@ pub fn query_net_detail(identity_key: String, from: i64, to: i64) -> Result<Vec<
     }
 }
 
+/// S kým teď mluví všechny aplikace: za kolik sekund a protějšky.
+pub fn query_net_zive() -> Result<(u32, Vec<(String, core_types::proc::NetCilRow)>), Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryNetZive)? {
+        Response::NetZive(s, r) => Ok((s, r)),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
 /// Aplikace, které od `from` něco stáhly nebo odeslaly.
 pub fn query_net_apps(from: i64) -> Result<Vec<core_types::proc::NetAppDen>, Error> {
     let mut stream = connect()?;
