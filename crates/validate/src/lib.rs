@@ -238,7 +238,13 @@ pub fn validate(action: &Action, ctx: &mut LiveContext) -> Verdict {
                     return Verdict::deny(why);
                 }
                 match dir_state(dir) {
-                    DirState::Missing | DirState::Empty => {}
+                    DirState::Missing => {}
+                    DirState::Empty if win_sys::fspath::spolecna_slozka(dir) => {
+                        return Verdict::deny(format!(
+                            "„{dir}“ není složka jednoho programu — nemaže se, ani když je prázdná"
+                        ))
+                    }
+                    DirState::Empty => {}
                     DirState::HasFiles => {
                         return Verdict::deny(format!(
                             "ve složce „{dir}“ pořád něco je — z registru se uklízí jen po programu, který na disku není"

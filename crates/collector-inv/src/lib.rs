@@ -240,6 +240,13 @@ pub fn scan() -> Vec<AppEntry> {
         registry_branches(app);
     }
 
+    // Pojistka pro všechny zdroje naráz: kořen disku ani společná složka
+    // nikdy není místo jednoho programu.
+    for app in apps.values_mut() {
+        app.paths
+            .retain(|p| p.role == "registry" || !win_sys::fspath::spolecna_slozka(&p.path));
+    }
+
     let mut list: Vec<AppEntry> = apps.into_values().collect();
     list.sort_by(|a, b| {
         a.display_name
@@ -615,14 +622,21 @@ fn role_of(path: &str) -> &'static str {
 
 /// Zredukuje seznam souborů na nejkratší pokrývající adresáře (max n).
 /// Tisíce MSI komponent → pár kořenů, se kterými se dá v UI pracovat.
+///
+/// Komponenta může místo souboru hlásit SLOŽKU (cesta končí „\"). Brát
+/// i u ní rodiče znamenalo, že z `D:\hry\` vyšel celý disk `D:\`
+/// a z `C:\Program Files\nodejs\` celé Program Files — a ty navíc
+/// jako kratší předpona spolkly skutečné složky programu.
 fn collapse_dirs(paths: Vec<String>, max: usize) -> Vec<String> {
     let mut dirs: Vec<String> = paths
         .iter()
-        .filter_map(|p| {
-            std::path::Path::new(p)
+        .filter_map(|p| match p.strip_suffix('\\') {
+            Some(slozka) => Some(slozka.to_lowercase()),
+            None => std::path::Path::new(p)
                 .parent()
-                .map(|d| d.to_string_lossy().to_lowercase())
+                .map(|d| d.to_string_lossy().to_lowercase()),
         })
+        .filter(|d| !win_sys::fspath::spolecna_slozka(d))
         .collect();
     dirs.sort();
     dirs.dedup();
@@ -697,6 +711,23 @@ mod tests {
         assert!(dirs.contains(&r"c:\other".to_string()));
         assert!(dirs.contains(&r"c:\program files\app\bin".to_string()));
         assert!(dirs.contains(&r"c:\program files\app\data".to_string()));
+    }
+
+    // AutoCAD Language Pack / Minecraft Launcher: ze složky v kořeni
+    // disku ani ze souboru přímo v něm nesmí vyjít celý disk.
+    #[test]
+    fn collapse_nikdy_neda_cely_disk() {
+        let paths = vec![
+            r"C:\Autodesk\".to_string(),
+            r"C:\stopa.txt".to_string(),
+            r"C:\Windows\System32\x.dll".to_string(),
+            r"C:\Program Files\nodejs\".to_string(),
+            r"C:\Program Files\nodejs\node.exe".to_string(),
+        ];
+        assert_eq!(
+            collapse_dirs(paths, 12),
+            vec![r"c:\autodesk".to_string(), r"c:\program files\nodejs".to_string()]
+        );
     }
 
     #[test]

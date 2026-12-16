@@ -57,6 +57,62 @@ pub fn short_path(path: &str) -> Option<String> {
     two_phase(|buf| unsafe { GetShortPathNameW(PCWSTR(w.as_ptr()), buf) })
 }
 
+/// Kořen disku nebo složka, kterou sdílí víc programů (Windows, System32,
+/// Program Files, profil, Dokumenty…)? Nikdy to není složka JEDNOHO
+/// programu, i když to o sobě v registru tvrdí: Blender má
+/// `InstallLocation` „D:\". Takový
+/// řádek by ukázal velikost celého disku a po odinstalaci by disk
+/// vypsal mezi zbytky po programu.
+///
+/// Nejednoznačná cesta (relativní, `/c:`, `..`) je taky `true` — když
+/// nevíme, kam vede, nepatří nikomu. Na disk se nesahá.
+pub fn spolecna_slozka(path: &str) -> bool {
+    let p = path.trim().trim_matches('"').replace('/', "\\");
+    let p = p.strip_prefix(r"\\?\").unwrap_or(&p).to_lowercase();
+    if let Some(sit) = p.strip_prefix(r"\\") {
+        // `\\server\sdílená` je kořen; níž už může být program.
+        return sit.split('\\').filter(|c| !c.is_empty()).count() <= 2;
+    }
+    let b = p.as_bytes();
+    if b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return true;
+    }
+    let casti: Vec<&str> = p[3..].split('\\').filter(|c| !c.is_empty()).collect();
+    if casti
+        .iter()
+        .any(|c| c.trim_end_matches(['.', ' ']).is_empty())
+    {
+        return true;
+    }
+    matches!(
+        casti.as_slice(),
+        [] | ["windows" | "program files" | "program files (x86)" | "programdata" | "users"]
+            | [
+                "windows",
+                "system32" | "syswow64" | "sysnative" | "fonts" | "winsxs" | "assembly" | "inf"
+                    | "help" | "shellnew" | "installer" | "temp"
+            ]
+            | ["windows", "winsxs", "manifests"]
+            | ["windows", "system32" | "syswow64", "drivers"]
+            | [
+                "program files" | "program files (x86)",
+                "common files" | "windowsapps"
+            ]
+            | ["users", _]
+            | [
+                "users",
+                _,
+                "appdata" | "desktop" | "documents" | "downloads" | "pictures" | "music"
+                    | "videos" | "onedrive"
+            ]
+            | ["users", _, "appdata", "local" | "locallow" | "roaming"]
+            | ["users", _, "appdata", "local", "programs" | "temp"]
+            | [.., "start menu"]
+            | [.., "start menu", "programs"]
+            | [.., "start menu", "programs", "startup"]
+    )
+}
+
 /// Co leží na jednom místě cesty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Odkaz {
@@ -108,6 +164,26 @@ pub fn tag_neodkazuje(tag: u32) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn spolecne_slozky_nejsou_slozka_programu() {
+        for p in [
+            "C:", r"C:\", "c:/", "/c:", r"\c:", r"\\?\C:\", r"C:\.", r"C:\Windows\..", "", ".",
+            "\"D:\\\"", r"C:\Windows\", r"c:\windows\system32", r"C:\Program Files",
+            r"C:\Program Files (x86)\Common Files", r"C:\ProgramData", r"C:\Users\Jana\",
+            r"C:\Users\Jana\AppData\Local\Programs", r"C:\Users\Jana\Documents",
+            r"C:\ProgramData\Microsoft\Windows\Start Menu\Programs\", r"\\server\data",
+        ] {
+            assert!(spolecna_slozka(p), "{p} je společná");
+        }
+        for p in [
+            r"C:\Program Files\Autodesk\AutoCAD 2021", r"D:\hry", "C:/Riot Games/League of Legends",
+            r"C:\Users\Jana\AppData\Local\Programs\App", r"C:\Autodesk\",
+            r"C:\Windows\UpdateAssistant", r"\\server\data\App",
+        ] {
+            assert!(!spolecna_slozka(p), "{p} patří programu");
+        }
+    }
 
     #[test]
     fn plna_dlouha_cesta() {

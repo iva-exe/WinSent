@@ -351,7 +351,12 @@ pub fn remaining(paths: &[String]) -> Vec<String> {
     paths
         .iter()
         // Registry větve se takhle kontrolovat nedají.
-        .filter(|p| !p.starts_with("HK") && std::path::Path::new(p).exists())
+        // Celý disk ani společná složka nejsou zbytek po programu.
+        .filter(|p| {
+            !p.starts_with("HK")
+                && !win_sys::fspath::spolecna_slozka(p)
+                && std::path::Path::new(p).exists()
+        })
         .cloned()
         .collect()
 }

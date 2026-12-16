@@ -89,7 +89,10 @@ pub fn leftovers(paths: &[String]) -> Vec<String> {
         .iter()
         .filter(|p| {
             // Registry větve se takhle kontrolovat nedají.
-            !p.starts_with("HK") && std::path::Path::new(p).exists()
+            // Celý disk ani společná složka nejsou zbytek po programu.
+            !p.starts_with("HK")
+                && !win_sys::fspath::spolecna_slozka(p)
+                && std::path::Path::new(p).exists()
         })
         .cloned()
         .collect()
@@ -119,11 +122,28 @@ mod tests {
             tmp.to_string_lossy().into_owned(),
             r"C:\neexistuje-xyz\a.txt".into(),
             r"HKLM\SOFTWARE\Neco".into(),
+            r"C:\".into(),
+            "C:".into(),
+            r"C:\Windows".into(),
         ];
         let left = leftovers(&paths);
         assert_eq!(left.len(), 1);
         assert!(left[0].contains("winsent-actor-app-test"));
         let _ = std::fs::remove_file(&tmp);
+    }
+
+    // Úklid prázdných složek fyzicky neumí smazat soubor.
+    #[test]
+    fn smazat_jde_jen_prazdna_slozka() {
+        let d = std::env::temp_dir().join(format!("winsent-prazdna-{}", std::process::id()));
+        std::fs::create_dir_all(d.join(r"a\b")).expect("složky");
+        let f = d.join(r"a\soubor.txt");
+        std::fs::write(&f, b"x").expect("zapsat");
+        assert!(smaz_prazdnou(&d).is_err());
+        assert!(f.exists(), "soubor musí přežít");
+        std::fs::remove_file(&f).expect("uklidit");
+        smaz_prazdnou(&d).expect("prázdná jde");
+        assert!(!d.exists());
     }
 
     // Neexistující aplikace: ověření hlásí „už není" (nic k odinstalaci).
@@ -171,6 +191,20 @@ pub fn purge_plan(action: &Action) -> Vec<PlanStep> {
     steps
 }
 
+/// Odstraní složku, ve které nejsou žádné soubory. Záměrně jen přes
+/// `remove_dir`: Windows neprázdnou složku odmítnou, takže se tudy soubor
+/// nedá smazat, ani kdyby všechny kontroly předtím selhaly.
+fn smaz_prazdnou(dir: &std::path::Path) -> std::io::Result<()> {
+    for e in std::fs::read_dir(dir)? {
+        let e = e?;
+        // Odkaz (junction) není `is_dir` — nesleduje se a složka zůstane.
+        if e.file_type()?.is_dir() {
+            smaz_prazdnou(&e.path())?;
+        }
+    }
+    std::fs::remove_dir(dir)
+}
+
 /// Provedení úklidu. Volá se JEN po `Verdict::Allow`, takže existenci
 /// a prázdnost už někdo ověřil — přesto se prázdnost testuje ještě
 /// jednou těsně před smazáním: mezi verdiktem a zápisem může uběhnout
@@ -191,7 +225,7 @@ pub fn purge_execute(action: &Action) -> (bool, String) {
     for d in &g.dirs {
         match validate::dir_state(d) {
             validate::DirState::Missing => {}
-            validate::DirState::Empty => match std::fs::remove_dir_all(d) {
+            validate::DirState::Empty => match smaz_prazdnou(std::path::Path::new(d)) {
                 Ok(()) => done.push(format!("složka {d}")),
                 Err(e) => return (false, format!("složku {d} nejde odstranit: {e}")),
             },
