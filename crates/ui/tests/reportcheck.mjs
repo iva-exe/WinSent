@@ -48,7 +48,12 @@ const SLUZBA = {
 		{ source: 'run_user', name: 'Sync', command: 'C:\\x\\sync.exe --token abc123XYZ --password=tajne1 https://jan:tajne2@example.cz/?api_key=tajne3 jan.novak@example.cz', enabled: true, system: false },
 		{ source: 'run_user', name: 'Roblox for jnovak', command: 'C:\\Users\\Jan Novak\\Desktop\\Klient Acme\\web\\run.exe on NOVAK-PC', enabled: true, system: false }
 	],
+	query_apps: [
+		{ display_name: 'Nastroj', publisher: 'Firma s.r.o. <jan.novak@example.cz>' },
+		{ display_name: 'Prehravac pro uzivatele Jan Novak', publisher: '' }
+	],
 	query_audit: [
+		{ ts: now, action: 'purge_ghost', target: 'app:hra', class: 'T1', verdict: 'deny', deny_reason: 'odinstalátor na disku je (D:\\steam\\steam.exe) — použij Odinstalovat' },
 		{ ts: now, action: 'delete', target: 'D:\\Fotky\\Jana u more\\img1.jpg', class: 'T1', verdict: 'deny', deny_reason: 'nejde smazat D:\\Fotky\\Jana u more\\img1.jpg' }
 	],
 	check_devtool_updates: {
@@ -178,7 +183,7 @@ const KONTROLY = [
 			const telo = plny.slice(plny.indexOf('Maskování je automatické'));
 			const unik = [
 				/novak/i, /89[.-]102[.-]33/, /192\.168\.1/, /telefon|jany/i, /abc123|tajne/, /jan:/,
-				/acme/i, /fotky|more/i, /vetev/, /img1/
+				/jan\.n|uzivatele jan/i, /acme/i, /fotky|more/i, /vetev/, /img1/
 			].filter((r) => r.test(telo));
 			if (unik.length) console.log('          uniklo: ' + unik.join(' '));
 			return unik.length === 0;
@@ -194,6 +199,7 @@ const KONTROLY = [
 			/Cloudflare \(servery/.test(plny) &&
 			/Místní síť/.test(plny)
 	],
+	['zásahy: program zůstane, mazaný soubor ne', () => /je \(D:\\steam\\steam\.exe\) — použij/.test(plny) && /delete .*D:\\…\\\*\.jpg/.test(plny)],
 	['spojení: ze serveru jen doména', () => /established\s+example\.cz/.test(plny)],
 	['nejnáročnější: podíl, průměr a špička', () => /Prohlizec\s+100 %\s+60\.0 %\s+70\.0 %/.test(plny)],
 	[

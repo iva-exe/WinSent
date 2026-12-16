@@ -112,6 +112,8 @@ const NEPROFILY = ['all users', 'default user', 'default', 'public', 'desktop.in
 // reportText ze seznamu účtů — jinak nejde poznat, kde jméno s mezerou
 // končí a kde začíná zbytek věty.
 let profilyStroje = [];
+// Poslední průchod (bezJmen) se jmény z tohohle stroje; plní reportText.
+let maska = (t) => t;
 
 // Nahradí jméno profilové složky, ať už obsahuje mezery, nebo ne.
 //
@@ -318,8 +320,12 @@ function gb(b) {
 	return b == null ? '—' : `${(b / 1e9).toFixed(1)} GB`;
 }
 
+/// Maskuje se dřív, než se ořízne: z useknutého „<hello@balena." ani
+/// z půlky jména už závěrečný průchod nic nepozná.
 function pad(s, n) {
-	return String(s ?? '').padEnd(n).slice(0, n);
+	let t = String(s ?? '');
+	if (t.length > n) t = maska(t);
+	return t.padEnd(n).slice(0, n);
 }
 
 // U služeb se „zapnuto" četlo jako „běží". Typ spuštění a aktuální stav
@@ -597,6 +603,8 @@ export function reportText(d) {
 		.filter((n) => typeof n === 'string' && n.trim())
 		.map((n) => n.trim().toLowerCase())
 		.sort((a, b) => b.length - a.length);
+	const [pocitac, ...dalsi] = d.ident?.jmena ?? [];
+	maska = (t) => bezJmen(t, [...profilyStroje, ...dalsi], pocitac);
 
 	const L = [];
 	const H = (t) => {
@@ -1454,7 +1462,8 @@ export function reportText(d) {
 		const real = d.audit.filter((a) => !PROBES.has(a.action));
 		const probes = d.audit.length - real.length;
 		// Co uživatel mazal, jsou jména jeho souborů.
-		const cil = (a) => (a.action === 'startup_toggle' ? clean : kratkaCesta);
+		const BEZ_SOUBORU = new Set(['startup_toggle', 'uninstall', 'purge_ghost', 'kill']);
+		const cil = (a) => (BEZ_SOUBORU.has(a.action) ? clean : kratkaCesta);
 		H(`ZÁSAHY DO SYSTÉMU (${real.length})`);
 		if (probes) {
 			L.push(`(skryto ${probes} zkušebních volání z vlastních kontrol — nic neprovádějí)`);
@@ -1577,6 +1586,5 @@ export function reportText(d) {
 	L.push(SEP);
 	L.push('Vygeneroval Winsent. Všechny údaje pocházejí z tohoto počítače');
 	L.push('a nic se nikam neodesílá — co se souborem bude dál, je na tobě.');
-	const [pocitac, ...dalsi] = d.ident?.jmena ?? [];
-	return bezJmen(L.join('\n'), [...profilyStroje, ...dalsi], pocitac);
+	return maska(L.join('\n'));
 }
