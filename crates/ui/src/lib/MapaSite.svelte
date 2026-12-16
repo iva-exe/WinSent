@@ -20,6 +20,8 @@
 		VYSKA,
 		promitni,
 		letisteZeJmena,
+		jmenoZeme,
+		jmenoMesta,
 		anycast,
 		naInternetu,
 		polohaPocitace,
@@ -53,22 +55,6 @@
 		(vyska - VYSKA * k) / 2 + posun[1]
 	]);
 	const naObraz = ([x, y]) => [x * k + kraj[0], y * k + kraj[1]];
-
-	const jmenaZemi = new Intl.DisplayNames(['cs'], { type: 'region' });
-	const jmenoZeme = (cc) => {
-		try {
-			return jmenaZemi.of(cc);
-		} catch {
-			return cc;
-		}
-	};
-	const CESKY = {
-		Prague: 'Praha', Vienna: 'Vídeň', Warsaw: 'Varšava', Munich: 'Mnichov', Paris: 'Paříž',
-		London: 'Londýn', Milan: 'Milán', Rome: 'Řím', Zurich: 'Curych', Copenhagen: 'Kodaň',
-		Brussels: 'Brusel', Budapest: 'Budapešť', Bucharest: 'Bukurešť', Lisbon: 'Lisabon',
-		Athens: 'Atény', Moscow: 'Moskva', Singapore: 'Singapur', Tokyo: 'Tokio',
-		'Frankfurt am Main': 'Frankfurt', Geneva: 'Ženeva', Krakow: 'Krakov', Kraków: 'Krakov'
-	};
 
 	async function nacti() {
 		if (document.hidden) return;
@@ -150,7 +136,7 @@
 			return {
 				id: `${cc}/${mesto}`,
 				cc,
-				jmeno: CESKY[mesto] ?? mesto,
+				jmeno: jmenoMesta(mesto),
 				pozn: jmenoZeme(cc),
 				bod: promitni(lon, lat)
 			};

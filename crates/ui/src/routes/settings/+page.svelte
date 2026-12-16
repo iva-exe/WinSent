@@ -156,7 +156,11 @@
 		pcState = 'busy';
 		pcStep = 'začínám';
 		try {
-			const data = await gatherAll(invoke, (s) => (pcStep = s));
+			const { letiste } = (await import('$lib/mapa-data.json')).default;
+			const data = await gatherAll(invoke, (s) => (pcStep = s), {
+				devtools: prefs.devtoolsPovoleno,
+				letiste
+			});
 			const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
 			pcStep = 'skládám soubor';
 			const name = `winsent-pocitac-${stamp}.txt`;
@@ -902,7 +906,8 @@
 				<span class="row-name">Stáhnout záznam</span>
 				<span class="row-why">
 					Kompletní stav počítače a záznamy za 24 h do textového souboru — k analýze
-					člověkem i modelem.
+					člověkem i modelem. Včetně přenosů, zemí serverů a (když je sekce zapnutá)
+					vývojářských nástrojů.
 				</span>
 			</span>
 			<span class="row-act">
@@ -918,8 +923,9 @@
 		<p class="row-why priv">
 			<ShieldCheck size={14} />
 			<span>
-				Bez obsahu disku: žádné seznamy souborů a složek. Cesty k programům (po spuštění,
-				pády) v něm zůstávají, jméno uživatele je v nich zamaskované. Uloží se do Stažených
+				Bez obsahu disku a bez jmen projektů. Jména účtů a počítače, IP adresy, e-maily
+				a hesla v příkazech jsou zamaskované, jména Wi-Fi chybí úplně. Zůstávají jména
+				programů, kdy počítač běžel a domény otevřených spojení. Uloží se do Stažených
 				souborů a nikam se neodesílá.
 			</span>
 		</p>

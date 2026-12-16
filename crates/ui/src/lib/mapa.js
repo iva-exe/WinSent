@@ -116,6 +116,25 @@ export function naInternetu(ip) {
 	);
 }
 
+const jmenaZemi = new Intl.DisplayNames(['cs'], { type: 'region' });
+/// Kód země → české jméno.
+export function jmenoZeme(cc) {
+	try {
+		return jmenaZemi.of(cc);
+	} catch {
+		return cc;
+	}
+}
+
+const CESKY = {
+	Prague: 'Praha', Vienna: 'Vídeň', Warsaw: 'Varšava', Munich: 'Mnichov', Paris: 'Paříž',
+	London: 'Londýn', Milan: 'Milán', Rome: 'Řím', Zurich: 'Curych', Copenhagen: 'Kodaň',
+	Brussels: 'Brusel', Budapest: 'Budapešť', Bucharest: 'Bukurešť', Lisbon: 'Lisabon',
+	Athens: 'Atény', Moscow: 'Moskva', Singapore: 'Singapur', Tokyo: 'Tokio',
+	'Frankfurt am Main': 'Frankfurt', Geneva: 'Ženeva', Krakow: 'Krakov', Kraków: 'Krakov'
+};
+export const jmenoMesta = (m) => CESKY[m] ?? m;
+
 // Starší jména pásem, která prohlížeč pořád vrací.
 const ZONY = { Calcutta: 'Kolkata', Saigon: 'Ho_Chi_Minh', Katmandu: 'Kathmandu', Rangoon: 'Yangon', Kiev: 'Kyiv', Faeroe: 'Faroe', Asmera: 'Asmara', Godthab: 'Nuuk' };
 

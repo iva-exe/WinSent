@@ -288,6 +288,29 @@ fn save_report_blok(name: String, text: String) -> Result<String, String> {
     Ok(path.to_string_lossy().into_owned())
 }
 
+#[derive(Debug, Serialize)]
+struct ReportIdent {
+    verze: String,
+    jmena: Vec<String>,
+}
+
+/// Pro záznam o počítači: nainstalovaná verze a jména, která se v něm
+/// mají zamaskovat (počítač, přihlašovací jméno, složka profilu). Složka
+/// profilu se od přihlašovacího jména liší třeba u účtu Microsoft.
+#[tauri::command(async)]
+fn report_ident() -> ReportIdent {
+    let mut jmena: Vec<String> = ["COMPUTERNAME", "USERNAME"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
+    if let Some(slozka) = std::env::var_os("USERPROFILE")
+        .and_then(|p| std::path::Path::new(&p).file_name().map(|n| n.to_string_lossy().into_owned()))
+    {
+        jmena.push(slozka);
+    }
+    ReportIdent { verze: installed_version().unwrap_or_default(), jmena }
+}
+
 /// Hlášení o pádech z Windows, přeložená do lidské řeči.
 #[tauri::command(async)]
 fn query_crash_reports(limit: u32) -> Result<Vec<core_types::proc::CrashReportRow>, String> {
@@ -1905,6 +1928,7 @@ fn main() {
             query_net_zive,
             query_net_mista,
             geo::geo_zeme,
+            report_ident,
             query_net_apps,
             query_app_history,
             query_recent_apps,

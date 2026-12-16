@@ -23,6 +23,8 @@
 const SEP = '='.repeat(72);
 const SUB = '-'.repeat(72);
 
+import { anycast, jmenoMesta, jmenoZeme, letisteZeJmena, naInternetu } from './mapa.js';
+
 // ── Skrývání identifikujících údajů ────────────────────────────────
 //
 // Záznam se posílá dál, takže z něj musí ven to, co identifikuje
@@ -41,7 +43,13 @@ const SUB = '-'.repeat(72);
 //     1001 = první uživatel), protože ten nese význam. SID z Entra
 //     (S-1-12-1-…) pryč celý: je to zakódované GUID objektu v tenantu.
 //   · cesty do profilu — jméno složky uživatele nahrazeno.
-//   · celá jména účtů — skutečné jméno člověka do záznamu nepatří.
+//   · jména účtů a počítače — pryč všude, i mimo cesty. Přihlašovací
+//     jméno je často celé jméno člověka a lezlo ven i z míst jako
+//     „lwjgl_IVA" nebo „Roblox Player for IVA".
+//   · jména serverů — jen hlavní doména. Reverzní jméno v sobě běžně
+//     nese celou IP adresu (93.243.107.34.bc.googleusercontent.com).
+//   · složky uživatele mimo AppData, cíle mazání, jména projektů.
+//   · e-maily, hesla a tokeny v příkazech.
 
 const RE_IPV4 = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
 // IPv6 jen v podobách, které čas ani nic jiného nenapodobí: plných osm
@@ -76,7 +84,7 @@ const RE_SID_ENTRA = /\bS-1-12-1-\d+-\d+-\d+-\d+\b/g;
 // textu, který sem chodí, prakticky neděje.
 // Slovo verze musí začínat jako slovo: „conversion" ani „konverze"
 // verzi neohlašují a IP za nimi se maskovat musí.
-const RE_PRED_VERZI = /(?<!\p{L})(?:verz\p{L}*|version|ver\.)(?:\s+\p{L}+)?["']?\s*[:=]?\s*["']?$/iu;
+const RE_PRED_VERZI = /(?<!\p{L})(?:verz\p{L}*|version|ver\.)(?:\s+\p{L}+)?["']?\s*[:=]?\s*["']?$|\b(?:jdk|jre)-?$/iu;
 // Oddělovač může být obojí. Registr obsahuje, co do něj instalátor
 // zapsal, a Windows si poradí s `C:/Users/Jméno` stejně jako
 // s `C:\Users\Jméno` — jenže maska hlídající jen zpětné lomítko takový
@@ -180,11 +188,74 @@ function clean(v) {
 	s = s.replace(RE_SID, (_m, rid) => `S-1-5-21-<stroj>-${rid}`);
 	s = s.replace(RE_SID_ENTRA, 'S-1-12-1-<tenant>');
 	s = s.replace(RE_PROFILE, maskProfilovouSlozku);
+	s = s.replace(RE_SLOZKY, (_m, a, b, c) => `${a}${/^onedrive/i.test(b) ? 'OneDrive' : b}${c}…${c}`);
+	s = s.replace(RE_URL_HESLO, '$1<skryto>@');
+	s = s.replace(RE_TAJNE, '$1<skryto>');
+	s = s.replace(RE_TAJNE_PREP, '$1<skryto>');
 	return s.replace(/\u0000(\d+)\u0000/g, (_m, i) => hotove[Number(i)]);
 }
 
 function maskList(a) {
 	return (a ?? []).map(maskIp).join(', ');
+}
+
+// Tajemství v příkazech a hlášeních: „--token=…", „"password":"…"",
+// adresa s heslem. Bez oddělovače se bere jen přepínač (--token abc),
+// ať věta o tokenu nepřijde o slovo.
+const TAJNE =
+	'[\\w-]*(?:token|passw(?:or)?d|passphrase|secret|api[-_]?key|access[-_]?key|auth[-_]?key|license[-_]?key|credential)[\\w-]*';
+const RE_TAJNE = new RegExp(`(${TAJNE}["']?\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s"'&,;}]+)`, 'gi');
+const RE_TAJNE_PREP = new RegExp(`((?:^|\\s)--?${TAJNE}\\s+)("[^"]*"|[^\\s"-][^\\s"]*)`, 'gi');
+const RE_URL_HESLO = /(:\/\/)[^/\s:@]+:[^/\s@]+@/g;
+const RE_MAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b/g;
+
+// Složky uživatele (Plocha, Dokumenty…) mimo AppData a tečkové složky
+// nástrojů: zůstane první složka a jméno souboru, prostředek pryč —
+// bývají v něm jména projektů a klientů.
+const RE_SLOZKY =
+	/(<uživatel>[\\/]{1,2})(?!AppData[\\/]|\.)([^\\/:*?"<>|\r\n]+)([\\/]{1,2})(?:[^\\/:*?"<>|\r\n]+[\\/]{1,2})+/gi;
+
+/// Cesta, u které stačí vědět, na jakém je disku a co je to za typ.
+/// Programové složky zůstávají celé.
+function kratkaCesta(v) {
+	return clean(v).replace(/([A-Za-z]:[\\/]+)((?:<uživatel>|[^"<>|*?\r\n])+)/g, (m, disk, zbytek) => {
+		if (/^(windows|program files|program files \(x86\)|programdata)([\\/]|$)/i.test(zbytek)) return m;
+		if (/^users[\\/]+<uživatel>[\\/]+(appdata[\\/]|\.)/i.test(m.slice(disk.length))) return m;
+		const pripona = /\.[A-Za-z0-9]{1,8}$/.exec(zbytek)?.[0] ?? '';
+		return `${disk}…${pripona ? '\\*' + pripona : ''}`;
+	});
+}
+
+/// Server → hlavní doména („cache.google.com" → „google.com").
+function domena(jmeno) {
+	const j = String(jmeno ?? '').toLowerCase().replace(/\.$/, '');
+	if (!j || /^[\d.:a-f]*$/.test(j)) return '';
+	const d = j.split('.');
+	if (d.length < 2 || /^(local|lan|home|localdomain|internal|box|arpa)$/.test(d.at(-1))) {
+		return '(zařízení v místní síti)';
+	}
+	const n = d.at(-1).length === 2 && /^(com?|net|org|gov|edu|ac|or|ne|go|gob)$/.test(d.at(-2)) ? 3 : 2;
+	return d.slice(-n).join('.');
+}
+
+// Účty Windows, které nejsou jméno člověka, a slova, která by jako
+// maska rozbila půlku záznamu („User", „PC").
+const VESTAVENE = /^(administrator|guest|defaultaccount|wdagutilityaccount|defaultuser\d*)$/i;
+const OBECNA =
+	/^(admin|administrators?|user|users|uživatel|uzivatel|host|guest|home|doma|test|pc|počítač|pocitac|desktop|laptop|windows|microsoft|system|local|public|default|game|games|gamer|steam|nvidia|intel|amd)$/i;
+
+/// Poslední průchod celým textem: jména účtů, počítače a e-maily.
+function bezJmen(text, jmena, pocitac) {
+	let s = text.replace(RE_MAIL, '<e-mail>');
+	const nahrad = (n, cim) => {
+		const j = String(n ?? '').trim();
+		if (j.length < 3 || OBECNA.test(j) || VESTAVENE.test(j)) return;
+		const e = j.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+		s = s.replace(new RegExp(`(?<![\\p{L}\\p{N}])${e}(?![\\p{L}\\p{N}])`, 'giu'), cim);
+	};
+	nahrad(pocitac, '<počítač>');
+	for (const n of jmena) nahrad(n, '<uživatel>');
+	return s;
 }
 
 function ts(t) {
@@ -233,6 +304,14 @@ function dur(secs) {
 	if (m < 90) return `${m} min`;
 	const h = Math.round(m / 6) / 10;
 	return h < 48 ? `${h} h` : `${Math.round(h / 24)} d`;
+}
+
+/// Přenesený objem.
+function objem(b) {
+	if (b == null) return '—';
+	if (b >= 1e9) return `${(b / 1e9).toFixed(2)} GB`;
+	if (b >= 1e6) return `${(b / 1e6).toFixed(1)} MB`;
+	return `${(b / 1e3).toFixed(0)} kB`;
 }
 
 function gb(b) {
@@ -344,6 +423,42 @@ function critLabel(k) {
 	return k.critical ? 'ANO' : 'ne';
 }
 
+/// Vzorky po pětiminutových úsecích: průměr a špička každé veličiny.
+///
+/// Den po vzorcích dělal přes milion znaků, což nepřečte člověk ani
+/// model. Krátké skoky drží sloupec se špičkou.
+const USEK = 300;
+function useky(body, cas, hodnoty) {
+	const m = new Map();
+	for (const b of body) {
+		const t = Math.floor(cas(b) / USEK) * USEK;
+		let u = m.get(t);
+		if (!u) m.set(t, (u = hodnoty.map(() => ({ s: 0, n: 0, max: null }))));
+		hodnoty.forEach((h, i) => {
+			const v = h(b);
+			if (v == null) return;
+			u[i].s += v;
+			u[i].n += 1;
+			u[i].max = Math.max(u[i].max ?? v, v);
+		});
+	}
+	return [...m]
+		.sort((a, b) => a[0] - b[0])
+		.map(([t, u]) => [t, u.map((x) => ({ avg: x.n ? x.s / x.n : null, max: x.max }))]);
+}
+
+/// Kde server stojí, stejně jako na mapě v Network: město ze jména, u
+/// velkých sítí jen provozovatel, jinak země z přibalené tabulky.
+function misto(adresa, jmeno, cc, letiste) {
+	if (!adresa) return 'Drobné přenosy (neurčeno)';
+	if (!naInternetu(adresa)) return 'Místní síť';
+	const l = letiste[letisteZeJmena(jmeno)];
+	if (l) return `${jmenoZeme(l[3])} — ${jmenoMesta(l[2])}`;
+	const sit = anycast(adresa);
+	if (sit) return `${sit} (servery po celém světě)`;
+	return cc ? jmenoZeme(cc) : 'Neznámá poloha';
+}
+
 function num(v, n, dec = 0) {
 	return (v == null ? '—' : Number(v).toFixed(dec)).padStart(n);
 }
@@ -351,10 +466,13 @@ function num(v, n, dec = 0) {
 /// Posbírá všechno, co jde. Každý dotaz zvlášť v try — když jeden
 /// kolektor mlčí (starší služba, chybějící čidlo), zbytek záznamu
 /// tím nemá trpět a v souboru se to napíše.
-export async function gatherAll(invoke, onStep = () => {}) {
+///
+/// `devtools`: sekce pro vývojáře je zapnutá. `letiste`: tabulka
+/// z mapa-data.json (města serverů).
+export async function gatherAll(invoke, onStep = () => {}, { devtools = false, letiste = {} } = {}) {
 	const now = Math.floor(Date.now() / 1000);
 	const from = now - 24 * 3600;
-	const out = { now, from, errors: [] };
+	const out = { now, from, errors: [], devtools };
 
 	const grab = async (key, label, fn) => {
 		onStep(label);
@@ -366,6 +484,7 @@ export async function gatherAll(invoke, onStep = () => {}) {
 		}
 	};
 
+	await grab('ident', 'verze', () => invoke('report_ident'));
 	await grab('ping', 'služba', () => invoke('ping_daemon'));
 	await grab('sysInfo', 'sestava počítače', () => invoke('query_sys_info'));
 	await grab('system', 'aktuální metriky', () => invoke('query_system'));
@@ -379,9 +498,66 @@ export async function gatherAll(invoke, onStep = () => {}) {
 	await grab('users', 'účty', () => invoke('query_users'));
 	await grab('conn', 'připojení', () => invoke('query_connection'));
 	await grab('net', 'síť podle aplikací', () => invoke('query_network'));
+	await grab('netApps', 'přenosy za 24 h', () => invoke('query_net_apps', { from }));
+	await grab('netHist', 'průběh přenosů za 24 h', async () => {
+		// Pár největších aplikací drží skoro celý objem; ptát se na
+		// každou službu zvlášť by pomalý počítač zdrželo.
+		const velke = [...(out.netApps ?? [])].sort((a, b) => b.rx + b.tx - a.rx - a.tx).slice(0, 25);
+		const r = [];
+		for (const a of velke) {
+			const h = await invoke('query_net_history', { identityKey: a.identity_key, from, to: now });
+			r.push({ app: a.app_name, body: h.body });
+		}
+		return r;
+	});
+	await grab('netMista', 'země serverů', async () => {
+		const radky = await invoke('query_net_mista', { from });
+		const adresy = [...new Set(radky.map((r) => r[1].adresa).filter(naInternetu))];
+		const zeme = new Map();
+		for (let i = 0; i < adresy.length; i += 2000) {
+			const cast = adresy.slice(i, i + 2000);
+			const r = await invoke('geo_zeme', { adresy: cast });
+			cast.forEach((a, k) => zeme.set(a, r[k]));
+		}
+		const jmena = new Map((out.netApps ?? []).map((a) => [a.identity_key, a.app_name]));
+		// Dál jdou jen místa; adresy a jména serverů tady končí.
+		return radky.map(([klic, c]) => ({
+			app: jmena.get(klic) ?? '—',
+			misto: misto(c.adresa, c.jmeno, zeme.get(c.adresa), letiste),
+			adresa: c.adresa,
+			rx: c.rx,
+			tx: c.tx
+		}));
+	});
+	await grab('top', 'nejnáročnější aplikace za 24 h', async () => {
+		const r = [];
+		for (const [druh, co, bajty] of TOP) {
+			r.push({ co, bajty, ...(await invoke('query_top_history', { druh, from, to: now })) });
+		}
+		return r;
+	});
 	await grab('startup', 'po spuštění', () => invoke('query_startup'));
 	await grab('apps', 'programy', () => invoke('query_apps'));
 	await grab('procs', 'procesy', () => invoke('query_procs'));
+	await grab('winsentHist', 'spotřeba Winsentu za 24 h', () => {
+		const ja = out.procs?.find((p) => p.app_name === 'Winsent');
+		return ja ? invoke('query_app_history', { identityKey: ja.identity_key, from, to: now }) : null;
+	});
+	await grab('cidla', 'zdroje čidel', () => invoke('query_sensor_sources'));
+	if (devtools) {
+		// Kontrola verzí je stejná, jakou dělá stránka Dev tools při
+		// otevření; hodinu platí z paměti.
+		await grab('devKontrola', 'verze vývojářských nástrojů', () =>
+			invoke('check_devtool_updates', { force: false })
+		);
+		if (!out.devKontrola) {
+			await grab('devKontrola', 'vývojářské nástroje', () => invoke('query_devtools', { force: false }));
+		}
+		await grab('devKnihovny', 'globální balíčky', () => invoke('query_dev_libraries', { force: false }));
+		await grab('devSystem', 'systémové knihovny', () => invoke('query_dev_system_libs', { force: false }));
+		await grab('devHistorie', 'historie vývojářských nástrojů', () => invoke('query_devtool_history'));
+		await grab('devProjekty', 'souhrn projektů', () => invoke('query_dev_projects', { force: false }));
+	}
 	// Z Files jen disky — obsah se do záznamu nedává.
 	await grab('volumes', 'disky a svazky', () => invoke('query_volumes'));
 	await grab('incidents', 'incidenty', () => invoke('query_incidents', { limit: 500 }));
@@ -396,6 +572,15 @@ export async function gatherAll(invoke, onStep = () => {}) {
 	);
 	return out;
 }
+
+// Druhy z query_top_history: [číslo, popis, hodnota je v B/s].
+const TOP = [
+	[1, 'Procesor', false],
+	[2, 'Paměť', false],
+	[3, 'Grafika', false],
+	[4, 'Disk', true],
+	[5, 'Síť', true]
+];
 
 export function reportText(d) {
 	// Jména účtů se maskovači předají dřív, než začne cokoli psát.
@@ -430,6 +615,7 @@ export function reportText(d) {
 	L.push('WINSENT — ZÁZNAM O STAVU POČÍTAČE');
 	L.push(SEP);
 	L.push(`Vytvořeno:  ${ts(d.now)}  (unix ${d.now})`);
+	if (d.ident?.verze) L.push(`Winsent:    ${d.ident.verze}`);
 	// Nadpis „posledních 24 hodin" lhal, když tolik dat neexistuje —
 	// čerstvě nainstalovaný nástroj má hodinu, po restartu systému se
 	// jede od bootu. Píše se proto skutečně pokryté okno i důvod.
@@ -470,7 +656,10 @@ export function reportText(d) {
 	L.push('Obsah disku: žádné seznamy souborů a složek, duplicity ani mapy');
 	L.push('instalací. Z disků jde do záznamu jen technika — model, zdraví,');
 	L.push('teplota, kapacita. Cesty k programům (po spuštění, pády, stránkovací');
-	L.push('soubor) zůstávají, jméno profilu je v nich maskované.');
+	L.push('soubor) zůstávají, jméno profilu a složky v Dokumentech, na Ploše');
+	L.push('apod. jsou v nich maskované. U smazaných souborů zůstává jen disk');
+	L.push('a přípona. Z vývojářských projektů jen počty, žádná jména.');
+	L.push('Servery za posledních 24 hodin jen jako země a objem.');
 	L.push('');
 	L.push('Identifikující údaje jsou maskované, ne smazané, aby zbytek šel');
 	L.push('pořád analyzovat:');
@@ -481,11 +670,13 @@ export function reportText(d) {
 	L.push('  · SID účtu     část pro stroj pryč, RID zůstává (nese význam);');
 	L.push('                 SID z Entra (S-1-12-1-…) pryč celý');
 	L.push('  · cesty        C:\\Users\\Jméno → C:\\Users\\<uživatel>');
-	L.push('  · celá jména   skutečné jméno člověka u účtu vynecháno');
+	L.push('  · jména        účty a počítač → <uživatel>, <počítač>');
+	L.push('  · servery      jen hlavní doména (cache.google.com → google.com)');
+	L.push('  · tajemství    e-maily, hesla a tokeny v příkazech → <skryto>');
 	L.push('');
-	L.push('V záznamu naopak ZŮSTÁVAJÍ: přihlašovací jména účtů (o tom je celá');
-	L.push('sekce ÚČTY), jména nainstalovaných programů a jména serverů, se');
-	L.push('kterými aplikace mluví — bez nich by síťová část nedávala smysl.');
+	L.push('V záznamu naopak ZŮSTÁVAJÍ: jména nainstalovaných a běžících programů,');
+	L.push('kdy počítač běžel a domény, ke kterým jsou právě otevřená spojení.');
+	L.push('Maskování je automatické: než soubor zveřejníš, projdi si ho.');
 	if (d.errors?.length) {
 		L.push('');
 		L.push('Části, které se nepodařilo přečíst:');
@@ -911,7 +1102,7 @@ export function reportText(d) {
 			L.push('    stav        používá  naposledy            30 dnů     aplikace');
 			for (const x of rows) {
 				L.push(
-					`    ${pad(x.allow ? 'povoleno' : x.enforced ? 'zablokováno' : 'odepřeno*', 11)} ${pad(x.in_use ? 'ANO' : '', 8)} ${pad(x.last_used ? ts(x.last_used) : '—', 20)} ${pad(dur(x.celkem || null), 10)} ${x.app_name || x.app}${x.verzi > 1 ? `  (${x.verzi} verzí)` : ''}`
+					`    ${pad(x.allow ? 'povoleno' : x.enforced ? 'zablokováno' : 'odepřeno*', 11)} ${pad(x.in_use ? 'ANO' : '', 8)} ${pad(x.last_used ? ts(x.last_used) : '—', 20)} ${pad(dur(x.celkem || null), 10)} ${x.app_name || clean(x.app)}${x.verzi > 1 ? `  (${x.verzi} verzí)` : ''}`
 				);
 			}
 		}
@@ -923,11 +1114,16 @@ export function reportText(d) {
 	if (d.users) {
 		const u = d.users;
 		H('ÚČTY');
-		L.push(`Přihlášený účet: ${u.current_user || '—'}`);
+		// Jména zůstávají jen vestavěným účtům Windows.
+		const jmenoUctu = (n, i) => (VESTAVENE.test(n ?? '') ? n : `účet ${i + 1}`);
+		const ja = (u.users ?? []).findIndex(
+			(a) => (a.name ?? '').toLowerCase() === (u.current_user ?? '').toLowerCase()
+		);
+		L.push(`Přihlášený účet: ${ja >= 0 ? jmenoUctu(u.users[ja].name, ja) : '(jméno skryto)'}`);
 		L.push(`Skupina správců: ${u.admin_group || '—'}`);
 		L.push('');
 		L.push('  jméno                    celé jméno               vlastnosti                               poslední přihlášení   přihlášení');
-		for (const a of u.users ?? []) {
+		for (const [i, a] of (u.users ?? []).entries()) {
 			const flags = [
 				a.admin ? 'správce' : 'běžný',
 				a.disabled ? 'zakázaný' : null,
@@ -938,16 +1134,15 @@ export function reportText(d) {
 				.filter(Boolean)
 				.join(', ');
 			L.push(
-				`  ${pad(a.name, 24)} ${pad(a.full_name ? "(skryto)" : "", 24)} ${pad(flags, 40)} ${pad(a.last_logon ? ts(a.last_logon) : 'nikdy', 21)} ${num(a.logons, 6)}`
+				`  ${pad(jmenoUctu(a.name, i), 24)} ${pad(a.full_name ? '(skryto)' : '', 24)} ${pad(flags, 40)} ${pad(a.last_logon ? ts(a.last_logon) : 'nikdy', 21)} ${num(a.logons, 6)}`
 			);
 		}
 		if ((u.foreign_admins ?? []).length) {
 			L.push('');
 			L.push('Správci, kteří nejsou lokálním účtem (doména, Entra):');
 			for (const f of u.foreign_admins) {
-				// I jméno přes clean(): SID z Entra, který Windows nepřeloží,
-				// stojí ve sloupci jména sám — a maskou by jinak prošel.
-				L.push(`  ${pad(clean(f.name), 40)} ${pad(f.kind, 16)} ${clean(f.sid)}`);
+				// Jméno tu bývá „FIRMA\\jan.novak" — člověk i zaměstnavatel.
+				L.push(`  ${pad('(jméno skryto)', 40)} ${pad(f.kind, 16)} ${clean(f.sid)}`);
 			}
 		}
 	}
@@ -972,7 +1167,11 @@ export function reportText(d) {
 			if (a.mac) L.push(`      MAC ${maskMac(a.mac)}`);
 			if ((a.ips ?? []).length) L.push(`      IP: ${maskList(a.ips)}`);
 			if ((a.gateways ?? []).length) L.push(`      brána: ${maskList(a.gateways)}`);
-			if ((a.dns ?? []).length) L.push(`      DNS: ${maskList(a.dns)}`);
+			if ((a.dns ?? []).length) {
+				L.push(
+					`      DNS: ${a.dns.map((x) => maskIp(x) + (anycast(x) ? ` (${anycast(x)})` : '')).join(', ')}`
+				);
+			}
 		}
 		// Jméno Wi-Fi sítě se v záznamu neobjeví vůbec. V databázích
 		// wardrivingu se dá přeložit na adresu domu — je to nejcitlivější
@@ -998,13 +1197,76 @@ export function reportText(d) {
 				`  ${pad(a.app_name, 30)} ${num(a.proc_count, 7)} ${num(a.established, 8)} ${num(a.listening, 10)} ${num(a.rx_bps, 9)} ${num(a.tx_bps, 9)}`
 			);
 			for (const k of a.conns ?? []) {
-				// Jméno protistrany zůstává — říká, s jakou SLUŽBOU se
-				// mluví, což je jádro téhle sekce, a o uživateli samo
-				// o sobě nevypovídá. Adresy jsou maskované.
+				// Z jména protistrany jen doména: říká, s jakou SLUŽBOU se
+				// mluví. Celé jméno by prozradilo maskovanou adresu.
 				L.push(
-					`      ${pad(k.proto, 5)} ${pad(maskIp(k.local) + ':' + k.local_port, 22)} → ${pad(maskIp(k.remote) + (k.remote_port ? ':' + k.remote_port : ''), 22)} ${pad(k.state, 12)} ${k.remote_name ?? ''}`
+					`      ${pad(k.proto, 5)} ${pad(maskIp(k.local) + ':' + k.local_port, 22)} → ${pad(maskIp(k.remote) + (k.remote_port ? ':' + k.remote_port : ''), 22)} ${pad(k.state, 12)} ${domena(k.remote_name)}`
 				);
 			}
+		}
+	}
+
+	if (d.netApps?.length) {
+		const apps = [...d.netApps].sort((a, b) => b.rx + b.tx - a.rx - a.tx);
+		const soucet = (k) => apps.reduce((s, a) => s + a[k], 0);
+		H(`PŘENOSY ZA 24 HODIN (${apps.length} aplikací)`);
+		L.push(`Celkem: ↓ ${objem(soucet('rx'))}   ↑ ${objem(soucet('tx'))}`);
+		L.push('');
+		L.push('  aplikace                                    přijato     odesláno  naposledy');
+		const velke = apps.filter((a) => a.rx + a.tx >= 1e5);
+		for (const a of velke) {
+			L.push(
+				`  ${pad(a.app_name, 38)} ${objem(a.rx).padStart(12)} ${objem(a.tx).padStart(12)}  ${ts(a.last_ts)}`
+			);
+		}
+		if (velke.length < apps.length) {
+			L.push(`  (dalších ${apps.length - velke.length} aplikací pod 0,1 MB)`);
+		}
+	}
+	if (d.netHist?.length) {
+		const hodiny = new Map();
+		for (const { app, body } of d.netHist) {
+			for (const [t, rx, tx] of body) {
+				const h = Math.floor(t / 3600) * 3600;
+				let u = hodiny.get(h);
+				if (!u) hodiny.set(h, (u = { rx: 0, tx: 0, apps: new Map() }));
+				u.rx += rx;
+				u.tx += tx;
+				u.apps.set(app, (u.apps.get(app) ?? 0) + rx + tx);
+			}
+		}
+		S(`Přenosy po hodinách (${d.netHist.length} největších aplikací)`);
+		L.push('  od                         přijato     odesláno  nejvíc');
+		for (const [h, u] of [...hodiny].sort((a, b) => a[0] - b[0])) {
+			const kdo = [...u.apps]
+				.sort((a, b) => b[1] - a[1])
+				.slice(0, 3)
+				.filter((x) => x[1] >= 1e5)
+				.map(([a, b]) => `${a} ${objem(b)}`)
+				.join(', ');
+			L.push(`  ${pad(ts(h), 21)} ${objem(u.rx).padStart(12)} ${objem(u.tx).padStart(12)}  ${kdo}`);
+		}
+	}
+	if (d.netMista?.length) {
+		const m = new Map();
+		for (const r of d.netMista) {
+			let u = m.get(r.misto);
+			if (!u) m.set(r.misto, (u = { rx: 0, tx: 0, adresy: new Set(), apps: new Map() }));
+			u.rx += r.rx;
+			u.tx += r.tx;
+			if (r.adresa) u.adresy.add(r.adresa);
+			u.apps.set(r.app, (u.apps.get(r.app) ?? 0) + r.rx + r.tx);
+		}
+		S(`Odkud a kam data tekla (${m.size} míst, 24 hodin)`);
+		L.push('(země podle tabulky adres, město jen u sítí, které ho mají ve jménu');
+		L.push(' serveru; je to umístění serveru, ne tohoto počítače. Sítě po celém');
+		L.push(' světě mají jednu adresu všude a odpoví nejbližší pobočka)');
+		L.push('  místo                                          přijato     odesláno  serverů  aplikace');
+		for (const [kde, u] of [...m].sort((a, b) => b[1].rx + b[1].tx - a[1].rx - a[1].tx)) {
+			const kdo = [...u.apps].sort((a, b) => b[1] - a[1]).map((x) => x[0]);
+			L.push(
+				`  ${pad(kde, 42)} ${objem(u.rx).padStart(11)} ${objem(u.tx).padStart(12)} ${num(u.adresy.size, 8)}  ${kdo.slice(0, 4).join(', ')}${kdo.length > 4 ? ` a ${kdo.length - 4} další` : ''}`
+			);
 		}
 	}
 
@@ -1040,6 +1302,98 @@ export function reportText(d) {
 			L.push(
 				`  ${pad(a.display_name, 40)} ${pad(a.publisher, 26)} ${pad(a.version, 14)} ${pad(day(a.install_ts), 11)}${a.missing_install ? ' [instalace chybí na disku]' : ''}`
 			);
+		}
+	}
+
+	// ── Vývojářské nástroje ──
+	if (d.devtools) {
+		H('VÝVOJÁŘSKÉ NÁSTROJE');
+		const nastroje = d.devKontrola?.tools ?? [];
+		L.push('(* = tuhle instalaci spustí terminál)');
+		L.push('');
+		L.push('    nástroj                 verze                stav                           zdroj');
+		for (const t of nastroje) {
+			for (const i of t.installs ?? []) {
+				const u = i.update;
+				const stav = i.problem
+					? 'ROZBITÉ'
+					: !u
+						? 'neověřeno'
+						: u.latest == null
+							? 'nejnovější nezjištěna'
+							: u.outdated
+								? `ZASTARALÉ, je ${u.latest}`
+								: 'aktuální';
+				L.push(
+					`  ${i.active ? '*' : ' '} ${pad(t.name, 23)} ${pad(i.version ?? '—', 20)} ${pad(stav, 30)} ${i.source ?? '—'}`
+				);
+				L.push(`      ${kratkaCesta(i.path)}${i.path_pos ? `  (PATH, pořadí ${i.path_pos})` : ''}`);
+				if (i.problem) L.push(`      → ${kratkaCesta(i.problem)}`);
+			}
+		}
+		if (!nastroje.length) L.push('  žádné nenalezené');
+		const spravci = (d.devKnihovny?.managers ?? []).filter((m) => m.packages?.length || m.error);
+		if (spravci.length) {
+			S('Globální balíčky');
+			for (const m of spravci) {
+				L.push(`  ${m.name} (${m.packages.length})${m.error ? ` — ${clean(m.error)}` : ''}`);
+				// Balíček z místní složky nebo gitu je vlastní práce, jeho
+				// jméno ven nepatří.
+				const jmena = m.packages.map((b) => {
+					const vlastni = m.kind !== 'dotnet' && /git|file:|[\\/]/i.test(b.note ?? '');
+					const nova = b.outdated && b.latest ? ` (je ${b.latest})` : '';
+					return `${vlastni ? '(vlastní balíček)' : b.name} ${b.version ?? '—'}${nova}`;
+				});
+				for (let i = 0; i < jmena.length; i += 4) L.push(`      ${jmena.slice(i, i + 4).join(', ')}`);
+			}
+		}
+		const kategorie = d.devSystem?.categories ?? [];
+		if (kategorie.length) {
+			S('Systémové knihovny');
+			for (const k of kategorie) {
+				L.push(`  ${k.name}`);
+				for (const p of k.items ?? []) {
+					const v = (p.entries ?? []).map((e) =>
+						[e.arch, e.version, e.note ? `(${clean(e.note)})` : null].filter(Boolean).join(' ')
+					);
+					L.push(`      ${pad(p.name, 46)} ${v.length ? v.join(', ') : 'není'}`);
+				}
+			}
+		}
+		const projekty = d.devProjekty?.projects;
+		if (projekty) {
+			const pocty = {};
+			for (const p of projekty) for (const s of p.stacks ?? []) pocty[s] = (pocty[s] ?? 0) + 1;
+			const git = projekty.filter((p) => p.git);
+			S(`Projekty (${projekty.length}, jména skrytá)`);
+			L.push(
+				`  podle typu: ${
+					Object.entries(pocty)
+						.sort((a, b) => b[1] - a[1])
+						.map(([k, n]) => `${k} ${n}`)
+						.join(', ') || '—'
+				}`
+			);
+			L.push(
+				`  v gitu: ${git.length}, z toho s neuloženými změnami ${git.filter((p) => p.git.dirty).length}, neodeslanými commity ${git.filter((p) => p.git.ahead).length}, nečitelných ${git.filter((p) => p.git.error).length}`
+			);
+		}
+		if (d.devHistorie?.length) {
+			const AKCE = {
+				update: 'aktualizace',
+				update_all: 'aktualizace všeho',
+				uninstall: 'odinstalace',
+				cleanup: 'úklid',
+				command: 'příkaz'
+			};
+			S(`Spuštěné akce (${d.devHistorie.length})`);
+			for (const z of d.devHistorie) {
+				// „projekt winsent" i příkazy nad projektem bez jména.
+				const co = z.druh === 'command' || /^projekt/i.test(z.nazev) ? '(projekt)' : clean(z.nazev);
+				L.push(
+					`  ${pad(ts(z.ts), 21)} ${pad(AKCE[z.druh] ?? z.druh, 18)} ${pad(co, 34)} ${z.vysledek}${z.kod ? ` (kód ${z.kod}${z.vyznam ? `, ${clean(z.vyznam)}` : ''})` : ''}`
+				);
+			}
 		}
 	}
 
@@ -1099,6 +1453,8 @@ export function reportText(d) {
 		const PROBES = new Set(['test_op', 'test_toggle', 'check_proc']);
 		const real = d.audit.filter((a) => !PROBES.has(a.action));
 		const probes = d.audit.length - real.length;
+		// Co uživatel mazal, jsou jména jeho souborů.
+		const cil = (a) => (a.action === 'startup_toggle' ? clean : kratkaCesta);
 		H(`ZÁSAHY DO SYSTÉMU (${real.length})`);
 		if (probes) {
 			L.push(`(skryto ${probes} zkušebních volání z vlastních kontrol — nic neprovádějí)`);
@@ -1108,9 +1464,9 @@ export function reportText(d) {
 		L.push('  kdy                   akce            třída  verdikt  výsledek  cíl');
 		for (const a of real) {
 			L.push(
-				`  ${pad(ts(a.ts), 21)} ${pad(a.action, 15)} ${pad(a.class, 6)} ${pad(a.verdict, 8)} ${pad(a.outcome ?? '', 9)} ${clean(a.target)}`
+				`  ${pad(ts(a.ts), 21)} ${pad(a.action, 15)} ${pad(a.class, 6)} ${pad(a.verdict, 8)} ${pad(a.outcome ?? '', 9)} ${cil(a)(a.target)}`
 			);
-			if (a.deny_reason) L.push(`      důvod odmítnutí: ${clean(a.deny_reason)}`);
+			if (a.deny_reason) L.push(`      důvod odmítnutí: ${cil(a)(a.deny_reason)}`);
 		}
 	}
 
@@ -1136,24 +1492,84 @@ export function reportText(d) {
 		);
 	}
 
+	if (d.winsentHist?.length) {
+		const u = (f) => {
+			const v = d.winsentHist.map(f);
+			return [v.reduce((a, b) => a + b, 0) / v.length, v.reduce((a, b) => Math.max(a, b), 0)];
+		};
+		const cpu = u((b) => b.cpu_pct);
+		const ram = u((b) => b.ws_bytes / 1048576);
+		L.push(
+			`Winsent za 24 hodin: CPU průměr ${cpu[0].toFixed(2)} %, špička ${cpu[1].toFixed(1)} %; RAM průměr ${ram[0].toFixed(0)} MB, špička ${ram[1].toFixed(0)} MB (okno i služba dohromady)`
+		);
+	}
+	if (d.cidla) {
+		L.push(
+			`Ovladač čidel PawnIO: ${d.cidla.pawnio_installed ? `nainstalovaný ${d.cidla.pawnio_version ?? ''}` : 'není'}`
+		);
+	}
+
+	// ── Nejnáročnější aplikace ──
+	if (d.top?.some((t) => t.body?.length)) {
+		H('NEJNÁROČNĚJŠÍ APLIKACE ZA 24 HODIN');
+		L.push('(po deseti sekundách se zapisuje, kdo bral nejvíc; podíl = jak velkou');
+		L.push(' část toho času byla aplikace první)');
+		for (const t of d.top) {
+			if (!t.body?.length) continue;
+			const m = new Map();
+			for (const [, i, v] of t.body) {
+				const u = m.get(i) ?? { n: 0, s: 0, max: 0 };
+				u.n += 1;
+				u.s += v;
+				u.max = Math.max(u.max, v);
+				m.set(i, u);
+			}
+			const hod = (v) => (t.bajty ? `${objem(v)}/s` : `${v.toFixed(1)} %`);
+			L.push('');
+			L.push(`  ${pad(t.co, 36)}  podíl       průměr       špička`);
+			for (const [i, u] of [...m].sort((a, b) => b[1].n - a[1].n).slice(0, 8)) {
+				L.push(
+					`    ${pad(t.aplikace[i]?.[1] ?? '—', 34)} ${num((u.n / t.body.length) * 100, 5)} % ${hod(u.s / u.n).padStart(12)} ${hod(u.max).padStart(12)}`
+				);
+			}
+		}
+	}
+
 	// ── Průběh za 24 h ──
 	if (d.sysHist?.length) {
 		H(`PRŮBĚH SYSTÉMU ZA 24 HODIN (${d.sysHist.length} vzorků)`);
-		L.push('Rozlišení klesá se stářím: čerstvé vzorky po sekundě, starší');
-		L.push('průměry za 10 s a za minutu (retenční kaskáda).');
+		L.push('Po pěti minutách: průměr / špička.');
 		L.push('');
-		L.push('  čas                     CPU%   RAM MB    GPU%     ↓ B/s      ↑ B/s');
-		for (const p of d.sysHist) {
+		L.push('  čas                     CPU %          GPU %          RAM MB            ↓ kB/s             ↑ kB/s');
+		const kB = (k) => (p) => (p[k] == null ? null : p[k] / 1000);
+		for (const [t, [c, g, r, rx, tx]] of useky(d.sysHist, (p) => p.ts, [
+			(p) => p.cpu_pct,
+			(p) => p.gpu_pct,
+			(p) => p.mem_used_mb,
+			kB('net_rx_bps'),
+			kB('net_tx_bps')
+		])) {
 			L.push(
-				`  ${pad(ts(p.ts), 21)} ${num(p.cpu_pct, 6, 1)} ${num(p.mem_used_mb, 8)} ${num(p.gpu_pct, 7, 1)} ${num(p.net_rx_bps, 10)} ${num(p.net_tx_bps, 10)}`
+				`  ${pad(ts(t), 21)} ${num(c.avg, 5)} /${num(c.max, 4)}   ${num(g.avg, 5)} /${num(g.max, 4)}   ${num(r.avg, 6)} /${num(r.max, 6)}   ${num(rx.avg, 7)} /${num(rx.max, 7)}   ${num(tx.avg, 7)} /${num(tx.max, 7)}`
 			);
 		}
 	}
 	if (d.diskHist?.length) {
 		H(`ZATÍŽENÍ DISKŮ ZA 24 HODIN (${d.diskHist.length} vzorků)`);
-		L.push('  čas                   disk    čtení B/s   zápis B/s');
-		for (const [t, idx, r, w] of d.diskHist) {
-			L.push(`  ${pad(ts(t), 21)} ${num(idx, 5)} ${num(r, 12)} ${num(w, 12)}`);
+		L.push('Po pěti minutách: průměr / špička. Úseky, kdy disk stál, chybí.');
+		for (const disk of [...new Set(d.diskHist.map((x) => x[1]))].sort((a, b) => a - b)) {
+			L.push('');
+			L.push(`  disk ${disk}                      čtení kB/s            zápis kB/s`);
+			for (const [t, [r, w]] of useky(
+				d.diskHist.filter((x) => x[1] === disk),
+				(x) => x[0],
+				[(x) => x[2] / 1000, (x) => x[3] / 1000]
+			)) {
+				if (!(r.max >= 1 || w.max >= 1)) continue;
+				L.push(
+					`  ${pad(ts(t), 21)} ${num(r.avg, 8)} /${num(r.max, 8)}   ${num(w.avg, 8)} /${num(w.max, 8)}`
+				);
+			}
 		}
 	}
 
@@ -1161,5 +1577,6 @@ export function reportText(d) {
 	L.push(SEP);
 	L.push('Vygeneroval Winsent. Všechny údaje pocházejí z tohoto počítače');
 	L.push('a nic se nikam neodesílá — co se souborem bude dál, je na tobě.');
-	return L.join('\n');
+	const [pocitac, ...dalsi] = d.ident?.jmena ?? [];
+	return bezJmen(L.join('\n'), [...profilyStroje, ...dalsi], pocitac);
 }
