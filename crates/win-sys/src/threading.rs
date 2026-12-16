@@ -75,6 +75,13 @@ struct Strop {
     cpu: Duration,
 }
 
+/// Podíl z celého procesoru pro práci, o kterou si nikdo neřekl…
+pub const PODIL_TISE: f64 = 0.05;
+/// …a pro práci, na jejíž výsledek někdo čeká (první index, obnova po
+/// hledání, jména a ikony běžících programů). Na dvou jádrech bylo
+/// původních 15 a 30 % pořád znát: k tomu se přičte okno a měření.
+pub const PODIL_CEKA_SE: f64 = 0.10;
+
 thread_local! {
     static STROP: Cell<Option<Strop>> = const { Cell::new(None) };
 }

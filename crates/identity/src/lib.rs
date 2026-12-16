@@ -279,6 +279,9 @@ fn worker(
     generation: Arc<AtomicU64>,
 ) {
     let _ = win_sys::threading::set_current_thread_below_normal();
+    // Po startu služby se ověřuje podpis každého běžícího programu
+    // a tahá jeho ikona, stovky souborů v jednom kuse.
+    win_sys::threading::omez_vlakno(win_sys::threading::PODIL_CEKA_SE);
     let mut sig_cache: HashMap<SigKey, Identity> = HashMap::new();
     // Služba startuje při bootu dřív, než se kdokoli přihlásí, takže
     // hive uživatele v HKEY_USERS ještě není a jeho aplikace „jen pro
@@ -304,6 +307,7 @@ fn worker(
             }
         }
         let Some(job) = job else { continue };
+        win_sys::threading::nadech();
         let path = win_sys::procinfo::image_path(job.pid);
 
         // Cache podle (cesta, velikost, mtime) — procesy stejné binárky

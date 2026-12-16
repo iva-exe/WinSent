@@ -194,11 +194,6 @@ static OVERENO: std::sync::Mutex<std::collections::BTreeMap<char, u64>> =
 static NEOVERENE: std::sync::Mutex<std::collections::BTreeSet<char>> =
     std::sync::Mutex::new(std::collections::BTreeSet::new());
 
-/// Kolik z celého procesoru smí vzít práce, o kterou si nikdo neřekl…
-const PODIL_TISE: f64 = 0.15;
-/// …a práce, na jejíž výsledek někdo čeká (první index, obnova po hledání).
-const PODIL_CEKA_SE: f64 = 0.30;
-
 /// Jak dlouho platí uložený rozbor disků (duplicity, největší složky).
 /// Dřív se počítal po každém startu: celý strom disku, minuty práce,
 /// a to i několikrát za den.
@@ -338,7 +333,7 @@ fn obnov_na_pozadi(
         .name(format!("index-{letter}"))
         .spawn(move || {
             let _ = win_sys::threading::set_current_thread_below_normal();
-            win_sys::threading::omez_vlakno(PODIL_CEKA_SE);
+            win_sys::threading::omez_vlakno(win_sys::threading::PODIL_CEKA_SE);
             let postaveny = {
                 let _drzim = OBNOVA.lock().expect("obnova lock");
                 fs_index::VolumeIndex::build(letter)
@@ -876,7 +871,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     if plati {
                         // Dočasné soubory se uklízejí nejčastěji, stará
                         // velikost by po restartu mátla.
-                        win_sys::threading::omez_vlakno(PODIL_TISE);
+                        win_sys::threading::omez_vlakno(win_sys::threading::PODIL_TISE);
                         r.junk = r
                             .junk
                             .into_iter()
@@ -908,9 +903,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     Duration::from_secs(if nactene.is_empty() { 3 } else { 120 }),
                 );
                 win_sys::threading::omez_vlakno(if nactene.is_empty() {
-                    PODIL_CEKA_SE
+                    win_sys::threading::PODIL_CEKA_SE
                 } else {
-                    PODIL_TISE
+                    win_sys::threading::PODIL_TISE
                 });
                 if stop.load(Ordering::SeqCst) {
                     return;
@@ -997,7 +992,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     }
                 }
                 // Index je, na zbytek už nikdo nečeká.
-                win_sys::threading::omez_vlakno(PODIL_TISE);
+                win_sys::threading::omez_vlakno(win_sys::threading::PODIL_TISE);
                 // Analýza nad indexy, které už jsou i ve sdílené mapě
                 // (zámek se nedrží — hledání jede dál).
                 cleanup.lock().expect("cleanup lock").running = true;
@@ -1226,7 +1221,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             .name("inventory".into())
             .spawn(move || {
                 let _ = win_sys::threading::set_current_thread_below_normal();
-                win_sys::threading::omez_vlakno(PODIL_TISE);
+                win_sys::threading::omez_vlakno(win_sys::threading::PODIL_TISE);
                 // COM pro WIC dekódování PNG log (MSIX ikony).
                 win_sys::wic::init_com_for_thread();
                 let mut last_scan: Option<Instant> = None;
