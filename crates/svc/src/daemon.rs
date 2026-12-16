@@ -95,6 +95,11 @@ fn zajisti_index(
     obnovovane: &Obnovovane,
     letter: char,
 ) -> Result<Arc<fs_index::VolumeIndex>, String> {
+    // Index načtený po startu ze starého snímku: odpovědět z něj hned,
+    // ale teď, když ho někdo opravdu chce, ho i obnovit.
+    if NEOVERENE.lock().expect("neoverene lock").remove(&letter) {
+        obnov_na_pozadi(fs_idx, cleanup, obnovovane, letter);
+    }
     if let Some(idx) = fs_idx
         .lock()
         .expect("fs index lock")
@@ -183,6 +188,52 @@ fn zajisti_index(
 /// nevadí.
 static OVERENO: std::sync::Mutex<std::collections::BTreeMap<char, u64>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
+
+/// Svazky, jejichž index v paměti je starý snímek a po startu se
+/// neobnovil, protože o hledání zatím nikdo nestál.
+static NEOVERENE: std::sync::Mutex<std::collections::BTreeSet<char>> =
+    std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Kolik z celého procesoru smí vzít práce, o kterou si nikdo neřekl…
+const PODIL_TISE: f64 = 0.15;
+/// …a práce, na jejíž výsledek někdo čeká (první index, obnova po hledání).
+const PODIL_CEKA_SE: f64 = 0.30;
+
+/// Jak dlouho platí uložený rozbor disků (duplicity, největší složky).
+/// Dřív se počítal po každém startu: celý strom disku, minuty práce,
+/// a to i několikrát za den.
+const ROZBOR_PLATI_S: i64 = 24 * 3600;
+/// První bajt souboru s rozborem. Zvednout při změně `CleanupReport`.
+const ROZBOR_VERZE: u8 = 1;
+
+fn uloz_rozbor(r: &core_types::proc::CleanupReport) {
+    let mut data = vec![ROZBOR_VERZE];
+    let hotovo = postcard::to_stdvec(r)
+        .map_err(|e| e.to_string())
+        .and_then(|d| {
+            data.extend(d);
+            fs_index::snapshot::uloz_rozbor(&data).map_err(|e| e.to_string())
+        });
+    if let Err(e) = hotovo {
+        tracing::warn!(error = %e, "rozbor disků se nepodařilo uložit");
+    }
+}
+
+fn nacti_rozbor() -> Option<core_types::proc::CleanupReport> {
+    rozbal_rozbor(&fs_index::snapshot::nacti_rozbor()?)
+}
+
+fn rozbal_rozbor(data: &[u8]) -> Option<core_types::proc::CleanupReport> {
+    let (&ROZBOR_VERZE, telo) = data.split_first()? else {
+        return None;
+    };
+    postcard::from_bytes(telo).ok()
+}
+
+/// Platí rozbor ještě? Čas z budoucnosti (přestavené hodiny) ne.
+fn rozbor_plati(hotovo: i64, ted: i64) -> bool {
+    (0..ROZBOR_PLATI_S).contains(&(ted - hotovo))
+}
 
 /// Obnovy na pozadí běží po jedné — každá čte celou MFT a drží
 /// stovky MB. Vlastní zámek, ne zámek stavby: ten bere i hledání při
@@ -279,6 +330,7 @@ fn obnov_na_pozadi(
             return;
         }
     }
+    NEOVERENE.lock().expect("neoverene lock").remove(&letter);
     let fs_idx = Arc::clone(fs_idx);
     let cleanup = Arc::clone(cleanup);
     let obnovovane = Arc::clone(obnovovane);
@@ -286,6 +338,7 @@ fn obnov_na_pozadi(
         .name(format!("index-{letter}"))
         .spawn(move || {
             let _ = win_sys::threading::set_current_thread_below_normal();
+            win_sys::threading::omez_vlakno(PODIL_CEKA_SE);
             let postaveny = {
                 let _drzim = OBNOVA.lock().expect("obnova lock");
                 fs_index::VolumeIndex::build(letter)
@@ -483,11 +536,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 // pádu za 2 minuty (opakované pády = tentýž problém).
                 let mut last_crash: std::collections::HashMap<String, i64> =
                     std::collections::HashMap::new();
-                // Po záseku 10 s burst na 10 Hz (SPEC 3.3) — jemnější
-                // živý obraz okna; do DB jde pořád max 1 vzorek/s.
-                let mut burst_until = Instant::now();
                 // Kdy se naposledy odebrala síťová statistika z ETW —
-                // interval smyčky není konstantní (viz burst níž).
+                // pod zátěží není interval smyčky přesně sekunda.
                 let mut last_net_take = Instant::now();
 
                 while !stop.load(Ordering::SeqCst) {
@@ -503,9 +553,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             //
                             // Nasčítané bajty je nutné vydělit skutečně
                             // uplynulým časem, ne konstantní sekundou:
-                            // po záseku jede smyčka 10 Hz a rychlosti by
-                            // vyšly desetkrát nižší — přesně v okamžiku,
-                            // kdy se uživatel dívá, co systém brzdí.
+                            // při záseku se smyčka opozdí a rychlosti by
+                            // nesouhlasily přesně v okamžiku, kdy se
+                            // uživatel dívá, co systém brzdí.
                             if let Some(etw_state) = etw.as_ref() {
                                 let now = Instant::now();
                                 let secs = now.duration_since(last_net_take).as_secs_f64();
@@ -635,7 +685,6 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                                         continue;
                                     }
                                     last_stall_ts = hit.ts;
-                                    burst_until = Instant::now() + Duration::from_secs(10);
                                     let v = classify_stall(&system, &procs);
                                     let top: Vec<String> = v
                                         .top
@@ -698,7 +747,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 );
                             }
                             seen.retain(|_, (_, _, _, last)| ts - *last < 15);
-                            // Do DB max 1 vzorek/s i během burstu.
+                            // Do DB max 1 vzorek/s.
                             if ts != last_sent_ts {
                                 last_sent_ts = ts;
                                 sber.lock()
@@ -722,12 +771,11 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         // a další tick to zkusí znovu (SPEC kap. 22).
                         Err(e) => tracing::error!(error = %e, "tick sampleru selhal"),
                     }
-                    let interval = if Instant::now() < burst_until {
-                        Duration::from_millis(100)
-                    } else {
-                        Duration::from_millis(1000)
-                    };
-                    wait_or_stop(&stop, interval);
+                    // Pořád jednou za sekundu, i po záseku. Dřív se na
+                    // 10 s přešlo na 10 Hz, jenže okno i databáze berou
+                    // vzorek po sekundě, takže to nikdo neviděl, a slabý
+                    // počítač to dotlačilo k dalšímu záseku a dalším 10 s.
+                    wait_or_stop(&stop, Duration::from_millis(1000));
                 }
                 if let Some(s) = etw.take() {
                     collector_etw::shutdown(s);
@@ -806,6 +854,11 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         }
                     }
                     nactene.insert(letter);
+                    if fs_index::snapshot::stari_s(letter)
+                        .is_none_or(|s| s > fs_index::snapshot::CERSTVOST_S)
+                    {
+                        NEOVERENE.lock().expect("neoverene lock").insert(letter);
+                    }
                     tracing::info!(
                         volume = %letter,
                         entries,
@@ -814,16 +867,51 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     );
                 }
 
+                // Výsledek z minula ukázat hned. Dokud platí, není co
+                // dělat: hledat je z čeho a index se obnoví, až ho někdo
+                // otevře (NEOVERENE).
+                let mut plati = false;
+                if let Some(mut r) = nacti_rozbor() {
+                    plati = rozbor_plati(r.finished_ts, unix_now());
+                    if plati {
+                        // Dočasné soubory se uklízejí nejčastěji, stará
+                        // velikost by po restartu mátla.
+                        win_sys::threading::omez_vlakno(PODIL_TISE);
+                        r.junk = r
+                            .junk
+                            .into_iter()
+                            .map(|(p, _)| {
+                                let v = fs_index::dir_size_bounded(&p, 100_000);
+                                (p, v)
+                            })
+                            .filter(|(_, v)| *v > 0)
+                            .collect();
+                    }
+                    cleanup.lock().expect("cleanup lock").report = Some(r);
+                } else if let Ok(mut c) = cleanup.lock() {
+                    // Ať okno řekne „počítám", ne prázdno.
+                    c.running = true;
+                }
+                if plati && nactene.len() == letters.len() {
+                    tracing::info!("rozbor disků je čerstvý, po startu se nepočítá");
+                    return;
+                }
+
                 // Odklad před čtením MFT všech svazků. Když je z čeho
                 // hledat, počká se, až se systém po startu usadí;
                 // když ne, čeká na index uživatel a protahovat mu to
-                // o půl minuty nemá důvod. Úplně bez odkladu to ale
-                // taky nejde — vlákno má sice nižší prioritu procesoru,
-                // ale ne I/O, takže by se pralo se startem Windows.
+                // nemá důvod. Úplně bez odkladu to ale taky nejde —
+                // vlákno má sice nižší prioritu procesoru, ale ne I/O,
+                // takže by se pralo se startem Windows.
                 wait_or_stop(
                     &stop,
-                    Duration::from_secs(if nactene.is_empty() { 3 } else { 15 }),
+                    Duration::from_secs(if nactene.is_empty() { 3 } else { 120 }),
                 );
+                win_sys::threading::omez_vlakno(if nactene.is_empty() {
+                    PODIL_CEKA_SE
+                } else {
+                    PODIL_TISE
+                });
                 if stop.load(Ordering::SeqCst) {
                     return;
                 }
@@ -868,6 +956,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             if let Some(e) = c.indexing.iter_mut().find(|e| e.0 == letter) {
                                 *e = (letter, entries, true, None);
                             }
+                            NEOVERENE.lock().expect("neoverene lock").remove(&letter);
                             tracing::info!(volume = %letter, entries, "auto-index hotový");
                             // Zámek stavu se pouští PŘED uložením:
                             // zápis stovek megabajtů drží kolem 300 ms
@@ -907,6 +996,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         }
                     }
                 }
+                // Index je, na zbytek už nikdo nečeká.
+                win_sys::threading::omez_vlakno(PODIL_TISE);
                 // Analýza nad indexy, které už jsou i ve sdílené mapě
                 // (zámek se nedrží — hledání jede dál).
                 cleanup.lock().expect("cleanup lock").running = true;
@@ -943,18 +1034,22 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     big_files.extend(b.files.into_iter().map(|(p, s)| (letter, p, s)));
                     big_dirs.extend(b.dirs.into_iter().map(|(p, s)| (letter, p, s)));
                 }
-                {
-                    let mut c = cleanup.lock().expect("cleanup lock");
-                    c.running = false;
-                    c.report = Some(core_types::proc::CleanupReport {
-                        dups: rep.dups,
-                        zero_byte: rep.zero_byte,
-                        junk: rep.junk,
-                        finished_ts: unix_now(),
-                        big_files,
-                        big_dirs,
-                    });
+                // Přerušený výpočet je neúplný, ten se den držet nesmí.
+                if stop.load(Ordering::SeqCst) {
+                    return;
                 }
+                let report = core_types::proc::CleanupReport {
+                    dups: rep.dups,
+                    zero_byte: rep.zero_byte,
+                    junk: rep.junk,
+                    finished_ts: unix_now(),
+                    big_files,
+                    big_dirs,
+                };
+                uloz_rozbor(&report);
+                let mut c = cleanup.lock().expect("cleanup lock");
+                c.running = false;
+                c.report = Some(report);
             })?
     };
 
@@ -1131,6 +1226,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             .name("inventory".into())
             .spawn(move || {
                 let _ = win_sys::threading::set_current_thread_below_normal();
+                win_sys::threading::omez_vlakno(PODIL_TISE);
                 // COM pro WIC dekódování PNG log (MSIX ikony).
                 win_sys::wic::init_com_for_thread();
                 let mut last_scan: Option<Instant> = None;
@@ -1185,6 +1281,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             if !missing {
                                 continue;
                             }
+                            win_sys::threading::nadech();
                             if let Some(ico) = inventory_icon(app, &lnk_index, &app_paths) {
                                 icon_store_inv
                                     .lock()
@@ -2429,6 +2526,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
 
     // Úklid: probudit IPC server z blokujícího čekání a počkat na vlákna.
     tracing::info!("zastavuji démona");
+    // Na inventář se čeká; ať nedobíhá přibrzděný.
+    win_sys::threading::ukonci_praci();
     ipc::server::wake();
     let _ = ipc_handle.join();
     let _ = sampler_handle.join();
@@ -2439,8 +2538,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     // Úklidová analýza se ZÁMĚRNĚ nejoinuje: běží minuty (hashování
     // duplicit, průchod stromem) a čekání na ni by protahovalo vypnutí
     // služby o celou tu dobu — SCM by hlásil Stopped, ale proces by
-    // dál držel binárku. Výsledek je jen cache v paměti; zahodit ho
-    // při vypnutí nic nestojí. Vlákno skončí s procesem.
+    // dál držel binárku. Nedopočítaný výsledek se neukládá a zahodit
+    // ho při vypnutí nic nestojí. Vlákno skončí s procesem.
     drop(cleanup_handle);
     let _ = store_handle.join();
     tracing::info!("démon ukončen čistě");
@@ -3428,6 +3527,30 @@ mod tests {
 #[cfg(test)]
 mod snimek_tests {
     use super::*;
+
+    #[test]
+    fn rozbor_prezije_ulozeni_a_starne() {
+        let r = core_types::proc::CleanupReport {
+            dups: vec![(5, vec![r"C:\a.zip".into(), r"D:\a.zip".into()])],
+            zero_byte: vec![],
+            junk: vec![(r"C:\Windows\Temp".into(), 7)],
+            finished_ts: 1000,
+            big_files: vec![('C', r"C:\x".into(), 9)],
+            big_dirs: vec![],
+        };
+        let mut data = vec![ROZBOR_VERZE];
+        data.extend(postcard::to_stdvec(&r).unwrap());
+        assert_eq!(rozbal_rozbor(&data), Some(r));
+        // Useknutý, prázdný nebo z jiné verze = jako by nebyl.
+        assert_eq!(rozbal_rozbor(&data[..data.len() - 3]), None);
+        assert_eq!(rozbal_rozbor(&[]), None);
+        data[0] += 1;
+        assert_eq!(rozbal_rozbor(&data), None);
+
+        assert!(rozbor_plati(1000, 1000) && rozbor_plati(1000, 1000 + ROZBOR_PLATI_S - 1));
+        assert!(!rozbor_plati(1000, 1000 + ROZBOR_PLATI_S));
+        assert!(!rozbor_plati(1000, 999));
+    }
 
     #[test]
     fn snimek_se_neprepisuje_kvuli_drobnym_zmenam() {

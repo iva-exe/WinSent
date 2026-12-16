@@ -39,6 +39,7 @@ toml = { workspace = true }
 notify = { workspace = true }
 ctrlc = { workspace = true }
 thiserror = { workspace = true }
+postcard = { workspace = true }
 
 # Zabudování ikony do PE resource (build.rs).
 [build-dependencies]

@@ -10,6 +10,10 @@ pub mod snapshot;
 
 use std::collections::HashMap;
 
+// V hledání, na které někdo čeká, nedělá nic; brzdí jen vlákna služby,
+// která si strop nastavila (viz win_sys::threading).
+use win_sys::threading::{konci_se, nadech};
+
 /// Chyby této crate.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -64,6 +68,9 @@ impl VolumeIndex {
             n += 1;
             if n.is_multiple_of(20_000) {
                 on_progress(n);
+            }
+            if n.is_multiple_of(4096) {
+                nadech();
             }
             nodes.insert(
                 e.file_ref,
@@ -364,7 +371,10 @@ pub fn cleanup_analysis(indexes: &[&VolumeIndex]) -> CleanupReport {
     // ── Kandidáti: jméno_lc → cesty (jen zajímavé přípony) ──
     let mut by_name: HashMap<String, Vec<String>> = HashMap::new();
     for idx in indexes {
-        for (file_ref, n) in &idx.nodes {
+        for (i, (file_ref, n)) in idx.nodes.iter().enumerate() {
+            if i % 4096 == 0 {
+                nadech();
+            }
             if n.attrs & ATTR_DIR != 0 || n.name.len() < 6 {
                 continue;
             }
@@ -388,6 +398,10 @@ pub fn cleanup_analysis(indexes: &[&VolumeIndex]) -> CleanupReport {
         let mut h = DefaultHasher::new();
         let mut buf = vec![0u8; 1 << 20];
         loop {
+            nadech();
+            if konci_se() {
+                return None;
+            }
             let n = f.read(&mut buf).ok()?;
             if n == 0 {
                 break;
@@ -398,6 +412,9 @@ pub fn cleanup_analysis(indexes: &[&VolumeIndex]) -> CleanupReport {
     };
     let mut stats = 0usize;
     for (_, paths) in by_name {
+        if konci_se() {
+            return report;
+        }
         if paths.len() < 2 || paths.len() > 10 || stats > 30_000 {
             continue;
         }
@@ -412,6 +429,7 @@ pub fn cleanup_analysis(indexes: &[&VolumeIndex]) -> CleanupReport {
         if paths.len() < 2 {
             continue;
         }
+        nadech();
         let mut by_size: HashMap<u64, Vec<String>> = HashMap::new();
         for p in paths {
             stats += 1;
@@ -450,8 +468,9 @@ pub fn cleanup_analysis(indexes: &[&VolumeIndex]) -> CleanupReport {
     let mut stack: Vec<std::path::PathBuf> = profily.clone();
     let mut visited = 0usize;
     while let Some(dir) = stack.pop() {
+        nadech();
         visited += 1;
-        if visited > 120_000 || report.zero_byte.len() >= 300 {
+        if konci_se() || visited > 120_000 || report.zero_byte.len() >= 300 {
             break;
         }
         let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -580,6 +599,7 @@ pub fn largest_items_until(
         if cancelled() {
             break;
         }
+        nadech();
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };
@@ -683,11 +703,15 @@ fn je_predek(predek: &str, cesta: &str) -> bool {
 }
 
 /// Velikost adresáře s pojistkou na počet položek.
-fn dir_size_bounded(path: &str, max_entries: usize) -> u64 {
+pub fn dir_size_bounded(path: &str, max_entries: usize) -> u64 {
     let mut total = 0u64;
     let mut stack = vec![std::path::PathBuf::from(path)];
     let mut n = 0usize;
     while let Some(dir) = stack.pop() {
+        nadech();
+        if konci_se() {
+            return total;
+        }
         let Ok(rd) = std::fs::read_dir(&dir) else {
             continue;
         };

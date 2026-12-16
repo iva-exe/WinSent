@@ -241,7 +241,8 @@ V kolektoru běží **heartbeat vlákno** na `THREAD_PRIORITY_TIME_CRITICAL`, ti
 ```
 if actual_delta > expected_delta * 3:
     zaznamenej stall_event { start, duration }
-    přepni sampler na 10 Hz na následujících 10 s
+    # sampler zůstává na 1 Hz: 10 Hz po záseku nikdo nečetl a slabé PC
+    # to dotlačilo k dalšímu záseku (12/2026)
     dumpni z ring bufferu okno T-10s .. T+10s
     klasifikuj příčinu (viz níže)
 ```

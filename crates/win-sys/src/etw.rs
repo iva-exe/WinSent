@@ -443,7 +443,7 @@ impl Consumer {
     /// Odebere nasčítané síťové bajty per protějšek od minulého volání.
     /// Mapa se vymění za prázdnou. Vrací BAJTY za uplynulý interval,
     /// ne B/s — dělení časem patří volajícímu, protože smyčka sampleru
-    /// neběží pořád stejně rychle (burst 10 Hz po záseku).
+    /// neběží pod zátěží přesně po sekundě.
     pub fn take_net(&self) -> NetTotals {
         let mut net = self._ctx.net.lock().expect("net totals lock");
         std::mem::take(&mut *net)

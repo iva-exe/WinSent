@@ -81,6 +81,7 @@ pub fn scan() -> Vec<AppEntry> {
 
     // ── Uninstall registry (základ seznamu, High) ──
     for u in uninstall_entries() {
+        win_sys::threading::nadech();
         let name = u.display_name.clone();
         let key = format!("app:{}", name.to_ascii_lowercase());
         let entry = apps.entry(key.clone()).or_insert_with(|| AppEntry {
@@ -234,6 +235,7 @@ pub fn scan() -> Vec<AppEntry> {
         if app.kind != "desktop" {
             continue;
         }
+        win_sys::threading::nadech();
         heuristic_paths(app, &profiles, &programdata);
         registry_branches(app);
     }

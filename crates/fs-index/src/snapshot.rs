@@ -175,6 +175,31 @@ pub fn zapis(idx: &VolumeIndex, w: &mut impl Write) -> std::io::Result<()> {
 pub fn uloz(idx: &VolumeIndex) -> std::io::Result<PathBuf> {
     let cil = soubor(idx.letter)
         .ok_or_else(|| std::io::Error::other("neznámé umístění pro uložený index"))?;
+    uloz_soubor(cil, |w| zapis(idx, w))
+}
+
+/// Výsledek rozboru disků vedle indexů: platí pro něj totéž (zahoditelná
+/// mezipaměť se jmény cizích souborů, píše jen služba).
+const ROZBOR: &str = "rozbor.bin";
+const STROP_ROZBORU: u64 = 16 * 1024 * 1024;
+
+pub fn uloz_rozbor(data: &[u8]) -> std::io::Result<PathBuf> {
+    uloz_soubor(zabezpeceny_adresar()?.join(ROZBOR), |w| w.write_all(data))
+}
+
+pub fn nacti_rozbor() -> Option<Vec<u8>> {
+    let f = std::fs::File::open(zabezpeceny_adresar().ok()?.join(ROZBOR)).ok()?;
+    let mut data = Vec::new();
+    std::io::Read::take(f, STROP_ROZBORU + 1)
+        .read_to_end(&mut data)
+        .ok()?;
+    (data.len() as u64 <= STROP_ROZBORU).then_some(data)
+}
+
+fn uloz_soubor(
+    cil: PathBuf,
+    obsah: impl FnOnce(&mut BufWriter<std::fs::File>) -> std::io::Result<()>,
+) -> std::io::Result<PathBuf> {
     zabezpeceny_adresar()?;
     // Adresář zvenku zamčený je až od téhle verze. Kdo si do něj dřív
     // stihl založit podadresář nebo junction se jménem cílového
@@ -208,7 +233,7 @@ pub fn uloz(idx: &VolumeIndex) -> std::io::Result<PathBuf> {
             .create_new(true)
             .open(&docasny)?;
         let mut w = BufWriter::with_capacity(1 << 20, f);
-        zapis(idx, &mut w)?;
+        obsah(&mut w)?;
         let f = w.into_inner().map_err(|e| e.into_error())?;
         f.sync_all()?;
     }

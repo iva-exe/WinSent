@@ -15,6 +15,9 @@
 	import { cubicOut } from 'svelte/easing';
 
 	const DELKA = 500;
+	// Na slabém procesoru čísla skáčou rovnou: půl vteřiny překreslování
+	// po každém vzorku je tam to nejdražší, co otevřené okno dělá.
+	const SLABY = (globalThis.navigator?.hardwareConcurrency ?? 8) <= 4;
 	// 14,7 ms: 175 Hz → každý 3. snímek (58 Hz), 144 Hz → každý 3.,
 	// 120 Hz → každý 2., 60 Hz → každý. Rezerva 2 ms kvůli kolísání rAF.
 	const KROK = 1000 / 60 - 2;
@@ -123,6 +126,10 @@
 		// bez druhé podmínky by se kvůli němu rozjížděla prázdná animace
 		// každou sekundu.
 		if (v == null || v === anim.cil || (Number.isNaN(v) && Number.isNaN(anim.cil))) return;
+		if (SLABY) {
+			anim.cil = zobrazeno = v;
+			return;
+		}
 		spust(anim, v);
 	});
 
