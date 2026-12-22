@@ -72,6 +72,9 @@ pub struct Kbelik {
     pub sit: Vec<SitAplikace>,
     /// Druh zátěže a kdo v něm vedl; None = měřilo se, ale nikdo.
     pub top: Vec<(u8, Option<Top>)>,
+    /// Teploty disků (index, °C). Posílá je vlastní vlákno samostatným
+    /// kbelíkem — čtení SMART nesmí zdržet sampler.
+    pub disky: Vec<(u32, i32)>,
 }
 
 fn app_id(
@@ -148,8 +151,56 @@ pub fn zapis_in(tx: &Connection, kbeliky: &[Kbelik]) -> Result<(), rusqlite::Err
             )?
             .execute(params![k.ts, *druh as i64, app, hodnota as i64])?;
         }
+        for (disk, c) in &k.disky {
+            tx.prepare_cached("INSERT OR REPLACE INTO teplota_disku (ts, disk, c) VALUES (?1, ?2, ?3)")?
+                .execute(params![k.ts, disk, c])?;
+        }
     }
     Ok(())
+}
+
+/// Body teploty v čase: (ts, °C).
+pub type Teploty = Vec<(i64, f32)>;
+
+/// Teploty po 10 s: procesor, grafika a disky podle indexu. Co čidlo
+/// nehlásilo, to v řadě chybí. Čte jen dva spodní stupně kaskády, tedy
+/// týden zpátky.
+#[allow(clippy::type_complexity)]
+pub fn teploty(
+    conn: &Connection,
+    from: i64,
+    to: i64,
+) -> Result<(Teploty, Teploty, Vec<(u32, Teploty)>), rusqlite::Error> {
+    let (mut cpu, mut gpu) = (Vec::new(), Vec::new());
+    let mut stmt = conn.prepare_cached(
+        "SELECT ts, cpu_temp_c, gpu_temp_c FROM system_10s WHERE ts BETWEEN ?1 AND ?2
+         UNION ALL
+         SELECT (ts/10)*10, AVG(cpu_temp_c), AVG(gpu_temp_c) FROM system_1s
+         WHERE ts BETWEEN ?1 AND ?2 GROUP BY ts/10
+         ORDER BY 1",
+    )?;
+    let mut rows = stmt.query(params![from, to])?;
+    while let Some(r) = rows.next()? {
+        let ts = r.get(0)?;
+        if let Some(c) = r.get::<_, Option<f64>>(1)? {
+            cpu.push((ts, c as f32));
+        }
+        if let Some(c) = r.get::<_, Option<f64>>(2)? {
+            gpu.push((ts, c as f32));
+        }
+    }
+    let mut disky: BTreeMap<u32, Teploty> = BTreeMap::new();
+    let mut stmt = conn.prepare_cached(
+        "SELECT ts, disk, c FROM teplota_disku WHERE ts BETWEEN ?1 AND ?2 ORDER BY ts",
+    )?;
+    let mut rows = stmt.query(params![from, to])?;
+    while let Some(r) = rows.next()? {
+        disky
+            .entry(r.get(1)?)
+            .or_default()
+            .push((r.get(0)?, r.get::<_, i64>(2)? as f32));
+    }
+    Ok((cpu, gpu, disky.into_iter().collect()))
 }
 
 /// Totéž ve vlastní transakci.
@@ -449,7 +500,32 @@ mod tests {
                 ),
                 (DISK, None),
             ],
+            disky: Vec::new(),
         }
+    }
+
+    #[test]
+    fn teploty_z_obou_stupnu_a_disku() {
+        let mut c = db();
+        c.execute_batch(
+            "INSERT INTO system_10s (ts, cpu_pct, mem_used_mb, cpu_temp_c, gpu_temp_c)
+                VALUES (100, 1, 1, 50, NULL);
+             INSERT INTO system_1s (ts, cpu_pct, mem_used_mb, cpu_temp_c, gpu_temp_c) VALUES
+                (110, 1, 1, 40, 60), (111, 1, 1, 60, NULL), (120, 1, 1, NULL, 70);",
+        )
+        .unwrap();
+        let disk = |ts, disky| Kbelik { ts, disky, ..Kbelik::default() };
+        zapis(&mut c, &[disk(100, vec![(0, 41), (2, 35)]), disk(130, vec![(0, 42)])]).unwrap();
+        let (cpu, gpu, disky) = teploty(&c, 100, 200).unwrap();
+        assert_eq!(cpu, vec![(100, 50.0), (110, 50.0)]);
+        assert_eq!(gpu, vec![(110, 60.0), (120, 70.0)]);
+        assert_eq!(
+            disky,
+            vec![(0, vec![(100, 41.0), (130, 42.0)]), (2, vec![(100, 35.0)])]
+        );
+        // Staré teploty disků odchází s přehledem.
+        crate::retention::tick(&c).unwrap();
+        assert!(teploty(&c, 0, 200).unwrap().2.is_empty());
     }
 
     #[test]

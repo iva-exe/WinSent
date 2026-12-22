@@ -5,9 +5,9 @@
 	// v Programs.
 	//
 	// `grafy` = [{ id, nazev, mode, ts, values, values2, popisky, yMin }];
-	// mode 'net' má dvě řady, ostatní jsou procenta.
+	// mode 'net' má dvě řady, 'temp' je ve °C, ostatní jsou procenta.
 	import LiveChart from '$lib/LiveChart.svelte';
-	import { colorForLoad, fmtBps } from '$lib/barvy.js';
+	import { barvaTermoText, colorForLoad, fmtBps } from '$lib/barvy.js';
 
 	let {
 		grafy = [],
@@ -86,6 +86,10 @@
 				{#if g.mode === 'net'}
 					<span class="down">{g.popisky?.[0] ?? '↓'} {fmtBps(cteni[i].a)}</span>
 					<span class="up">{g.popisky?.[1] ?? '↑'} {fmtBps(cteni[i].b)}</span>
+				{:else if g.mode === 'temp'}
+					<span style:color={barvaTermoText(cteni[i].a)}>
+						{cteni[i].a == null ? '—' : `${cteni[i].a.toFixed(0)} °C`}
+					</span>
 				{:else}
 					<span style:color={cteni[i].a == null ? null : colorForLoad(cteni[i].a)}>
 						{pct(cteni[i].a)}

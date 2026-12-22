@@ -1,7 +1,7 @@
 <script>
 	import { invoke } from '@tauri-apps/api/core';
 	import { zatezSystemu } from '$lib/sysload.js';
-	import { colorForLoad, colorForTemp, barvaBunky, jeNula, fmtMem, fmtBps } from '$lib/barvy.js';
+	import { colorForLoad, colorForTemp, barvaTermoText, barvaBunky, jeNula, fmtMem, fmtBps } from '$lib/barvy.js';
 	import { prefs } from '$lib/prefs.svelte.js';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { onMount } from 'svelte';
@@ -75,7 +75,8 @@
 		{ id: 'ram', label: 'RAM' },
 		{ id: 'gpu', label: 'GPU' },
 		{ id: 'disk', label: 'Disk' },
-		{ id: 'net', label: 'Síť' }
+		{ id: 'net', label: 'Síť' },
+		{ id: 'temp', label: 'Teploty' }
 	];
 	const chartValues = $derived(
 		mode === 'cpu' ? cpu : mode === 'ram' ? mem : mode === 'gpu' ? gpu : mode === 'net' ? down : sys
@@ -85,6 +86,8 @@
 	// Osa je společná pro všechny záložky — přepnutí z Přehledu na CPU
 	// zůstane na místě, které si člověk našel.
 	const osa = new Osa();
+	// Teplota se hýbe pomalu: její záložka začíná na celém dni.
+	const osaTeplot = new Osa(86400);
 
 	// ── Sekce pod osou: která aplikace nejvíc zatěžovala systém nebo
 	// tu jeho část, kterou záložka ukazuje ──
@@ -103,7 +106,7 @@
 		disk: { druh: 4, co: 'disk', bajty: true, hodnota: (g) => g.disk_bps },
 		net: { druh: 5, co: 'síť', bajty: true }
 	};
-	const druhSekci = $derived(mode === 'prehled' ? 'sys' : mode);
+	const druhSekci = $derived(mode === 'prehled' || mode === 'temp' ? 'sys' : mode);
 	const coSekci = $derived(DRUHY[druhSekci]);
 	// Druh → body.
 	let topHist = $state.raw({});
@@ -163,6 +166,98 @@
 		};
 	}
 
+	// ── Teploty: čidlo → { ts, v, min, max } ──
+	// Historii po 10 s dává služba, konec řady procesoru a grafiky
+	// doplňují živé vzorky. Čidlo, které nehlásí, v seznamu vůbec není.
+	let teploty = $state({});
+	const teplotyVidet = $derived(mode === 'temp' || mode === 'prehled');
+	let teplotyDo = 0;
+	let teplotyBezi = false;
+	$effect(() => {
+		if (teplotyVidet) untrack(nactiTeploty);
+	});
+
+	async function nactiTeploty() {
+		if (document.hidden || !teplotyVidet || teplotyBezi) return;
+		teplotyBezi = true;
+		try {
+			const ted = Math.floor(Date.now() / 1000);
+			// Konec se čte znovu: poslední kbelík nebyl celý a teploty disků
+			// se zapisují o chvíli později.
+			const od = Math.max(teplotyDo - 60, ted - 86400);
+			const r = await invoke('query_teploty', { from: od, to: ted });
+			const nove = { cpu: r.cpu, gpu: r.gpu };
+			for (const [i, body] of r.disky) nove[`disk${i}`] = body;
+			const out = {};
+			for (const k of new Set([...Object.keys(teploty), ...Object.keys(nove)])) {
+				const ts = [];
+				const v = [];
+				const pridej = (t, c) => {
+					ts.push(t);
+					v.push(c);
+				};
+				const body = nove[k] ?? [];
+				const konec = body.at(-1)?.[0] ?? null;
+				const s = teploty[k];
+				const zacatek = body[0]?.[0] ?? Infinity;
+				// Co je před dotaženým úsekem, úsek sám a živé vzorky za ním.
+				s?.ts.forEach((t, i) => t >= ted - 86400 && t < zacatek && pridej(t, s.v[i]));
+				for (const [t, c] of body) pridej(t, c);
+				if (konec != null) s?.ts.forEach((t, i) => t >= konec + 10 && pridej(t, s.v[i]));
+				if (!ts.length) continue;
+				out[k] = { ts, v, min: Math.min(...v), max: Math.max(...v) };
+				if (konec != null) teplotyDo = Math.max(teplotyDo, konec);
+			}
+			teploty = out;
+		} catch {
+			/* služba mimo — křivky zůstanou, jak byly */
+		}
+		teplotyBezi = false;
+	}
+
+	function pridejTeplotu(k, t, c) {
+		if (c == null || !teploty[k]) return;
+		push(teploty[k].ts, t);
+		push(teploty[k].v, c);
+	}
+
+	const grafyTeplot = $derived(
+		Object.keys(teploty)
+			.sort((a, b) => poradiCidla(a) - poradiCidla(b))
+			.map((k) => ({
+				id: `temp-${k}`,
+				cidlo: k,
+				nazev: `Teplota ${jmenoCidla(k, 'disku')}`,
+				mode: 'temp',
+				...doTeraz(k)
+			}))
+	);
+	/// Disk se měří po půl minutě; do dalšího měření platí poslední
+	/// hodnota, jinak by křivka končila kus před okrajem.
+	function doTeraz(k) {
+		const { ts: t, v } = teploty[k];
+		const ted = ts.at(-1);
+		const od = ted - t.at(-1);
+		if (!k.startsWith('disk') || !(od > 0 && od <= 90)) return { ts: t, values: v };
+		return { ts: [...t, ted], values: [...v, v.at(-1)] };
+	}
+	const poradiCidla = (k) => (k === 'cpu' ? -2 : k === 'gpu' ? -1 : Number(k.slice(4)));
+	function jmenoCidla(k, disk = 'disk') {
+		if (k === 'cpu') return 'CPU';
+		if (k === 'gpu') return 'GPU';
+		const i = Number(k.slice(4));
+		const model = statics?.disks?.find((d) => d.index === i)?.model;
+		return `${disk} ${i}${model ? ` · ${model}` : ''}`;
+	}
+	/// Teplota čidla teď, nebo v zamčeném čase (null = tehdy se neměřila).
+	function teplotaCidla(k) {
+		const { ts, v } = teploty[k];
+		const t = pinned ?? Date.now() / 1000;
+		let i = ts.length - 1;
+		if (pinned != null) while (i > 0 && Math.abs(ts[i - 1] - t) <= Math.abs(ts[i] - t)) i--;
+		return Math.abs(ts[i] - t) <= 90 ? v[i] : null;
+	}
+
 	// Přehled: všechny grafy pod sebou.
 	const grafyPrehledu = $derived([
 		{ id: 'sys', nazev: 'System', mode: 'sys', ts, values: sys },
@@ -181,7 +276,8 @@
 				popisky: ['čtení', 'zápis']
 			};
 		}),
-		{ id: 'net', nazev: 'Síť', mode: 'net', ts, values: down, values2: up }
+		{ id: 'net', nazev: 'Síť', mode: 'net', ts, values: down, values2: up },
+		...grafyTeplot
 	]);
 
 	const grafyDisku = $derived(grafyPrehledu.filter((g) => g.id.startsWith('disk')));
@@ -750,6 +846,8 @@
 			gpu = push(gpu, s.gpu_pct);
 			down = push(down, s.net_rx_bps);
 			up = push(up, s.net_tx_bps);
+			pridejTeplotu('cpu', now, s.cpu_temp_c);
+			pridejTeplotu('gpu', now, s.gpu?.temp_c);
 
 			// Detail sekce: krátká historie jader + síťové špičky session.
 			coresHist = (s.cores ?? []).map((v, i) => [
@@ -1170,7 +1268,10 @@
 			pollProcs();
 		}, 1000);
 		const t2 = setInterval(pollIncidents, 30000);
-		const t3 = setInterval(nactiTop, 10000);
+		const t3 = setInterval(() => {
+			nactiTop();
+			nactiTeploty();
+		}, 10000);
 		// Probuzení okna: dohnat, co se mezitím nenavzorkovalo. Při
 		// schování se zapamatuje čas — od něj se po probuzení celý úsek
 		// přeskládá z databáze služby.
@@ -1184,6 +1285,7 @@
 			pollProcs();
 			pollIncidents();
 			nactiTop();
+			nactiTeploty();
 		};
 		document.addEventListener('visibilitychange', probuzeni);
 		return () => {
@@ -1482,9 +1584,9 @@
 	<div class="kill-toast {killToast.kind}">{killToast.text}</div>
 {/if}
 
-{#snippet sekce()}
+{#snippet sekce(osaGrafu = osa)}
 	<SekceOsy
-		{osa}
+		osa={osaGrafu}
 		body={top}
 		ted={ts.at(-1) ?? null}
 		ikony={iconUrls}
@@ -1549,6 +1651,24 @@
 				</SadaGrafu>
 			{:else}
 				<p class="err">{statics ? 'žádné disky' : 'čekám na info o discích…'}</p>
+			{/if}
+		{:else if mode === 'temp'}
+			{#if grafyTeplot.length}
+				<SadaGrafu
+					grafy={grafyTeplot}
+					osa={osaTeplot}
+					ted={ts.at(-1) ?? null}
+					{pinned}
+					vyska={grafyTeplot.length === 1 ? 210 : grafyTeplot.length === 2 ? 150 : 112}
+					markers={incidentMarkers}
+					onhover={(h) => (hover = h)}
+					onpin={(t) => (pinned = t)}
+					onmarker={(m) => m.id != null && goto('/incidents?id=' + m.id)}
+				>
+					{#snippet dole()}{@render sekce(osaTeplot)}{/snippet}
+				</SadaGrafu>
+			{:else}
+				<p class="err">{daemon.alive ? 'žádná součástka zatím teplotu nehlásí' : 'služba neběží — graf čeká na data'}</p>
 			{/if}
 		{:else if mode === 'prehled' && (daemon.alive || ts.length > 0)}
 			<SadaGrafu
@@ -1843,6 +1963,23 @@
 				{:else}
 					<p class="empty-note label-tech">žádná data disků…</p>
 				{/each}
+			</div>
+		{:else if mode === 'temp'}
+			<div class="tiles">
+				{#each grafyTeplot as g (g.id)}
+					{@const t = teplotaCidla(g.cidlo)}
+					{@const { min, max } = teploty[g.cidlo]}
+					<div class="tile">
+						<span class="label-tech">{jmenoCidla(g.cidlo)}</span>
+						<span class="tile-val value-mono" style:color={barvaTermoText(t)}>
+							<Num value={t} decimals={0} suffix=" °C" />
+						</span>
+						<span class="mod-sub label-tech">24 h: {min.toFixed(0)}–{max.toFixed(0)} °C</span>
+					</div>
+				{/each}
+				{#if !teploty.cpu}
+					<p class="empty-note label-tech">teplotu cpu windows nevydávají — přečte ji ovladač PawnIO (viz Hardware)</p>
+				{/if}
 			</div>
 		{:else}
 			<!-- Síť: aktuální + špičky za session -->
@@ -2144,6 +2281,14 @@
 		justify-content: space-between;
 		margin-bottom: 0.7rem;
 		min-height: 26px;
+	}
+	/* Když se hodnoty vedle přepínače nevejdou, jdou na vlastní řádek. */
+	.chart-card .card-head {
+		flex-wrap: wrap;
+		row-gap: 0.4rem;
+	}
+	.chart-card .readouts {
+		margin-left: auto;
 	}
 	/* Přepínač se nesmí ořezat — zalomí se raději hodnoty vpravo. */
 	.head-left {

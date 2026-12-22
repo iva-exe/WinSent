@@ -96,6 +96,38 @@ export function colorForTemp(c, druh = 'cpu') {
 	return barvaTeploty(c, druh);
 }
 
+// ── tepelná škála grafů ──────────────────────────────────────────
+// Grafy teplot mají vlastní přechod: tmavě fialová (studené) až neonová
+// oranžová (horké). Zastávky jsou ve °C, takže stejná barva znamená
+// u všech součástek stejnou teplotu.
+export const TERMO = [
+	[25, [84, 32, 168]],
+	[45, [147, 33, 190]],
+	[60, [219, 39, 137]],
+	[75, [255, 84, 64]],
+	[90, [255, 158, 54]]
+];
+
+function termoRgb(c) {
+	let [t0, b0] = TERMO[0];
+	if (c <= t0) return b0;
+	for (const [t, b] of TERMO) {
+		if (c <= t) return lerpC(b0, b, (c - t0) / (t - t0));
+		[t0, b0] = [t, b];
+	}
+	return b0;
+}
+
+/// Barva teploty v grafu.
+export const barvaTermo = (c) => rgb(termoRgb(c));
+
+/// Tatáž barva pro číslo: zesvětlená, tmavě fialový text by na tmavém
+/// panelu nešel přečíst.
+export function barvaTermoText(c) {
+	if (c == null) return 'var(--text-dim)';
+	return rgb(lerpC(termoRgb(c), [255, 255, 255], 0.35));
+}
+
 // ── stav: ok / warn / bad ────────────────────────────────────────
 // Plnost svazku, opotřebení SSD a síla signálu nejsou zátěž, ale stav:
 // tři schody bez přechodu. Třídy jsou tytéž, jaké mají stránky v CSS

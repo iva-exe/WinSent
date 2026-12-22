@@ -485,6 +485,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     let perm_tx = sample_tx.clone();
     // Klon pro doplnění přehledu za den před aktualizací.
     let prehled_tx = sample_tx.clone();
+    let teploty_tx = sample_tx.clone();
     // Klon pro audit akcí: jen budí zapisovací vlákno (UvolniZamek).
     let audit_tx = sample_tx.clone();
 
@@ -802,6 +803,11 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     // Úklidová analýza (v4E): auto-indexace všech NTFS svazků na pozadí
     // + duplicity/0B/junk. Stav sdílený s IPC (progres do UI).
     doplnit_prehled(&db_path, Arc::clone(&stop), Arc::clone(&live), prehled_tx);
+    merit_teploty_disku(
+        statics.disks.iter().map(|d| d.index).collect(),
+        Arc::clone(&stop),
+        teploty_tx,
+    );
     let cleanup: CleanupShared = Arc::new(std::sync::Mutex::new(CleanupState::default()));
     let cleanup_ipc = Arc::clone(&cleanup);
     let fs_indexes_auto = Arc::clone(&fs_indexes);
@@ -1399,6 +1405,13 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         crate::prehled::pridej_top(&mut aplikace, &mut body, &pamet, druh, from, to);
                         Response::TopHistory { aplikace, body }
                     }
+                    Err(e) => historie_chyba(e),
+                }
+            }
+            Request::QueryTeploty { from, to } => {
+                let conn = prehled_conn.lock().expect("prehled conn lock");
+                match store::prehled::teploty(&conn, from, to) {
+                    Ok((cpu, gpu, disky)) => Response::Teploty { cpu, gpu, disky },
                     Err(e) => historie_chyba(e),
                 }
             }
@@ -2541,6 +2554,49 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     Ok(())
 }
 
+/// Teploty disků do historie (grafy v Tasks) — jednou za půl minuty na
+/// vlastním vlákně, ať pomalý disk nezdrží sampler. Disk, který teplotu
+/// nehlásí (SATA, USB), se zkouší jen jednou za deset minut.
+fn merit_teploty_disku(
+    disky: Vec<u32>,
+    stop: Arc<AtomicBool>,
+    tx: std::sync::mpsc::SyncSender<crate::incidents::StoreMsg>,
+) {
+    const KROK: Duration = Duration::from_secs(30);
+    const ZNOVU_PO: u32 = 20;
+    let _ = std::thread::Builder::new().name("teploty-disku".into()).spawn(move || {
+        let _ = win_sys::threading::set_current_thread_below_normal();
+        let mut nemeri = std::collections::HashSet::new();
+        let mut kolo = 0u32;
+        while !stop.load(Ordering::SeqCst) {
+            if kolo % ZNOVU_PO == 0 {
+                nemeri.clear();
+            }
+            kolo = kolo.wrapping_add(1);
+            let mut teploty = Vec::new();
+            for &d in disky.iter().filter(|d| !nemeri.contains(*d)).collect::<Vec<_>>() {
+                match win_sys::smart::nvme_health(d) {
+                    Some(h) => teploty.push((d, h.temp_c)),
+                    None => {
+                        nemeri.insert(d);
+                    }
+                }
+            }
+            if !teploty.is_empty() {
+                let ts = unix_now();
+                let k = store::prehled::Kbelik {
+                    ts: ts - ts.rem_euclid(store::prehled::KROK_S),
+                    disky: teploty,
+                    ..Default::default()
+                };
+                // Plný kanál = zápis nestíhá; bod chybí, nic se neděje.
+                let _ = tx.try_send(crate::incidents::StoreMsg::Prehled(vec![k]));
+            }
+            wait_or_stop(&stop, KROK);
+        }
+    });
+}
+
 /// První start po aktualizaci: dopočítá ze vzorků procesů, která aplikace
 /// za poslední den systém nejvíc zatěžovala. Bez toho by osa v Tasks
 /// byla den prázdná, přestože data v historii jsou. Vlákno s nízkou
@@ -2590,7 +2646,7 @@ fn doplnit_prehled(
                     if ts > posledni && !top.is_empty() {
                         posledni = ts;
                         celkem += 1;
-                        davka.push(store::prehled::Kbelik { ts, sit: Vec::new(), top });
+                        davka.push(store::prehled::Kbelik { ts, top, ..Default::default() });
                     }
                 }
                 if davka.len() >= 120 {

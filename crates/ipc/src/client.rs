@@ -802,6 +802,22 @@ pub fn query_top_history(druh: u8, from: i64, to: i64) -> Result<(Vec<(String, S
     }
 }
 
+/// Teploty čidel po 10 s: procesor, grafika, disky; viz [`Response::Teploty`].
+#[allow(clippy::type_complexity)]
+pub fn query_teploty(
+    from: i64,
+    to: i64,
+) -> Result<(Vec<(i64, f32)>, Vec<(i64, f32)>, Vec<(u32, Vec<(i64, f32)>)>), Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryTeploty { from, to })? {
+        Response::Teploty { cpu, gpu, disky } => Ok((cpu, gpu, disky)),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
 /// Provoz aplikace po 10 s: (odkdy se zapisuje, body).
 #[allow(clippy::type_complexity)]
 pub fn query_net_history(identity_key: String, from: i64, to: i64) -> Result<(i64, Vec<(i64, u64, u64)>), Error> {

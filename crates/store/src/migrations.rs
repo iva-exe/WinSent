@@ -314,6 +314,14 @@ const MIGRATIONS: &[&str] = &[
         FROM (SELECT ts, app_id, SUM(rx + tx) b FROM sit_10s GROUP BY ts, app_id)
         GROUP BY ts;
     DROP TABLE top_10s;",
+    // Teploty disků pro grafy v Tasks (25 hodin). Teplotu procesoru
+    // a grafiky nesou system_*; disky se dřív četly jen na dotaz.
+    "CREATE TABLE teplota_disku (
+        ts      INTEGER NOT NULL,
+        disk    INTEGER NOT NULL,
+        c       INTEGER NOT NULL,
+        PRIMARY KEY (ts, disk)
+    ) WITHOUT ROWID;",
 ];
 
 /// Aplikuje všechny dosud neaplikované migrace. Bezpečné volat při

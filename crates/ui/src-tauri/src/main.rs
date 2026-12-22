@@ -399,6 +399,22 @@ fn query_top_history(druh: u8, from: i64, to: i64) -> Result<TopHistoryDto, Stri
         .map_err(|e| e.to_string())
 }
 
+/// Teploty čidel po deseti sekundách (grafy teplot v Tasks).
+#[derive(Debug, Serialize)]
+struct TeplotyDto {
+    cpu: Vec<(i64, f32)>,
+    gpu: Vec<(i64, f32)>,
+    /// (index disku, body)
+    disky: Vec<(u32, Vec<(i64, f32)>)>,
+}
+
+#[tauri::command(async)]
+fn query_teploty(from: i64, to: i64) -> Result<TeplotyDto, String> {
+    roura::volej(|| ipc::client::query_teploty(from, to))
+        .map(|(cpu, gpu, disky)| TeplotyDto { cpu, gpu, disky })
+        .map_err(|e| e.to_string())
+}
+
 /// Provoz aplikace po deseti sekundách (sloupcový graf v Network).
 #[derive(Debug, Serialize)]
 struct NetHistoryDto {
@@ -1923,6 +1939,7 @@ fn main() {
             query_displays,
             query_network,
             query_top_history,
+            query_teploty,
             query_net_history,
             query_net_detail,
             query_net_zive,

@@ -8,7 +8,7 @@
 //! sample_10s  → 7 dní     → agreguj do sample_1m  → smaž
 //! sample_1m   → 1 rok     → smaž
 //! event/incident → navždy (jsou malé)
-//! sit_10s, top_druh_10s → 25 hodin → smaž (viz prehled.rs)
+//! sit_10s, top_druh_10s, teplota_disku → 25 hodin → smaž (viz prehled.rs)
 //! ```
 //!
 //! Hranice řezu se zarovnávají na velikost bucketu — jinak by se
@@ -123,7 +123,11 @@ pub fn tick(conn: &Connection) -> Result<(), rusqlite::Error> {
     let cut = now - crate::prehled::DRZET_S;
     in_tx(
         conn,
-        &format!("DELETE FROM sit_10s WHERE ts < {cut}; DELETE FROM top_druh_10s WHERE ts < {cut};"),
+        &format!(
+            "DELETE FROM sit_10s WHERE ts < {cut};
+             DELETE FROM top_druh_10s WHERE ts < {cut};
+             DELETE FROM teplota_disku WHERE ts < {cut};"
+        ),
     )?;
     // Číselníky jednou za hodinu: adresa serveru nesmí přežít provoz,
     // ke kterému patřila.

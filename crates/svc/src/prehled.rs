@@ -297,6 +297,7 @@ impl Sber {
             ts: self.ts,
             sit,
             top,
+            disky: Vec::new(),
         }
     }
 

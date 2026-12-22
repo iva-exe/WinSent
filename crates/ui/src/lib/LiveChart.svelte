@@ -19,7 +19,7 @@
 	import uPlot from 'uplot';
 	import 'uplot/dist/uPlot.min.css';
 	import { onMount, untrack } from 'svelte';
-	import { ZATEZ, GRADIENT_ZATEZE, fmtObjem } from '$lib/barvy.js';
+	import { TERMO, ZATEZ, GRADIENT_ZATEZE, barvaTermo, fmtObjem } from '$lib/barvy.js';
 	import { Osa } from '$lib/osa.svelte.js';
 
 	let {
@@ -73,6 +73,8 @@
 	// celý zboural a postavil znovu (a panel s posuvem skočil nahoru).
 	const rezim = $derived(mode);
 	const isNet = $derived(rezim === 'net' || sloupce);
+	// Teploty: osa ve °C a vlastní tepelná škála barev.
+	const isTemp = $derived(rezim === 'temp');
 	const follow = $derived(osaO.konec === null);
 	const zoomT = $derived(
 		(Math.log(SPAN_MAX) - Math.log(osaO.span)) / (Math.log(SPAN_MAX) - Math.log(SPAN_MIN))
@@ -121,6 +123,20 @@
 		for (const [poloha, jmeno] of GRADIENT_ZATEZE) g.addColorStop(poloha, rgba(barvy[jmeno], alpha));
 		return g;
 	}
+
+	function termoGradient(uu, alpha) {
+		const od = TERMO[0][0];
+		const rozsah = TERMO[TERMO.length - 1][0] - od;
+		const g = uu.ctx.createLinearGradient(
+			0,
+			uu.valToPos(od, 'y', true),
+			0,
+			uu.valToPos(od + rozsah, 'y', true)
+		);
+		for (const [c, barva] of TERMO) g.addColorStop((c - od) / rozsah, rgba(barva, alpha));
+		return g;
+	}
+	const gradient = (uu, alpha) => (isTemp ? termoGradient(uu, alpha) : loadGradient(uu, alpha));
 
 	function fmtBps(v) {
 		if (v == null) return '—';
@@ -263,7 +279,11 @@
 		pinDotEl.style.display = 'block';
 		pinDotEl.style.left = `${x}px`;
 		pinDotEl.style.top = `${y}px`;
-		pinDotEl.style.borderColor = isNet ? barvy.netDown : colorForLoad(v);
+		pinDotEl.style.borderColor = isNet
+			? barvy.netDown
+			: isTemp
+				? barvaTermo(v)
+				: colorForLoad(v);
 	}
 
 	// Tečky = jednotlivé naměřené vzorky. Ukazují se jen při skutečném
@@ -323,6 +343,8 @@
 		const xMin = uu.scales.x.min;
 		const xMax = uu.scales.x.max;
 		const gaps = [];
+		// Teploty disků se měří po půl minutě, díra je až delší pauza.
+		const mezera = isTemp ? 90 : 30;
 		if (sloupce) {
 			// Řada sloupců vynechává úseky bez provozu, to díra není.
 			if (mereno_od != null && mereno_od > xMin) gaps.push([xMin, mereno_od]);
@@ -332,9 +354,9 @@
 			if (ts[0] > xMin + 1) gaps.push([xMin, ts[0]]);
 			let i = Math.max(0, lowerBound(ts, xMin) - 1);
 			for (; i < ts.length - 1 && ts[i] <= xMax; i++) {
-				if (ts[i + 1] - ts[i] > 30) gaps.push([ts[i], ts[i + 1]]);
+				if (ts[i + 1] - ts[i] > mezera) gaps.push([ts[i], ts[i + 1]]);
 			}
-			if (ts[ts.length - 1] < xMax - 30) gaps.push([ts[ts.length - 1], xMax]);
+			if (ts[ts.length - 1] < xMax - mezera) gaps.push([ts[ts.length - 1], xMax]);
 		}
 		if (!gaps.length) return;
 		ctx.save();
@@ -349,12 +371,12 @@
 		ctx.restore();
 	}
 
-	// Nulová čára: grafy v sadě stojí těsně pod sebou a bez ní není
+	// Spodní čára: grafy v sadě stojí těsně pod sebou a bez ní není
 	// poznat, kde jeden končí.
 	function drawNula(uu) {
 		const { left, width } = uu.bbox;
 		const dpr = window.devicePixelRatio || 1;
-		const y = Math.round(uu.valToPos(0, 'y', true));
+		const y = Math.round(uu.valToPos(uu.scales.y.min, 'y', true));
 		uu.ctx.fillStyle = 'rgba(255,255,255,0.32)';
 		uu.ctx.fillRect(left, y, width, dpr);
 	}
@@ -592,8 +614,8 @@
 					{},
 					{
 						width: 1.8,
-						stroke: (uu) => loadGradient(uu, 1),
-						fill: (uu) => loadGradient(uu, 0.07),
+						stroke: (uu) => gradient(uu, 1),
+						fill: (uu) => gradient(uu, isTemp ? 0.22 : 0.07),
 						points: tecky
 					}
 				];
@@ -624,7 +646,10 @@
 				scales: {
 					y: isNet
 						? { range: (_u, _min, max) => [0, Math.max((max ?? 0) * 1.15, yMin)] }
-						: { range: [0, 100] }
+						: isTemp
+							? // Pevných 20–100 °C, ať jdou součástky srovnat; mimo ně se osa natáhne.
+								{ range: (_u, min, max) => [Math.min(20, (min ?? 20) - 5), Math.max(100, (max ?? 100) + 5)] }
+							: { range: [0, 100] }
 				},
 				axes: [
 					{
@@ -643,7 +668,7 @@
 						space: vSade ? 22 : 30,
 						ticks: { show: false },
 						grid: { stroke: grid, width: 1, dash: [2, 4] },
-						values: (_u, vals) => vals.map((v) => (sloupce ? fmtObjem(v) : isNet ? fmtBps(v) : `${v} %`))
+						values: (_u, vals) => vals.map((v) => (sloupce ? fmtObjem(v) : isNet ? fmtBps(v) : `${v} ${isTemp ? '°C' : '%'}`))
 					}
 				],
 				series,
