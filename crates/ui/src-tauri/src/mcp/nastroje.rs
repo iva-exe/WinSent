@@ -1,9 +1,9 @@
 //! Co můstek umí přečíst. Nic z toho počítač nemění.
 //!
 //! Odpověď se skládá z vyjmenovaných polí, ne z celých struktur služby:
-//! nové pole v protokolu se tak ven nedostane samo. Co sem nepatří vůbec
-//! (jména Wi-Fi, celé adresy, seznamy souborů, jména projektů), se tu ani
-//! nevezme; zbytek pak projde maskou v `mcp::odpovez`.
+//! nové pole v protokolu se tak ven nedostane samo. Všechno pak projde
+//! maskou v `mcp::odpovez`. Seznamy souborů, projekty a jména od majitele
+//! se berou, jen když uživatel ochranu vypnul (`Maska::je_otevrena`).
 
 use super::cas;
 use super::maska::{self, Maska};
@@ -145,15 +145,15 @@ pub const NASTROJE: &[Nastroj] = &[
     Nastroj {
         jmeno: "sit",
         titul: "Síť teď",
-        popis: "Adaptéry a spojení podle aplikací. Adresy jsou zkrácené, server jen zemí a hlavní doménou (když ji Winsent zná), jména Wi-Fi chybí.",
-        parametry: &[p("aplikace", "string", "Vypsat jednotlivá spojení téhle aplikace.")],
+        popis: "Adaptéry, Wi-Fi a spojení podle aplikací; u spojení adresa, země, jméno serveru a porty. Jména serverů se dohledávají na pozadí: chybějící zkus za chvíli znovu.",
+        parametry: &[p("aplikace", "string", "Vypsat jednotlivá spojení téhle aplikace."), LIMIT],
         spust: sit,
     },
     Nastroj {
         jmeno: "sit_historie",
         titul: "Přenosy za 24 hodin",
-        popis: "Kolik která aplikace přenesla a do kterých zemí (země serveru, ne počítače).",
-        parametry: &[OD, LIMIT],
+        popis: "Kolik která aplikace přenesla, do kterých zemí a na které servery (adresa, jméno, port, objem).",
+        parametry: &[p("aplikace", "string", "Jen tahle aplikace."), OD, LIMIT],
         spust: sit_historie,
     },
     Nastroj {
@@ -184,16 +184,27 @@ pub const NASTROJE: &[Nastroj] = &[
     Nastroj {
         jmeno: "ucty",
         titul: "Účty",
-        popis: "Účty Windows a jejich práva, beze jmen.",
+        popis: "Účty Windows a jejich práva. Jména jen s vypnutou ochranou.",
         parametry: &[],
         spust: ucty,
     },
     Nastroj {
         jmeno: "uklid",
         titul: "Místo na disku",
-        popis: "Poslední analýza úklidu jen v součtech: duplicity, prázdné a dočasné soubory, největší soubory podle typu. Jména souborů se nepředávají.",
+        popis: "Poslední analýza úklidu jen v součtech: duplicity, prázdné a dočasné soubory, největší soubory podle typu. S vypnutou ochranou i cesty.",
         parametry: &[],
         spust: uklid,
+    },
+    Nastroj {
+        jmeno: "soubory",
+        titul: "Hledání souborů",
+        popis: "Najde soubory a složky podle jména na všech discích. Jen když uživatel v Nastavení vypnul ochranu osobních údajů.",
+        parametry: &[
+            nutny(p("hledat", "string", "Část jména.")),
+            p("disk", "string", "Písmeno disku; bez něj všechny."),
+            LIMIT,
+        ],
+        spust: soubory,
     },
     Nastroj {
         jmeno: "zasahy",
@@ -205,12 +216,11 @@ pub const NASTROJE: &[Nastroj] = &[
     Nastroj {
         jmeno: "vyvoj",
         titul: "Vývojářské nástroje",
-        popis: "Jazyky, správci balíčků, globální balíčky, systémové knihovny (VC++, .NET, DirectX), historie akcí. Může trvat i desítky sekund.",
-        parametry: &[nutny(vyber(
-            "co",
-            "Která část.",
-            &["nastroje", "balicky", "knihovny", "historie"],
-        ))],
+        popis: "Jazyky, správci balíčků, globální balíčky, systémové knihovny (VC++, .NET, DirectX), historie akcí. Projekty jen s vypnutou ochranou. Může trvat i desítky sekund.",
+        parametry: &[
+            nutny(vyber("co", "Která část.", &["nastroje", "balicky", "knihovny", "historie", "projekty"])),
+            p("projekt", "string", "K projektům: jméno jednoho, vypíše jeho repozitář."),
+        ],
         spust: vyvoj,
     },
     Nastroj {
@@ -339,45 +349,49 @@ const VLASTNI: &str = "(program ve vlastní složce)";
 /// Nepodepsaný program bez instalace služba pojmenuje po složce, ve které
 /// leží. Mimo programové složky ji pojmenoval člověk („Rozvod Svoboda“),
 /// a tak ji zastoupí jméno .exe, když je známé.
-fn jmeno_app(klic: &str, jmeno: &str, exe: Option<&str>) -> String {
+fn jmeno_app(m: &Maska, klic: &str, jmeno: &str, exe: Option<&str>) -> String {
     match klic.strip_prefix("path:") {
-        Some(c) if !maska::verejna_slozka(c) => exe.unwrap_or(VLASTNI).to_string(),
+        Some(c) if !m.je_otevrena() && !maska::verejna_slozka(c) => exe.unwrap_or(VLASTNI).to_string(),
         _ => jmeno.to_string(),
     }
 }
 
-fn bezici() -> Result<Vec<ProcRow>, ipc::Error> {
+fn bezici(m: &Maska) -> Result<Vec<ProcRow>, ipc::Error> {
     let mut r = volej(sluzba::query_procs)?;
     for p in &mut r {
-        p.app_name = jmeno_app(&p.identity_key, &p.app_name, Some(&p.name));
+        p.app_name = jmeno_app(m, &p.identity_key, &p.app_name, Some(&p.name));
     }
     Ok(r)
 }
 
 /// Identita → jméno .exe, pro výpisy, které samy proces nenesou.
-fn exe_jmena() -> HashMap<String, String> {
-    bezici().unwrap_or_default().into_iter().map(|p| (p.identity_key, p.name)).collect()
+fn exe_jmena(m: &Maska) -> HashMap<String, String> {
+    bezici(m).unwrap_or_default().into_iter().map(|p| (p.identity_key, p.name)).collect()
 }
 
 /// Jména aplikací, která jsou jistě jména programů. Detail incidentu
 /// nese jen jméno bez identity, takže se nedá posoudit jinak.
-fn znama_jmena() -> HashSet<String> {
-    let mut z: HashSet<String> = bezici().unwrap_or_default().into_iter().map(|p| p.app_name).collect();
+/// None = ochrana je vypnutá a neposuzuje se nic.
+fn znama_jmena(m: &Maska) -> Option<HashSet<String>> {
+    if m.je_otevrena() {
+        return None;
+    }
+    let mut z: HashSet<String> = bezici(m).unwrap_or_default().into_iter().map(|p| p.app_name).collect();
     for x in volej(sluzba::query_apps).unwrap_or_default() {
-        z.insert(jmeno_app(&x.identity_key, &x.display_name, None));
+        z.insert(jmeno_app(m, &x.identity_key, &x.display_name, None));
     }
     for x in volej(|| sluzba::query_net_apps(cas::ted() - DEN)).unwrap_or_default() {
-        z.insert(jmeno_app(&x.identity_key, &x.app_name, None));
+        z.insert(jmeno_app(m, &x.identity_key, &x.app_name, None));
     }
-    z
+    Some(z)
 }
 
 // ─────────────────────────────── stav a procesy ───────────────────────────────
 
-fn stav(_: &Maska, _: &Arg) -> Vysledek {
+fn stav(m: &Maska, _: &Arg) -> Vysledek {
     let s = volej(sluzba::query_system).map_err(chyba)?;
     let mut chyby = Vec::new();
-    let procesy = nebo(bezici(), &mut chyby, "procesy").unwrap_or_default();
+    let procesy = nebo(bezici(m), &mut chyby, "procesy").unwrap_or_default();
     let hw = nebo(volej(sluzba::query_volumes), &mut chyby, "disky");
     let top = |f: fn(&ProcRow) -> f64| {
         let mut v = po_aplikacich(&procesy);
@@ -464,7 +478,7 @@ fn po_aplikacich(procesy: &[ProcRow]) -> Vec<ProcRow> {
 
 fn procesy(m: &Maska, a: &Arg) -> Vysledek {
     let (cas_vzorku, mut radky) = match a.cas("kdy")? {
-        None => (cas::ted(), bezici().map_err(chyba)?),
+        None => (cas::ted(), bezici(m).map_err(chyba)?),
         Some(ts) => {
             let (ts, r) = volej(|| sluzba::query_procs_at(ts)).map_err(chyba)?;
             let r = r
@@ -472,6 +486,7 @@ fn procesy(m: &Maska, a: &Arg) -> Vysledek {
                 .map(|h| ProcRow {
                     pid: h.pid,
                     app_name: jmeno_app(
+                        m,
                         h.identity_key.as_deref().unwrap_or(""),
                         h.app_name.as_deref().unwrap_or(&h.name),
                         Some(&h.name),
@@ -718,7 +733,7 @@ fn historie(_: &Maska, a: &Arg) -> Vysledek {
     }
 }
 
-fn nejnarocnejsi(_: &Maska, a: &Arg) -> Vysledek {
+fn nejnarocnejsi(mk: &Maska, a: &Arg) -> Vysledek {
     let (druh, bajty) = match a.text("co") {
         Some("cpu") => (1, false),
         Some("ram") => (2, false),
@@ -742,14 +757,14 @@ fn nejnarocnejsi(_: &Maska, a: &Arg) -> Vysledek {
     }
     let mut v: Vec<_> = m.into_iter().collect();
     v.sort_by_key(|(_, u)| std::cmp::Reverse(u.0));
-    let exe = exe_jmena();
+    let exe = exe_jmena(mk);
     let hod = |x: f64| if bajty { kbs(x as u64) } else { z1(x) };
     let radky = v
         .iter()
         .map(|(i, (n, s, max, kdy_max))| {
             let jm = apps
                 .get(*i as usize)
-                .map_or(String::new(), |a| jmeno_app(&a.0, &a.1, exe.get(&a.0).map(String::as_str)));
+                .map_or(String::new(), |a| jmeno_app(mk, &a.0, &a.1, exe.get(&a.0).map(String::as_str)));
             json!([
                 if jm.is_empty() { "(nikdo)".into() } else { jm },
                 z1(f64::from(*n) * 100.0 / body.len().max(1) as f64),
@@ -770,15 +785,15 @@ fn nejnarocnejsi(_: &Maska, a: &Arg) -> Vysledek {
 fn najdi_aplikaci(m: &Maska, nazev: &str) -> Result<(String, String), String> {
     let mut znam: BTreeMap<String, String> = BTreeMap::new();
     let mut nic = Vec::new();
-    for p in nebo(bezici(), &mut nic, "").unwrap_or_default() {
+    for p in nebo(bezici(m), &mut nic, "").unwrap_or_default() {
         znam.insert(p.identity_key, p.app_name);
     }
     for r in nebo(volej(|| sluzba::query_net_apps(cas::ted() - DEN)), &mut nic, "").unwrap_or_default() {
-        let j = jmeno_app(&r.identity_key, &r.app_name, None);
+        let j = jmeno_app(m, &r.identity_key, &r.app_name, None);
         znam.entry(r.identity_key).or_insert(j);
     }
     for r in nebo(volej(sluzba::query_apps), &mut nic, "").unwrap_or_default() {
-        let j = jmeno_app(&r.identity_key, &r.display_name, None);
+        let j = jmeno_app(m, &r.identity_key, &r.display_name, None);
         znam.entry(r.identity_key).or_insert(j);
     }
     let h = nazev.to_lowercase();
@@ -855,11 +870,12 @@ fn aplikace(m: &Maska, a: &Arg) -> Vysledek {
 
 /// Detail od služby je JSON: rozbalí se, ať se maskují jednotlivé
 /// hodnoty a ne text se zdvojenými lomítky.
-fn detail(s: &Option<String>, zname: &HashSet<String>) -> Value {
+fn detail(s: &Option<String>, zname: Option<&HashSet<String>>) -> Value {
     let mut v = match s.as_deref() {
         None | Some("") => return Value::Null,
         Some(t) => serde_json::from_str(t).unwrap_or_else(|_| json!(t)),
     };
+    let Some(zname) = zname else { return v };
     let skryj = |j: &mut Value| {
         if j.as_str().is_some_and(|x| !x.is_empty() && !zname.contains(x)) {
             *j = json!(VLASTNI);
@@ -892,14 +908,14 @@ fn incidenty(m: &Maska, a: &Arg) -> Vysledek {
         strop(windows.len(), 200, windows.iter().map(|c| c.ts).min()),
     ];
     let v_useku = |ts: i64| (od..=k).contains(&ts);
-    let zname = znama_jmena();
+    let zname = znama_jmena(m);
     let vlastni: Vec<Value> = vlastni
         .iter()
         .filter(|i| v_useku(i.ts))
         .map(|i| {
-            let d = detail(&i.detail, &zname);
+            let d = detail(&i.detail, zname.as_ref());
             let exe = d.get("name").and_then(Value::as_str);
-            let vinik = i.culprit.as_deref().map(|c| jmeno_app(i.identity_key.as_deref().unwrap_or(""), c, exe));
+            let vinik = i.culprit.as_deref().map(|c| jmeno_app(m, i.identity_key.as_deref().unwrap_or(""), c, exe));
             (i, vinik, d)
         })
         .filter(|(_, vinik, _)| sedi(m, &[vinik.as_deref().unwrap_or("")], hledat))
@@ -944,12 +960,12 @@ fn vypis_padu(_: &Maska, a: &Arg) -> Vysledek {
     Ok(json!({ "vypisy": maska::dlouhy(&t) }))
 }
 
-fn udalosti(_: &Maska, a: &Arg) -> Vysledek {
+fn udalosti(m: &Maska, a: &Arg) -> Vysledek {
     let (od, k) = a.usek(DEN, 31 * DEN)?;
     let mut r = volej(|| sluzba::query_events(od, k)).map_err(chyba)?;
     r.sort_by_key(|e| std::cmp::Reverse(e.ts));
-    let zname = znama_jmena();
-    let radky = r.iter().map(|e| json!([cas::text(e.ts), e.kind, e.pid, detail(&e.detail, &zname)])).collect();
+    let zname = znama_jmena(m);
+    let radky = r.iter().map(|e| json!([cas::text(e.ts), e.kind, e.pid, detail(&e.detail, zname.as_ref())])).collect();
     Ok(omez(&["cas", "druh", "pid", "podrobnosti"], radky, a.cislo("limit", 60, 300)))
 }
 
@@ -981,7 +997,7 @@ fn jmeno_zarizeni(jmeno: &str, trida: &str, popis_tridy: &str, skryt: bool) -> S
     format!("({})", if popis_tridy.is_empty() { trida } else { popis_tridy })
 }
 
-fn hardware(_: &Maska, a: &Arg) -> Vysledek {
+fn hardware(m: &Maska, a: &Arg) -> Vysledek {
     let mut chyby = Vec::new();
     let s = nebo(volej(sluzba::query_sys_info), &mut chyby, "sestava");
     let h = nebo(volej(sluzba::query_hardware), &mut chyby, "hardware");
@@ -1005,7 +1021,10 @@ fn hardware(_: &Maska, a: &Arg) -> Vysledek {
             .filter(|d| d.problem_code != 0 || vse)
             // Jedna myš je šestnáct zařízení; stačí jednou.
             .filter(|d| d.problem_code != 0 || videne.insert(d.group_key.as_str()))
-            .map(|d| json!([jmeno_zarizeni(&d.name, &d.class, &d.class_desc, skryte.contains(d.group_key.as_str())), d.class, d.manufacturer, ver(&d.driver_version), d.driver_date, d.problem_code]))
+            .map(|d| {
+                let jmeno = if m.je_otevrena() { d.name.clone() } else { jmeno_zarizeni(&d.name, &d.class, &d.class_desc, skryte.contains(d.group_key.as_str())) };
+                json!([jmeno, d.class, d.manufacturer, ver(&d.driver_version), d.driver_date, d.problem_code])
+            })
             .collect::<Vec<_>>();
         json!({
             "pocty_podle_tridy": tridy,
@@ -1041,8 +1060,8 @@ fn hardware(_: &Maska, a: &Arg) -> Vysledek {
             .map(|d| json!([d.monitor, d.adapter, d.width, d.height, d.refresh_hz, d.primary])).collect()),
         "disky": tabulka(&["disk", "model", "teplota_c", "opotrebeni_pct", "rezerva_pct", "hodin", "kriticke_priznaky"], zdravi.iter()
             .map(|d| json!([d.index, d.model, d.temp_c, d.used_pct, d.spare_pct, d.power_on_hours, d.critical])).collect()),
-        "svazky": tabulka(&["pismeno", "system", "celkem_gb", "volno_gb", "pevny", "disk"], svazky.iter()
-            .map(|v| json!([v.letter.to_string(), v.fs, gb(v.total_bytes), gb(v.free_bytes), v.fixed, v.disk_index])).collect()),
+        "svazky": tabulka(&["pismeno", "nazev", "system", "celkem_gb", "volno_gb", "pevny", "disk"], svazky.iter()
+            .map(|v| json!([v.letter.to_string(), m.je_otevrena().then_some(&v.label), v.fs, gb(v.total_bytes), gb(v.free_bytes), v.fixed, v.disk_index])).collect()),
         "strankovaci_soubor": h.as_ref().and_then(|h| h.pagefile.as_ref())
             .map(|p| json!({ "mb": p.size_mb, "pouzito_mb": p.used_mb, "spicka_mb": p.peak_mb })),
         "zarizeni": zarizeni,
@@ -1050,7 +1069,7 @@ fn hardware(_: &Maska, a: &Arg) -> Vysledek {
     }))
 }
 
-fn ovladace(_: &Maska, a: &Arg) -> Vysledek {
+fn ovladace(m: &Maska, a: &Arg) -> Vysledek {
     let r = volej(sluzba::query_drivers).map_err(chyba)?;
     let vse = a.ano("vsechny");
     let skryte: HashSet<&str> = r
@@ -1065,7 +1084,10 @@ fn ovladace(_: &Maska, a: &Arg) -> Vysledek {
         .iter()
         .filter(|d| vse || d.third_party || d.problem_code != 0)
         .filter(|d| d.problem_code != 0 || videne.insert((d.group_key.as_str(), d.version.as_str(), d.provider.as_str())))
-        .map(|d| json!([jmeno_zarizeni(&d.device, &d.class, &d.class_desc, skryte.contains(d.group_key.as_str())), d.class, d.provider, ver(&d.version), d.date, d.inf, d.problem_code]))
+        .map(|d| {
+            let jmeno = if m.je_otevrena() { d.device.clone() } else { jmeno_zarizeni(&d.device, &d.class, &d.class_desc, skryte.contains(d.group_key.as_str())) };
+            json!([jmeno, d.class, d.provider, ver(&d.version), d.date, d.inf, d.problem_code])
+        })
         .collect();
     Ok(json!({
         "cizich": r.third_party,
@@ -1076,182 +1098,111 @@ fn ovladace(_: &Maska, a: &Arg) -> Vysledek {
 
 // ─────────────────────────────── síť ───────────────────────────────
 
-/// Prohlížeč, VPN nebo antivirus, který filtruje web: kam se připojuje,
-/// je historie prohlížení.
-fn skryt_cile(aplikace: &str, klic: &str, ochrany: &HashSet<String>) -> bool {
-    const PROSTREDNICI: [&str; 22] = [
-        "vpn", "proxy", "wireguard", "tailscale", "adguard", "surfshark", "warp", "clash", "v2ray", "shadowsocks",
-        "fiddler", "mitm", "eset", "avast", "avg", "kaspersky", "bitdefender", "norton", "mcafee", "f-secure",
-        "sophos", "malwarebytes",
-    ];
-    let j = aplikace.to_lowercase();
-    ochrany.contains(klic) || prohlizec(aplikace) || registrovany_prohlizec(&j) || PROSTREDNICI.iter().any(|p| j.contains(p))
-}
-
-/// Identity bezpečnostních programů. None = nejde zjistit, a pak se
-/// skrývají cíle všech.
-fn ochrany() -> Option<HashSet<String>> {
-    let v = volej(sluzba::query_apps).ok()?;
-    Some(v.into_iter().filter(|x| x.security_product).map(|x| x.identity_key).collect())
-}
-
-/// Prohlížeče, které se Windows přihlásily samy.
-fn registrovany_prohlizec(j: &str) -> bool {
-    use win_sys::registry::{enum_subkeys, read_string, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE};
-    const KDE: &str = r"SOFTWARE\Clients\StartMenuInternet";
-    [HKEY_LOCAL_MACHINE, HKEY_CURRENT_USER].into_iter().any(|k| {
-        enum_subkeys(k, KDE)
-            .into_iter()
-            .filter_map(|p| read_string(k, &format!(r"{KDE}\{p}"), ""))
-            .map(|n| n.to_lowercase())
-            .any(|n| n.len() > 2 && (j.contains(&n) || (j.len() > 2 && n.contains(j))))
-    })
-}
-
-fn prohlizec(aplikace: &str) -> bool {
-    let j = aplikace.to_lowercase();
-    [
-        "chrome", "chromium", "edge", "firefox", "opera", "brave", "vivaldi", "tor browser", "arc",
-        "librewolf", "waterfox", "pale moon", "zen", "duckduckgo", "seznam", "yandex", "maxthon",
-        "browser", "prohlížeč", "internet explorer", "safari", "thorium", "floorp", "comet", "atlas",
-        "whale", "seamonkey", "orion", "helium", "slimjet", "iridium", "basilisk", "k-meleon", "falkon",
-        "midori", "webview",
-    ]
-    .iter()
-    .any(|b| match j.find(b) {
-        // Krátká jména jen jako celé slovo („arc“ je i v „Search“).
-        Some(_) if b.len() <= 4 => j.split(|c: char| !c.is_alphanumeric()).any(|s| s == *b),
-        r => r.is_some(),
-    })
-}
-
-/// Připojení VPN ve Windows se jmenuje, jak ho uživatel nazval.
-fn popis_adapteru(druh: &str, popis: &str) -> String {
-    const ZNAME: [&str; 14] = [
-        "hyper-v", "virtualbox", "vmware", "tap-", "wintun", "wireguard tunnel", "bluetooth device", "wsl", "microsoft",
-        "wan miniport", "software loopback", "tailscale tunnel", "openvpn", "npcap",
-    ];
-    let j = popis.to_lowercase();
-    if matches!(druh, "ethernet" | "wifi") || ZNAME.iter().any(|z| j.starts_with(z)) {
-        popis.to_string()
-    } else {
-        "(VPN nebo virtuální)".into()
+fn zeme_adres(adresy: Vec<String>) -> HashMap<String, String> {
+    let mut a: Vec<String> = adresy.into_iter().filter(|a| !a.is_empty()).collect::<HashSet<_>>().into_iter().collect();
+    a.sort_unstable();
+    let mut z = HashMap::new();
+    for kus in a.chunks(2000) {
+        let kody = crate::geo::geo_zeme(kus.to_vec());
+        z.extend(kus.iter().cloned().zip(kody).filter_map(|(a, k)| Some((a, k?))));
     }
+    z
+}
+
+fn server(jmeno: &Option<String>) -> Value {
+    jmeno.as_deref().filter(|j| !j.is_empty()).map_or(Value::Null, |j| json!(maska::sit(j)))
 }
 
 fn sit(m: &Maska, a: &Arg) -> Vysledek {
     let mut chyby = Vec::new();
-    let mut net = nebo(volej(sluzba::query_network_bez_dns), &mut chyby, "spojení").unwrap_or_default();
-    let exe = exe_jmena();
+    let mut net = nebo(volej(sluzba::query_network), &mut chyby, "spojení").unwrap_or_default();
+    let exe = exe_jmena(m);
     for x in &mut net {
-        x.app_name = jmeno_app(&x.identity_key, &x.app_name, exe.get(&x.identity_key).map(String::as_str));
+        x.app_name = jmeno_app(m, &x.identity_key, &x.app_name, exe.get(&x.identity_key).map(String::as_str));
     }
+    let zeme = zeme_adres(net.iter().flat_map(|x| &x.conns).map(|c| c.remote.clone()).collect());
     if let Some(h) = a.text("aplikace") {
         let vybrane: Vec<_> = net.iter().filter(|x| sedi(m, &[&x.app_name], Some(h))).collect();
         if vybrane.is_empty() {
             return Err("taková aplikace teď žádné spojení nemá".into());
         }
-        // Bez seznamu programů se nepozná antivirus, takže se cíle nevypíšou.
-        let ochrany = ochrany();
         let radky = vybrane
             .iter()
-            .flat_map(|x| {
-                let skryt = ochrany.as_ref().is_none_or(|o| skryt_cile(&x.app_name, &x.identity_key, o));
-                x.conns.iter().map(move |c| {
-                    let kam = if skryt {
-                        Some("(cíl skrytý)".to_string())
-                    } else {
-                        c.remote_name.as_deref().and_then(maska::domena)
-                    };
-                    let adresa = if skryt { "" } else { c.remote.as_str() };
-                    let zeme = if skryt { None } else { crate::geo::geo_zeme(vec![c.remote.clone()]).pop().flatten() };
-                    json!([x.app_name, c.pid, c.proto, c.local, c.local_port, adresa, c.remote_port, zeme, kam, c.state])
-                })
+            .flat_map(|x| x.conns.iter().map(move |c| (x, c)))
+            .map(|(x, c)| {
+                json!([
+                    x.app_name, c.pid, c.proto, m.mistni(&c.local), c.local_port, maska::sit(&c.remote), c.remote_port,
+                    zeme.get(&c.remote), server(&c.remote_name), c.state
+                ])
             })
             .collect();
         return Ok(omez(
             &["aplikace", "pid", "protokol", "mistni", "mistni_port", "vzdalena", "vzdaleny_port", "zeme", "server", "stav"],
             radky,
-            200,
+            a.cislo("limit", 200, 500),
         ));
     }
     let c = nebo(volej(sluzba::query_connection), &mut chyby, "připojení");
     if net.is_empty() && c.is_none() {
         return Err(chyby.join("; "));
     }
+    let ip = |v: &[String]| v.iter().map(|x| maska::sit(x)).collect::<Vec<_>>();
     Ok(json!({
-        "adaptery": c.as_ref().map(|c| tabulka(&["druh", "popis", "pripojeny", "rychlost_mbps", "dhcp", "adresy", "brany", "dns"], c.adapters.iter()
-            .map(|a| json!([a.kind, popis_adapteru(&a.kind, &a.description), a.up, a.link_mbps, a.dhcp, a.ips, a.gateways, a.dns])).collect())),
+        "adaptery": c.as_ref().map(|c| tabulka(&["jmeno", "druh", "popis", "pripojeny", "rychlost_mbps", "mac", "dhcp", "adresy", "brany", "dns"], c.adapters.iter()
+            .map(|a| json!([a.name, a.kind, a.description, a.up, a.link_mbps, maska::sit(&a.mac), a.dhcp, ip(&a.ips), ip(&a.gateways), ip(&a.dns)])).collect())),
         "wifi": c.as_ref().filter(|c| c.wifi_present).map(|c| json!({
-            "pripojeno": c.wifi_connection.as_ref().map(|w| json!({ "signal_pct": w.signal_pct, "zabezpecena": w.secured })),
-            "siti_v_dosahu": c.wifi_networks.len(),
-            "z_toho_nezabezpecenych": c.wifi_networks.iter().filter(|w| !w.secured).count(),
+            "pripojeno": c.wifi_connection.as_ref().map(|w| json!({ "sit": w.ssid, "signal_pct": w.signal_pct, "zabezpecena": w.secured })),
+            "v_dosahu": tabulka(&["sit", "signal_pct", "zabezpecena"], c.wifi_networks.iter()
+                .map(|w| json!([w.ssid, w.signal_pct, w.secured])).collect()),
         })),
-        "aplikace": omez(&["aplikace", "procesu", "spojeni", "nasloucha", "prijem_kBs", "odesilani_kBs", "nasloucha_na_portech"], net.iter().map(|x| {
+        "aplikace": omez(&["aplikace", "procesu", "spojeni", "nasloucha", "prijem_kBs", "odesilani_kBs", "nasloucha_na_portech", "zeme"], net.iter().map(|x| {
             let mut porty: Vec<u16> = x.conns.iter().filter(|c| c.remote_port == 0 && c.local_port < 49152).map(|c| c.local_port).collect();
             porty.sort_unstable();
             porty.dedup();
             porty.truncate(20);
-            json!([x.app_name, x.proc_count, x.established, x.listening, kbs(x.rx_bps), kbs(x.tx_bps), porty])
-        }).collect(), 150),
+            let staty: std::collections::BTreeSet<_> = x.conns.iter().filter_map(|c| zeme.get(&c.remote)).collect();
+            json!([x.app_name, x.proc_count, x.established, x.listening, kbs(x.rx_bps), kbs(x.tx_bps), porty, staty])
+        }).collect(), a.cislo("limit", 150, 500)),
         "neprecteno": chyby,
     }))
 }
 
-fn sit_historie(_: &Maska, a: &Arg) -> Vysledek {
+fn sit_historie(m: &Maska, a: &Arg) -> Vysledek {
     let (od, _) = a.usek(DEN, DEN + 3600)?;
     let mut apps = volej(|| sluzba::query_net_apps(od)).map_err(chyba)?;
-    let exe = exe_jmena();
+    let exe = exe_jmena(m);
     for x in &mut apps {
-        x.app_name = jmeno_app(&x.identity_key, &x.app_name, exe.get(&x.identity_key).map(String::as_str));
+        x.app_name = jmeno_app(m, &x.identity_key, &x.app_name, exe.get(&x.identity_key).map(String::as_str));
+    }
+    let jedna = a.text("aplikace");
+    apps.retain(|x| sedi(m, &[&x.app_name], jedna));
+    if apps.is_empty() && jedna.is_some() {
+        return Err("taková aplikace v tomhle úseku nic nepřenesla".into());
     }
     apps.sort_by_key(|x| std::cmp::Reverse(x.rx + x.tx));
     let mut chyby = Vec::new();
-    let mista = nebo(volej(|| sluzba::query_net_mista_bez_dns(od)), &mut chyby, "země").unwrap_or_default();
     let jmena: HashMap<&str, &str> = apps.iter().map(|x| (x.identity_key.as_str(), x.app_name.as_str())).collect();
-    // Kam chodí prohlížeč, se neříká ani zemí.
-    let o = ochrany();
-    let skryte: HashSet<&str> = apps
-        .iter()
-        .filter(|x| o.as_ref().is_none_or(|o| skryt_cile(&x.app_name, &x.identity_key, o)))
-        .map(|x| x.identity_key.as_str())
-        .collect();
-    let mista: Vec<_> = mista
-        .into_iter()
-        .filter(|r| jmena.contains_key(r.0.as_str()) && !skryte.contains(r.0.as_str()))
-        .collect();
-    // Adresa se jen přeloží na zemi (tabulka je v aplikaci) a dál nejde.
-    let mut zeme: HashMap<String, (u64, u64, HashSet<&str>, HashMap<&str, u64>)> = HashMap::new();
-    for kus in mista.chunks(2000) {
-        let kody = crate::geo::geo_zeme(kus.iter().map(|r| r.1.adresa.clone()).collect());
-        for ((klic, c, _), kod) in kus.iter().zip(kody) {
-            let kde = match kod {
-                Some(k) => k,
-                None => "místní síť nebo neznámo".into(),
-            };
-            let z = zeme.entry(kde).or_default();
-            z.0 += c.rx;
-            z.1 += c.tx;
-            z.2.insert(&c.adresa);
-            *z.3.entry(jmena.get(klic.as_str()).copied().unwrap_or("—")).or_default() += c.rx + c.tx;
-        }
+    let mut mista = nebo(volej(|| sluzba::query_net_mista(od)), &mut chyby, "servery").unwrap_or_default();
+    mista.retain(|r| jmena.contains_key(r.0.as_str()));
+    mista.sort_by_key(|r| std::cmp::Reverse(r.1.rx + r.1.tx));
+    let staty = zeme_adres(mista.iter().map(|r| r.1.adresa.clone()).collect());
+    let jmeno = |klic: &str| jmena.get(klic).copied().unwrap_or("—");
+    let mut zeme: HashMap<&str, (u64, u64, HashSet<&str>, HashMap<&str, u64>)> = HashMap::new();
+    for (klic, c, _) in &mista {
+        let z = zeme.entry(staty.get(&c.adresa).map_or("místní síť nebo neznámo", String::as_str)).or_default();
+        z.0 += c.rx;
+        z.1 += c.tx;
+        z.2.insert(&c.adresa);
+        *z.3.entry(jmeno(klic)).or_default() += c.rx + c.tx;
     }
-    let soucet = |f: fn(&core_types::proc::NetAppDen) -> u64, jen_skryte: bool| -> u64 {
-        apps.iter().filter(|x| !jen_skryte || skryte.contains(x.identity_key.as_str())).map(f).sum()
-    };
-    let bez_cile = (soucet(|x| x.rx, true), soucet(|x| x.tx, true));
-    // Služba si drží jen největší protějšky; zbytek ať je vidět.
+    let celkem = apps.iter().fold((0, 0), |a, x| (a.0 + x.rx, a.1 + x.tx));
     let v_zemich = zeme.values().fold((0, 0), |a, z| (a.0 + z.0, a.1 + z.1));
-    let zbytek = (
-        soucet(|x| x.rx, false).saturating_sub(bez_cile.0 + v_zemich.0),
-        soucet(|x| x.tx, false).saturating_sub(bez_cile.1 + v_zemich.1),
-    );
     let mut z: Vec<_> = zeme.into_iter().collect();
     z.sort_by_key(|(_, v)| std::cmp::Reverse(v.0 + v.1));
     Ok(json!({
         "od": cas::text(od),
-        "prijato_mb": mb(apps.iter().map(|x| x.rx).sum()),
-        "odeslano_mb": mb(apps.iter().map(|x| x.tx).sum()),
+        "prijato_mb": mb(celkem.0),
+        "odeslano_mb": mb(celkem.1),
         "aplikace": omez(&["aplikace", "vydavatel", "prijato_mb", "odeslano_mb", "naposledy"], apps.iter()
             .map(|x| json!([x.app_name, x.publisher, mb(x.rx), mb(x.tx), cas::text(x.last_ts)])).collect(), a.cislo("limit", 60, 300)),
         "zeme_serveru": tabulka(&["zeme", "prijato_mb", "odeslano_mb", "serveru", "nejvic_aplikace"], z.iter().map(|(k, v)| {
@@ -1259,10 +1210,11 @@ fn sit_historie(_: &Maska, a: &Arg) -> Vysledek {
             kdo.sort_by(|a, b| b.1.cmp(a.1));
             json!([k, mb(v.0), mb(v.1), v.2.len(), kdo.iter().take(4).map(|x| x.0).collect::<Vec<_>>()])
         }).collect()),
-        "bez_urceni_zeme": {
-            "prohlizece_vpn_a_antiviry_skryto_mb": [mb(bez_cile.0), mb(bez_cile.1)],
-            "drobna_spojeni_mb": [mb(zbytek.0), mb(zbytek.1)],
-        },
+        "servery": omez(&["aplikace", "adresa", "server", "port", "zeme", "prijato_mb", "odeslano_mb", "naposledy"], mista.iter()
+            .map(|(k, c, ts)| json!([jmeno(k), maska::sit(&c.adresa), server(&c.jmeno), c.port, staty.get(&c.adresa), mb(c.rx), mb(c.tx), cas::text(*ts)]))
+            .collect(), a.cislo("limit", 100, 500)),
+        // Služba si drží jen největší protějšky; zbytek ať je vidět.
+        "drobna_spojeni_bez_serveru_mb": [mb(celkem.0.saturating_sub(v_zemich.0)), mb(celkem.1.saturating_sub(v_zemich.1))],
         "poznamka": "Velké sítě (Cloudflare, Fastly) mají jednu adresu po celém světě; země u nich znamená sídlo firmy.",
         "neprecteno": chyby,
     }))
@@ -1273,7 +1225,7 @@ fn sit_historie(_: &Maska, a: &Arg) -> Vysledek {
 fn programy(m: &Maska, a: &Arg) -> Vysledek {
     let mut r = volej(sluzba::query_apps).map_err(chyba)?;
     for x in &mut r {
-        x.display_name = jmeno_app(&x.identity_key, &x.display_name, None);
+        x.display_name = jmeno_app(m, &x.identity_key, &x.display_name, None);
     }
     let vse = a.ano("i_systemove");
     r.retain(|x| (vse || !(x.is_update || x.system_package)) && sedi(m, &[&x.display_name, x.publisher.as_deref().unwrap_or("")], a.text("hledat")));
@@ -1327,8 +1279,8 @@ fn po_spusteni(m: &Maska, a: &Arg) -> Vysledek {
     let mut r = volej(sluzba::query_startup).map_err(chyba)?;
     let systemovych = r.iter().filter(|x| x.system).count();
     for x in &mut r {
-        x.app_name = x.app_name.take().map(|j| jmeno_app(x.identity_key.as_deref().unwrap_or(""), &j, None));
-        if x.source.starts_with("folder") && !zastupce_programu(&x.name, &x.command) {
+        x.app_name = x.app_name.take().map(|j| jmeno_app(m, x.identity_key.as_deref().unwrap_or(""), &j, None));
+        if !m.je_otevrena() && x.source.starts_with("folder") && !zastupce_programu(&x.name, &x.command) {
             x.name = VE_SLOZCE.into();
         }
     }
@@ -1396,7 +1348,7 @@ fn zabezpeceni(m: &Maska, _: &Arg) -> Vysledek {
     }))
 }
 
-fn ucty(_: &Maska, _: &Arg) -> Vysledek {
+fn ucty(m: &Maska, _: &Arg) -> Vysledek {
     let r = volej(sluzba::query_users).map_err(chyba)?;
     // Kdo je přihlášený, služba neví: běží mimo jeho relaci.
     let prihlaseny = crate::current_user_name();
@@ -1406,7 +1358,7 @@ fn ucty(_: &Maska, _: &Arg) -> Vysledek {
         .enumerate()
         .map(|(i, u)| {
             json!([
-                if maska::vestaveny_ucet(&u.name) { u.name.clone() } else { format!("účet {}", i + 1) },
+                if m.je_otevrena() || maska::vestaveny_ucet(&u.name) { u.name.clone() } else { format!("účet {}", i + 1) },
                 u.name.eq_ignore_ascii_case(&prihlaseny),
                 u.admin,
                 u.disabled,
@@ -1418,9 +1370,13 @@ fn ucty(_: &Maska, _: &Arg) -> Vysledek {
             ])
         })
         .collect();
+    let lide = m.je_otevrena().then(|| {
+        tabulka(&["ucet", "cele_jmeno", "popis", "sid"], r.users.iter().map(|u| json!([u.name, u.full_name, u.comment, u.sid])).collect())
+    });
     Ok(json!({
+        "jmena": lide,
         "ucty": tabulka(&["ucet", "prihlaseny", "spravce", "zakazany", "zamceny", "heslo_nevyzadovano", "microsoft", "posledni_prihlaseni", "prihlaseni"], radky),
-        "spravci_mimo_pocitac": r.foreign_admins.iter().map(|f| f.kind.as_str()).collect::<Vec<_>>(),
+        "spravci_mimo_pocitac": r.foreign_admins.iter().map(|f| json!([f.kind, m.je_otevrena().then_some(&f.name)])).collect::<Vec<_>>(),
     }))
 }
 
@@ -1451,7 +1407,13 @@ fn uklid(m: &Maska, _: &Arg) -> Vysledek {
         t.sort_by_key(|x| std::cmp::Reverse(x.1 .1));
         omez(&["typ", "pocet", "mb"], t.iter().map(|(t, (n, b))| json!([t, n, mb(*b)])).collect(), 30)
     };
+    let jmeno = |c: &str| if m.je_otevrena() { c.to_string() } else { typ_souboru(c) };
+    let soubory = m.je_otevrena().then(|| json!({
+        "duplicity": omez(&["mb", "cesty"], r.dups.iter().map(|(b, c)| json!([mb(*b), c])).collect(), 200),
+        "prazdne": omez(&["cesta"], r.zero_byte.iter().map(|c| json!([c])).collect(), 200),
+    }));
     Ok(json!({
+        "soubory": soubory,
         "dokonceno": kdy(Some(r.finished_ts)),
         "analyza_bezi": bezi,
         "index": indexy,
@@ -1462,9 +1424,29 @@ fn uklid(m: &Maska, _: &Arg) -> Vysledek {
         },
         "prazdnych_souboru": r.zero_byte.len(),
         "docasne": tabulka(&["kde", "mb"], r.junk.iter().map(|(c, b)| json!([m.kratka_cesta(c), mb(*b)])).collect()),
-        "nejvetsi_soubory": tabulka(&["svazek", "typ", "mb"], r.big_files.iter().map(|(d, c, b)| json!([d.to_string(), typ_souboru(c), mb(*b)])).collect()),
+        "nejvetsi_soubory": tabulka(&["svazek", "soubor", "mb"], r.big_files.iter().map(|(d, c, b)| json!([d.to_string(), jmeno(c), mb(*b)])).collect()),
         "nejvetsi_slozky": tabulka(&["kde", "mb"], r.big_dirs.iter().map(|(_, c, b)| json!([m.kratka_cesta(c), mb(*b)])).collect()),
     }))
+}
+
+const JEN_BEZ_OCHRANY: &str = "Tohle jde jen s vypnutou ochranou osobních údajů (Winsent → Nastavení → Claude). Vypnout ji může jen uživatel.";
+
+fn soubory(m: &Maska, a: &Arg) -> Vysledek {
+    if !m.je_otevrena() {
+        return Err(JEN_BEZ_OCHRANY.into());
+    }
+    let hledat = a.text("hledat").ok_or("chybí „hledat“")?;
+    let disk = a.text("disk").and_then(|d| d.chars().next());
+    let (svazky, _, _) = volej(sluzba::query_cleanup).map_err(chyba)?;
+    let mut chyby = Vec::new();
+    let mut radky = Vec::new();
+    for (d, ..) in svazky.iter().filter(|s| disk.is_none_or(|d| d.eq_ignore_ascii_case(&s.0))) {
+        let r = nebo(volej(|| sluzba::search_files(*d, hledat.to_string(), 300)), &mut chyby, &format!("disk {d}"));
+        radky.extend(r.unwrap_or_default().iter().map(|f| json!([f.path, f.attrs & 0x10 != 0, f.size_bytes.map(mb)])));
+    }
+    let mut t = omez(&["cesta", "slozka", "mb"], radky, a.cislo("limit", 100, 600));
+    t["neprecteno"] = json!(chyby);
+    Ok(t)
 }
 
 fn zasahy(m: &Maska, a: &Arg) -> Vysledek {
@@ -1477,7 +1459,7 @@ fn zasahy(m: &Maska, a: &Arg) -> Vysledek {
         .iter()
         .filter(|x| !SONDY.contains(&x.action.as_str()))
         .map(|x| {
-            let cil = |t: &str| if t.starts_with("folder") { VE_SLOZCE.into() } else if BEZ_SOUBORU.contains(&x.action.as_str()) { t.to_string() } else { m.kratka_cesta(t) };
+            let cil = |t: &str| if !m.je_otevrena() && t.starts_with("folder") { VE_SLOZCE.into() } else if BEZ_SOUBORU.contains(&x.action.as_str()) { t.to_string() } else { m.kratka_cesta(t) };
             json!([cas::text(x.ts), x.action, cil(&x.target), x.class, x.verdict, x.deny_reason.as_deref().map(cil), x.outcome])
         })
         .collect();
@@ -1524,7 +1506,7 @@ fn pip_vlastni(python: Option<&str>) -> HashSet<String> {
 }
 
 fn vyvoj(m: &Maska, a: &Arg) -> Vysledek {
-    use crate::devtools::{historie, knihovny, system};
+    use crate::devtools::{historie, knihovny, projekty, system};
     use tauri::async_runtime::block_on;
     match a.text("co") {
         Some("nastroje") => {
@@ -1551,9 +1533,9 @@ fn vyvoj(m: &Maska, a: &Arg) -> Vysledek {
                         // Balíček z místní složky nebo gitu je vlastní práce.
                         // Za „spouští:“ jsou už jen jména programů (gitui.exe).
                         let pozn = b.note.as_deref().unwrap_or("").split("spouští:").next().unwrap_or("");
-                        let vlastni = (s.kind != "dotnet" && (pozn.contains("git") || pozn.contains("file:") || pozn.contains(['\\', '/'])))
+                        let vlastni = !m.je_otevrena() && ((s.kind != "dotnet" && (pozn.contains("git") || pozn.contains("file:") || pozn.contains(['\\', '/'])))
                             || (s.kind == "npm" && !verejny_npm(&b.name))
-                            || vlastni_pip.contains(&pip_klic(&b.name));
+                            || vlastni_pip.contains(&pip_klic(&b.name)));
                         json!([if vlastni { "(vlastní balíček)" } else { b.name.as_str() }, vero(&b.version)])
                     });
                     json!({ "spravce": s.name, "chyba": s.error, "balicky": baliky.collect::<Vec<_>>() })
@@ -1577,13 +1559,32 @@ fn vyvoj(m: &Maska, a: &Arg) -> Vysledek {
                 .iter()
                 .rev()
                 .map(|z| {
-                    let projekt = z.druh == "command" || z.nazev.to_lowercase().starts_with("projekt");
+                    let projekt = !m.je_otevrena() && (z.druh == "command" || z.nazev.to_lowercase().starts_with("projekt"));
                     json!([cas::text(z.ts), z.druh, if projekt { "(projekt)" } else { z.nazev.as_str() }, z.vysledek, z.kod, z.vyznam, z.trvani_ms.map(|t| t / 1000)])
                 })
                 .collect();
             Ok(omez(&["cas", "druh", "co", "vysledek", "kod", "vyznam", "trvani_s"], radky, 100))
         }
-        _ => Err("„co“ musí být nastroje, balicky, knihovny nebo historie".into()),
+        Some("projekty") => {
+            if !m.je_otevrena() {
+                return Err(JEN_BEZ_OCHRANY.into());
+            }
+            let r = block_on(projekty::query_dev_projects(Some(true)))?;
+            if let Some(h) = a.text("projekt") {
+                let x = r.projects.iter().find(|x| x.name.eq_ignore_ascii_case(h)).ok_or("takový projekt Winsent nezná")?;
+                let d = block_on(projekty::query_dev_project(x.id.clone(), Some(true)))?;
+                return Ok(json!({
+                    "projekt": x.name,
+                    "cesta": d.path,
+                    "git": d.git.map(|g| json!({ "stav": g.status, "vzdalene": g.remotes, "posledni_commit": g.last_commit })),
+                }));
+            }
+            let radky = r.projects.iter().map(|x| json!([x.name, x.path, x.stacks, x.git])).collect();
+            let mut t = omez(&["projekt", "cesta", "druhy", "git"], radky, 200);
+            t["neprecteno"] = json!(r.notes);
+            Ok(t)
+        }
+        _ => Err("„co“ musí být nastroje, balicky, knihovny, historie nebo projekty".into()),
     }
 }
 
@@ -1651,31 +1652,23 @@ mod tests {
     }
 
     #[test]
-    fn prohlizece_a_zarizeni() {
-        for j in ["Google Chrome", "Microsoft Edge", "Mozilla Firefox", "Arc", "Zen", "Opera GX"] {
-            assert!(prohlizec(j), "{j}");
-        }
-        for j in ["Windows Search", "Discord", "Steam", "Frozen Throne"] {
-            assert!(!prohlizec(j), "{j}");
-        }
+    fn zarizeni_pojmenovana_majitelem() {
         assert_eq!(jmeno_zarizeni("Jana iPhone", "Bluetooth", "Bluetooth", false), "(Bluetooth)");
         assert_eq!(jmeno_zarizeni("AirPods – Jana", "MEDIA", "Zvuk", true), "(Zvuk)");
         assert_eq!(jmeno_zarizeni("NVIDIA RTX", "Display", "Grafika", false), "NVIDIA RTX");
         assert!(bluetooth(r"BTHENUM\{0000}") && !bluetooth(r"USB\VID_1234"));
-        let o = HashSet::from(["app:hlidac".to_string()]);
-        assert!(skryt_cile("Hlídač", "app:hlidac", &o) && skryt_cile("ESET Security", "", &o) && !skryt_cile("Discord", "app:discord", &o));
-        assert_eq!(popis_adapteru("other", "VPN Firma Svoboda"), "(VPN nebo virtuální)");
-        assert_eq!(popis_adapteru("ethernet", "Realtek"), "Realtek");
     }
 
     #[test]
     fn jmena_podle_vlastni_slozky_nejdou_ven() {
-        assert_eq!(jmeno_app(r"path:d:\klienti\rozvod svoboda", "Rozvod Svoboda", None), VLASTNI);
-        assert_eq!(jmeno_app(r"path:d:\klienti\rozvod svoboda", "Rozvod Svoboda", Some("tool.exe")), "tool.exe");
-        assert_eq!(jmeno_app(r"path:c:\program files\neco", "Neco", None), "Neco");
-        assert_eq!(jmeno_app("app:hra", "Hra", None), "Hra");
+        let (m, o) = (&Maska::default(), &Maska::otevrena());
+        assert_eq!(jmeno_app(o, r"path:d:\klienti\rozvod svoboda", "Rozvod Svoboda", None), "Rozvod Svoboda");
+        assert_eq!(jmeno_app(m, r"path:d:\klienti\rozvod svoboda", "Rozvod Svoboda", None), VLASTNI);
+        assert_eq!(jmeno_app(m, r"path:d:\klienti\rozvod svoboda", "Rozvod Svoboda", Some("tool.exe")), "tool.exe");
+        assert_eq!(jmeno_app(m, r"path:c:\program files\neco", "Neco", None), "Neco");
+        assert_eq!(jmeno_app(m, "app:hra", "Hra", None), "Hra");
         let z = HashSet::from(["Steam".to_string()]);
-        let d = detail(&Some(r#"{"app":"Rozvod","top":[{"name":"Steam"},{"name":"Rozvod"}]}"#.into()), &z);
+        let d = detail(&Some(r#"{"app":"Rozvod","top":[{"name":"Steam"},{"name":"Rozvod"}]}"#.into()), Some(&z));
         assert_eq!(d, json!({"app": VLASTNI, "top": [{"name": "Steam"}, {"name": VLASTNI}]}));
         assert!(zastupce_programu("Arke", r"C:\x\Arke.lnk") && !zastupce_programu("Smlouva", r"C:\x\Smlouva.docx"));
         assert!(!zastupce_programu("Smlouva.docx", r"C:\x\Smlouva.docx.lnk") && !zastupce_programu("Klient", r"C:\x\Klient.bat"));

@@ -81,7 +81,7 @@
 			/* starší hostitel to neumí — bere se jako zapnutá */
 		}
 		try {
-			mcp = await invoke('query_mcp');
+			prijmiMcp(await invoke('query_mcp'));
 		} catch (e) {
 			mcpChyba = String(e);
 		}
@@ -97,11 +97,28 @@
 	let mcp = $state(false);
 	let mcpChyba = $state('');
 	let mcpZkopirovano = $state(false);
+	let mcpOtevreno = $state(false);
+	let mcpDotaz = $state(false);
+
+	function prijmiMcp(s) {
+		mcp = s.enabled;
+		mcpOtevreno = s.unprotected;
+		mcpChyba = '';
+	}
+
+	// Vypnout ochranu jde jen přes varování, zapnout ji hned.
+	async function nastavOtevreni(ano) {
+		mcpDotaz = false;
+		try {
+			prijmiMcp(await invoke('set_mcp_unprotected', { unprotected: ano }));
+		} catch (e) {
+			mcpChyba = String(e);
+		}
+	}
 
 	async function prepniMcp() {
 		try {
-			mcp = await invoke('set_mcp', { enabled: !mcp });
-			mcpChyba = '';
+			prijmiMcp(await invoke('set_mcp', { enabled: !mcp }));
 			mcpZkopirovano = false;
 		} catch (e) {
 			mcpChyba = String(e);
@@ -160,9 +177,11 @@
 	// Esc zavře varování stejně jako Zrušit. Posluchač jen po dobu
 	// otevřeného dialogu — jinak by visel na okně i v jiných sekcích.
 	$effect(() => {
-		if (!vyvojarDotaz) return;
+		if (!vyvojarDotaz && !mcpDotaz) return;
 		const esc = (e) => {
-			if (e.key === 'Escape') vyvojarDotaz = null;
+			if (e.key !== 'Escape') return;
+			vyvojarDotaz = null;
+			mcpDotaz = false;
 		};
 		window.addEventListener('keydown', esc);
 		return () => window.removeEventListener('keydown', esc);
@@ -973,8 +992,9 @@
 			<span class="row-main">
 				<span class="row-name">Číst stav počítače v Claudovi</span>
 				<span class="row-why">
-					Jen čtení a jen když se Claude zeptá. Co přečte, zpracuje Anthropic. Jména účtů
-					a počítače, adresy, soubory a hesla se skryjí.
+					Jen čtení a jen když se Claude zeptá. Co přečte, zpracuje Anthropic. {mcpOtevreno
+						? 'Ochrana osobních údajů je vypnutá.'
+						: 'Jména účtů a počítače, vlastní IP adresa, soubory a hesla se skryjí.'}
 				</span>
 				{#if mcpChyba}<span class="row-err">{mcpChyba}</span>{/if}
 			</span>
@@ -992,6 +1012,18 @@
 					</button>
 				</span>
 			</div>
+			<button
+				class="row opt"
+				role="switch"
+				aria-checked={mcpOtevreno}
+				onclick={() => (mcpOtevreno ? nastavOtevreni(false) : (mcpDotaz = true))}
+			>
+				<span class="row-main">
+					<span class="row-name">Vypnout ochranu osobních údajů</span>
+					<span class="row-why">Claude uvidí úplně všechno, co ví Winsent.</span>
+				</span>
+				<span class="sw danger" class:on={mcpOtevreno}><span class="knob"></span></span>
+			</button>
 		{/if}
 	</section>
 
@@ -1030,6 +1062,32 @@
 
 	<!-- Varování před zapnutím sekce pro vývojáře. Vypnutí se neptá —
 	     tím se nic nespouští. -->
+	{#if mcpDotaz}
+		<div class="dlg-backdrop" role="presentation" onclick={() => (mcpDotaz = false)}>
+			<div
+				class="dlg"
+				role="dialog"
+				aria-modal="true"
+				aria-labelledby="dlg-mcp"
+				tabindex="-1"
+				onclick={(e) => e.stopPropagation()}
+				onkeydown={() => {}}
+			>
+				<h2 id="dlg-mcp">Vypnout ochranu osobních údajů?</h2>
+				<p class="dlg-text">
+					Claude pak uvidí všechno bez skrývání: jména účtů a počítače, tvou IP adresu, jména
+					a cesty souborů, projekty i příkazy, ve kterých může být heslo nebo klíč. Co si přečte,
+					odejde ke zpracování do Anthropic a zpátky to vzít nejde.
+				</p>
+				<p class="dlg-text">Platí to, dokud ochranu zase nezapneš.</p>
+				<div class="dlg-actions">
+					<button class="dlg-btn" onclick={() => (mcpDotaz = false)}>Zrušit</button>
+					<button class="dlg-btn danger" onclick={() => nastavOtevreni(true)}>Vypnout ochranu</button>
+				</div>
+			</div>
+		</div>
+	{/if}
+
 	{#if vyvojarDotaz}
 		<div class="dlg-backdrop" role="presentation" onclick={() => (vyvojarDotaz = null)}>
 			<div
@@ -1333,6 +1391,17 @@
 	.dlg-btn.primary {
 		border-color: color-mix(in srgb, var(--warn) 50%, transparent);
 		color: var(--warn);
+	}
+	.dlg-btn.danger {
+		border-color: color-mix(in srgb, var(--danger) 50%, transparent);
+		color: var(--danger);
+	}
+	.sw.danger.on {
+		border-color: var(--danger);
+		background: color-mix(in srgb, var(--danger) 25%, transparent);
+	}
+	.sw.danger.on .knob {
+		background: var(--danger);
 	}
 	.sw.sm {
 		width: 30px;

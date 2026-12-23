@@ -646,17 +646,8 @@ pub fn query_hardware() -> Result<core_types::proc::HardwareReport, Error> {
 
 /// Spojení per aplikace (v9): kdo je připojený kam, porty, PTR jména.
 pub fn query_network() -> Result<Vec<core_types::proc::AppNetRow>, Error> {
-    network(true)
-}
-
-/// Totéž bez dotazů na DNS: jména jen u adres, které služba už zná.
-pub fn query_network_bez_dns() -> Result<Vec<core_types::proc::AppNetRow>, Error> {
-    network(false)
-}
-
-fn network(preklad: bool) -> Result<Vec<core_types::proc::AppNetRow>, Error> {
     let mut stream = connect()?;
-    match request(&mut stream, &Request::QueryNetwork { preklad })? {
+    match request(&mut stream, &Request::QueryNetwork)? {
         Response::Network(rows) => Ok(rows),
         Response::Error { message } => Err(Error::Remote { message }),
         other => Err(Error::Remote {
@@ -867,19 +858,8 @@ pub fn query_net_zive() -> Result<(u32, Vec<(String, core_types::proc::NetCilRow
 /// S kým mluvily všechny aplikace od `from` a kdy naposledy.
 #[allow(clippy::type_complexity)]
 pub fn query_net_mista(from: i64) -> Result<Vec<(String, core_types::proc::NetCilRow, i64)>, Error> {
-    net_mista(from, true)
-}
-
-/// Totéž bez dotazů na DNS.
-#[allow(clippy::type_complexity)]
-pub fn query_net_mista_bez_dns(from: i64) -> Result<Vec<(String, core_types::proc::NetCilRow, i64)>, Error> {
-    net_mista(from, false)
-}
-
-#[allow(clippy::type_complexity)]
-fn net_mista(from: i64, preklad: bool) -> Result<Vec<(String, core_types::proc::NetCilRow, i64)>, Error> {
     let mut stream = connect()?;
-    match request(&mut stream, &Request::QueryNetMista { from, preklad })? {
+    match request(&mut stream, &Request::QueryNetMista { from })? {
         Response::NetMista(r) => Ok(r),
         Response::Error { message } => Err(Error::Remote { message }),
         other => Err(Error::Remote {

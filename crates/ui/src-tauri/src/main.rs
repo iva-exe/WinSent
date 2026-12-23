@@ -1911,6 +1911,7 @@ fn main() {
             query_autostart,
             mcp::prepinac::query_mcp,
             mcp::prepinac::set_mcp,
+            mcp::prepinac::set_mcp_unprotected,
             mcp::prepinac::mcp_pokyn,
             set_autostart,
             get_spotlight_hotkey,

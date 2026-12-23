@@ -9,7 +9,7 @@
 
 use regex::{Captures, Regex};
 use serde_json::Value;
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv6Addr};
 use std::sync::LazyLock;
 
 /// Nejdelší text v odpovědi; výpis pádu má vlastní strop.
@@ -19,6 +19,10 @@ const STROP_TEXTU: usize = 1500;
 const VERZE: char = '\u{1}';
 /// Značka „dlouhý text“ — viz `dlouhy`.
 const DLOUHY: char = '\u{2}';
+
+/// Značka „tohle je síťová adresa nebo jméno serveru“ — viz `sit`.
+const SIT: char = '\u{3}';
+const VLASTNI_IP: &str = "(vlastní adresa)";
 
 /// Číslo verze. Čtyřdílná verze vypadá jako IP adresa a maska by z ní
 /// udělala 2.1.x.x; výjimku dostane jen text, který jako verze vypadá celý.
@@ -36,6 +40,12 @@ pub fn verze(s: &str) -> String {
 /// Text, který se smí předat delší (výpis pádu).
 pub fn dlouhy(s: &str) -> String {
     format!("{DLOUHY}{s}")
+}
+
+/// Údaj ze síťových výpisů: cizí adresy jdou ven celé, skrývá se jen
+/// vlastní adresa počítače.
+pub fn sit(s: &str) -> String {
+    format!("{SIT}{s}")
 }
 
 fn re(s: &str) -> Regex {
@@ -167,6 +177,11 @@ pub struct Maska {
     profily: Vec<String>,
     /// (vzor, náhrada) pro závěrečný průchod.
     jmena: Vec<(Regex, &'static str)>,
+    /// Vlastní adresy počítače. None = nezjištěné, a pak se síťové
+    /// výpisy zkracují jako každý jiný text.
+    vlastni: Option<Vec<IpAddr>>,
+    /// Ochranu vypnul uživatel v Nastavení: ven jde všechno, jak je.
+    otevrena: bool,
 }
 
 impl Maska {
@@ -210,7 +225,40 @@ impl Maska {
             .iter()
             .filter_map(|(n, cim)| Some((Regex::new(&format!("(?i){}", regex::escape(n))).ok()?, *cim)))
             .collect();
-        Maska { profily, jmena }
+        Maska { profily, jmena, ..Default::default() }
+    }
+
+    /// Maska, která nic neskrývá.
+    pub fn otevrena() -> Self {
+        Maska { otevrena: true, ..Default::default() }
+    }
+
+    pub fn je_otevrena(&self) -> bool {
+        self.otevrena
+    }
+
+    pub fn nastav_vlastni(&mut self, adresy: Option<Vec<IpAddr>>) {
+        self.vlastni = adresy;
+    }
+
+    /// Místní konec spojení je vždycky vlastní adresa, i když ji výpis
+    /// adaptérů zrovna nezná.
+    pub fn mistni(&self, ip: &str) -> String {
+        if self.otevrena || obecna_ip(ip) {
+            sit(ip)
+        } else {
+            VLASTNI_IP.into()
+        }
+    }
+
+    /// IPv6 mění koncovku každý den, ale první polovina ukazuje na tutéž
+    /// domácnost, takže stačí ta.
+    fn je_vlastni(&self, ip: IpAddr) -> bool {
+        let ip = ip.to_canonical();
+        self.vlastni.iter().flatten().any(|v| match (v.to_canonical(), ip) {
+            (IpAddr::V6(v), IpAddr::V6(i)) if v.segments()[0] & 0xe000 == 0x2000 => v.segments()[..4] == i.segments()[..4],
+            (v, i) => v == i,
+        })
     }
 
     /// Volný text: příkazy, hlášení o pádech, jména zařízení.
@@ -221,7 +269,16 @@ impl Maska {
             .chars()
             .filter(|c| !c.is_control() || *c == '\n' || *c == '\t')
             .collect();
-        if !je_verze {
+        if self.otevrena {
+            return orez(s, strop);
+        }
+        let ze_site = vstup.starts_with(SIT) && self.vlastni.is_some();
+        if ze_site {
+            if let Ok(ip) = s.split(['%', '/']).next().unwrap_or("").parse::<IpAddr>() {
+                return if self.je_vlastni(ip) { VLASTNI_IP.into() } else { s };
+            }
+        }
+        if !je_verze && !ze_site {
             s = MAC.replace_all(&s, |c: &Captures| maska_mac(&c[0])).into_owned();
             s = maska_ipv6(&s);
             s = maska_ipv4(&s);
@@ -269,16 +326,15 @@ impl Maska {
             s = nahrad_slovo(&s, vzor, cim);
         }
         // Ořez až po masce: z useknutého jména by už nic nepoznala.
-        if let Some((i, _)) = s.char_indices().nth(strop) {
-            s.truncate(i);
-            s.push('…');
-        }
-        s
+        orez(s, strop)
     }
 
     /// Cesta k něčemu, co je uživatelovo: zůstane disk a přípona.
     /// Programové složky zůstávají celé.
     pub fn kratka_cesta(&self, v: &str) -> String {
+        if self.otevrena {
+            return self.text(v);
+        }
         CESTA
             .replace_all(&self.text(v), |c: &Captures| {
                 let zbytek = &c[2];
@@ -340,6 +396,14 @@ impl Maska {
             }
         })
     }
+}
+
+fn orez(mut s: String, strop: usize) -> String {
+    if let Some((i, _)) = s.char_indices().nth(strop) {
+        s.truncate(i);
+        s.push('…');
+    }
+    s
 }
 
 /// Jako `replace_all`, ale náhrada vidí i text za shodou.
@@ -1070,6 +1134,37 @@ mod tests {
         }
         assert_eq!(m.text("karelova"), "karelova");
         assert_eq!(bez_diakritiky("Žluťoučký kůň ÁÝŻ"), "Zlutoucky kun AYZ");
+    }
+
+    #[test]
+    fn v_siti_se_skryva_jen_vlastni_adresa() {
+        let mut m = m();
+        // Dokud se vlastní adresy neznají, zkracuje se všechno.
+        assert_eq!(m.text(&sit("93.184.216.34")), "93.184.x.x");
+        m.nastav_vlastni(Some(["192.168.1.20", "2001:db8:1:2::5", "fe80::1"].map(|a| a.parse().unwrap()).to_vec()));
+        for a in ["93.184.216.34", "192.168.1.1", "2001:db8:9::1", "fe80::2", "AA:BB:CC:DD:EE:FF", "a.b.cache.google.com", "1.2.3.4.bc.example.com"] {
+            assert_eq!(m.text(&sit(a)), a);
+        }
+        for a in ["192.168.1.20", "192.168.1.20/24", "::ffff:192.168.1.20", "2001:db8:1:2:aaaa::7", "fe80::1%12"] {
+            assert_eq!(m.text(&sit(a)), VLASTNI_IP, "{a}");
+        }
+        assert_eq!(m.text(&m.mistni("10.9.9.9")), VLASTNI_IP);
+        assert_eq!(m.text(&m.mistni("0.0.0.0")), "0.0.0.0");
+        // Mimo síťové výpisy platí maska dál.
+        assert_eq!(m.text("x --server 93.184.216.34"), "x --server 93.184.x.x");
+        assert_eq!(m.text(&sit("IVA-router.lan")), "<uživatel>-router.lan");
+    }
+
+    #[test]
+    fn otevrena_maska_nic_nemeni() {
+        let m = Maska::otevrena();
+        for s in [r"C:\Users\Jan Novak\Rozvod.docx", "x --password=Tajne123", "192.168.1.20", "a@b.cz"] {
+            assert_eq!(m.text(s), s);
+            assert_eq!(m.kratka_cesta(s), s);
+            assert_eq!(m.text(&sit(s)), s);
+        }
+        assert_eq!(m.text(&verze("1.2.3.4")), "1.2.3.4");
+        assert_eq!(m.text(&m.mistni("10.9.9.9")), "10.9.9.9");
     }
 
     #[test]

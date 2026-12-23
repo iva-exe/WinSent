@@ -1,20 +1,32 @@
 //! Přepínač „Číst stav počítače v Claudovi“. Výchozí je vypnuto.
 //!
 //! Zapnuto = existuje soubor. Mění ho jen Nastavení; můstek se na něj
-//! ptá při každém dotazu, takže vypnutí platí hned.
+//! ptá při každém dotazu, takže vypnutí platí hned. Druhý soubor stejně
+//! říká, že uživatel vypnul ochranu osobních údajů.
 
 use std::path::PathBuf;
 
-fn soubor() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("APPDATA")?).join(r"Winsent\mcp-zapnuto"))
+const ZAPNUTO: &str = "mcp-zapnuto";
+const BEZ_OCHRANY: &str = "mcp-bez-ochrany";
+
+fn soubor(jmeno: &str) -> Option<PathBuf> {
+    Some(PathBuf::from(std::env::var_os("APPDATA")?).join("Winsent").join(jmeno))
+}
+
+fn je(jmeno: &str) -> bool {
+    soubor(jmeno).is_some_and(|p| p.is_file())
 }
 
 pub fn zapnuto() -> bool {
-    soubor().is_some_and(|p| p.is_file())
+    je(ZAPNUTO)
 }
 
-fn nastav(ano: bool) -> Result<(), String> {
-    let p = soubor().ok_or("chybí složka APPDATA")?;
+pub fn bez_ochrany() -> bool {
+    je(BEZ_OCHRANY)
+}
+
+fn nastav(jmeno: &str, ano: bool) -> Result<(), String> {
+    let p = soubor(jmeno).ok_or("chybí složka APPDATA")?;
     let r = if ano {
         p.parent()
             .map_or(Ok(()), std::fs::create_dir_all)
@@ -28,16 +40,29 @@ fn nastav(ano: bool) -> Result<(), String> {
     r.map_err(|e| format!("Přepnutí se nepodařilo uložit: {e}"))
 }
 
-#[tauri::command(async)]
-pub fn query_mcp() -> bool {
-    zapnuto()
+#[derive(serde::Serialize)]
+pub struct McpStav {
+    enabled: bool,
+    unprotected: bool,
 }
 
-/// Vrací skutečný stav po přepnutí.
 #[tauri::command(async)]
-pub fn set_mcp(enabled: bool) -> Result<bool, String> {
-    nastav(enabled)?;
-    Ok(zapnuto())
+pub fn query_mcp() -> McpStav {
+    McpStav { enabled: zapnuto(), unprotected: bez_ochrany() }
+}
+
+/// Vrací skutečný stav po přepnutí. Každé zapnutí začíná s ochranou.
+#[tauri::command(async)]
+pub fn set_mcp(enabled: bool) -> Result<McpStav, String> {
+    nastav(BEZ_OCHRANY, false)?;
+    nastav(ZAPNUTO, enabled)?;
+    Ok(query_mcp())
+}
+
+#[tauri::command(async)]
+pub fn set_mcp_unprotected(unprotected: bool) -> Result<McpStav, String> {
+    nastav(BEZ_OCHRANY, unprotected && zapnuto())?;
+    Ok(query_mcp())
 }
 
 /// Text k vložení Claudovi: co a kam přidat.
