@@ -1300,6 +1300,15 @@ fn po_spusteni(m: &Maska, a: &Arg) -> Vysledek {
 
 // ─────────────────────────────── zabezpečení a účty ───────────────────────────────
 
+/// Prázdná verze je od služby značka „čip tu je, stav se nezjistil“.
+fn tpm(t: &Option<(bool, String)>) -> Value {
+    match t {
+        None => Value::Null,
+        Some((_, v)) if v.is_empty() => json!({ "pritomny": true, "zapnuty": "nezjištěno" }),
+        Some((ano, v)) => json!({ "pritomny": true, "zapnuty": ano, "verze": ver(v) }),
+    }
+}
+
 fn zabezpeceni(m: &Maska, _: &Arg) -> Vysledek {
     let r = volej(sluzba::query_security).map_err(chyba)?;
     let casy: HashMap<(String, String), i64> = volej(|| sluzba::query_perm_use_totals(30))
@@ -1339,8 +1348,9 @@ fn zabezpeceni(m: &Maska, _: &Arg) -> Vysledek {
         "firewall": { "domena": pr.fw_domain, "privatni": pr.fw_private, "verejna": pr.fw_public },
         "uac": { "zapnute": pr.uac_enabled, "uroven_vyzvy": pr.uac_admin_prompt },
         "secure_boot": pr.secure_boot,
-        "tpm": pr.tpm.as_ref().map(|t| json!({ "zapnuty": t.0, "verze": ver(&t.1) })),
-        "sifrovani": pr.encryption.iter().map(|(p, s)| json!([p, match s { 0 => "nešifrováno", 1 => "chráněno", _ => "jiný stav" }])).collect::<Vec<_>>(),
+        "tpm": tpm(&pr.tpm),
+        // Prázdno = Windows neodpověděly, ne „nešifrováno“.
+        "sifrovani": if pr.encryption.is_empty() { json!("nezjištěno") } else { json!(pr.encryption.iter().map(|(p, s)| json!([p, match s { 0 => "nešifrováno", 1 => "chráněno", _ => "jiný stav" }])).collect::<Vec<_>>()) },
         "opravneni": {
             "sloupce": ["aplikace", "povoleno", "windows_zakaz_vynuti", "pouziva_ted", "naposledy", "minut_za_30_dni"],
             "podle_druhu": opravneni,
@@ -1649,6 +1659,13 @@ mod tests {
         assert_eq!(v.first().unwrap().0, 0);
         assert_eq!(v.last().unwrap().1, 3 * DEN);
         assert!(v.windows(2).all(|w| w[0].1 + 1 == w[1].0));
+    }
+
+    #[test]
+    fn nezjistene_tpm_neni_vypnute() {
+        assert_eq!(tpm(&Some((false, String::new())))["zapnuty"], "nezjištěno");
+        assert_eq!(tpm(&Some((true, "2.0".into())))["zapnuty"], true);
+        assert_eq!(tpm(&None), Value::Null);
     }
 
     #[test]

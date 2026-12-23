@@ -10,6 +10,65 @@ use windows::Win32::System::Threading::GetSystemTimes;
 
 use crate::Error;
 
+/// Stránkovací soubor. Velikosti v bajtech.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Pagefile {
+    pub path: String,
+    pub size: u64,
+    pub used: u64,
+    pub peak: u64,
+}
+
+/// Všechny stránkovací soubory. Totéž co Win32_PageFileUsage, bez WMI.
+pub fn pagefiles() -> Vec<Pagefile> {
+    use core::ffi::c_void;
+    use windows::Win32::System::ProcessStatus::{EnumPageFilesW, ENUM_PAGE_FILE_INFORMATION};
+    use windows::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
+
+    unsafe extern "system" fn jeden(
+        ctx: *mut c_void,
+        info: *mut ENUM_PAGE_FILE_INFORMATION,
+        jmeno: windows::core::PCWSTR,
+    ) -> windows::core::BOOL {
+        // SAFETY: ctx je Vec z volajícího, který po dobu výčtu žije;
+        // info a jméno dodává systém a platí po dobu tohoto volání.
+        unsafe {
+            let out = &mut *ctx.cast::<Vec<Pagefile>>();
+            if let Some(i) = info.as_ref() {
+                out.push(Pagefile {
+                    path: if jmeno.is_null() { String::new() } else { String::from_utf16_lossy(jmeno.as_wide()) },
+                    size: i.TotalSize as u64,
+                    used: i.TotalInUse as u64,
+                    peak: i.PeakUsage as u64,
+                });
+            }
+        }
+        true.into()
+    }
+
+    let mut v: Vec<Pagefile> = Vec::new();
+    let mut si = SYSTEM_INFO::default();
+    // SAFETY: si je platný výstup; v žije déle než synchronní výčet.
+    let ok = unsafe {
+        GetSystemInfo(&mut si);
+        EnumPageFilesW(Some(jeden), (&raw mut v).cast())
+    };
+    if ok.is_err() {
+        return Vec::new();
+    }
+    let stranka = u64::from(si.dwPageSize);
+    for f in &mut v {
+        // Systém počítá ve stránkách.
+        f.size *= stranka;
+        f.used *= stranka;
+        f.peak *= stranka;
+        if let Some(c) = f.path.strip_prefix(r"\??\") {
+            f.path = c.to_string();
+        }
+    }
+    v
+}
+
 /// Uptime systému v sekundách (od bootu).
 pub fn system_uptime_s() -> u64 {
     // SAFETY: čisté čtení čítače.
@@ -218,6 +277,15 @@ pub fn memory_status_mb() -> Result<(u64, u64), Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strankovaci_soubor_ma_rozumna_cisla() {
+        for f in pagefiles() {
+            println!("{f:?}");
+            assert!(f.size > 0 && f.used <= f.size && f.peak <= f.size);
+            assert!(f.path.to_lowercase().ends_with(".sys"));
+        }
+    }
 
     // Nevyplněné záznamy (buffer zvětšený naslepo) nesmí stáhnout průměr.
     #[test]

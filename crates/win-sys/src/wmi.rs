@@ -12,7 +12,7 @@ use std::collections::HashMap;
 
 use windows::core::{BSTR, PCWSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeSecurity, CLSCTX_INPROC_SERVER, EOAC_NONE,
+    CoCreateInstance, CoInitializeSecurity, CoSetProxyBlanket, CLSCTX_INPROC_SERVER, EOAC_NONE,
     RPC_C_AUTHN_LEVEL_DEFAULT, RPC_C_IMP_LEVEL_IMPERSONATE,
 };
 use windows::Win32::System::Variant::{VariantChangeType, VARIANT, VT_BSTR, VT_R8};
@@ -60,8 +60,9 @@ pub fn query(namespace: &str, wql: &str, props: &[&str]) -> Vec<Row> {
         else {
             return Vec::new();
         };
-        // Bez nastavené bezpečnosti WMI odmítne proxy; když ji nastavil
-        // někdo jiný dřív (RPC_E_TOO_LATE), je to v pořádku.
+        // Bez nastavené bezpečnosti WMI odmítne proxy. Když už proces COM
+        // použil jinak, je pozdě (RPC_E_TOO_LATE) a platí výchozí úroveň,
+        // na kterou root\CIMV2 tiše vrací prázdno — proto ještě `opravni`.
         let _ = CoInitializeSecurity(
             None,
             -1,
@@ -84,6 +85,7 @@ pub fn query(namespace: &str, wql: &str, props: &[&str]) -> Vec<Row> {
         ) else {
             return Vec::new();
         };
+        opravni(&svc);
         let Ok(en) = svc.ExecQuery(
             &BSTR::from("WQL"),
             &BSTR::from(wql),
@@ -94,6 +96,8 @@ pub fn query(namespace: &str, wql: &str, props: &[&str]) -> Vec<Row> {
         ) else {
             return Vec::new();
         };
+
+        opravni(&en);
 
         let mut rows = Vec::new();
         loop {
@@ -115,6 +119,26 @@ pub fn query(namespace: &str, wql: &str, props: &[&str]) -> Vec<Row> {
         }
         rows
     }
+}
+
+/// Dovolí WMI jednat naším jménem jen na tomhle spojení, bez ohledu na
+/// to, jak má COM nastavený zbytek procesu. Platí pro předaný ukazatel,
+/// takže se nesmí přetypovat přes `cast` — to by dalo jiný.
+/// # Safety
+/// COM musí být na vlákně inicializované.
+unsafe fn opravni(spojeni: impl windows::core::Param<windows::core::IUnknown>) {
+    const AUTHN_WINNT: u32 = 10;
+    const AUTHZ_NONE: u32 = 0;
+    let _ = CoSetProxyBlanket(
+        spojeni,
+        AUTHN_WINNT,
+        AUTHZ_NONE,
+        None,
+        RPC_C_AUTHN_LEVEL_DEFAULT,
+        RPC_C_IMP_LEVEL_IMPERSONATE,
+        None,
+        EOAC_NONE,
+    );
 }
 
 /// Vlastnost jako text. Čísla projdou přes VT_R8, ať se nemusí řešit
@@ -157,6 +181,15 @@ mod tests {
             &["Name"],
         );
         assert!(rows.is_empty());
+    }
+
+    // Proces, který COM použil dřív jinak (služba), dostane jen výchozí
+    // oprávnění a root\CIMV2 mu bez `opravni` vrátí prázdno.
+    #[test]
+    fn cte_i_po_jinem_pouziti_com() {
+        crate::wic::init_com_for_thread();
+        let _ = crate::tasksched::startup_tasks();
+        assert_eq!(query(r"root\CIMV2", "SELECT Caption FROM Win32_OperatingSystem", &["Caption"]).len(), 1);
     }
 
     // root\CIMV2 má každý Windows — dotaz musí něco vrátit.
