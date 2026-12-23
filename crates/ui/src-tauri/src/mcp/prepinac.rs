@@ -79,7 +79,8 @@ fn pokyn(exe: &str) -> String {
     format!(
         "Připoj mi Winsent jako MCP server pro všechny projekty (jen čte stav tohohle počítače a běží jen na vyžádání).\n\n\
          Claude Code:\nclaude mcp add --scope user winsent -- \"{exe}\" {}\n\n\
-         Aplikace Claude, soubor %APPDATA%\\Claude\\claude_desktop_config.json (ostatní nastavení v něm nech):\n{}\n",
+         Aplikace Claude, soubor claude_desktop_config.json (ostatní nastavení v něm nech). Novější verze ho mají \
+         v %LOCALAPPDATA%\\Claude-Data\\claude_…\\, starší v %APPDATA%\\Claude\\; uprav ten, který existuje:\n{}\n",
         super::PREPINAC,
         serde_json::to_string_pretty(&konfig).unwrap_or_default()
     )
@@ -91,6 +92,7 @@ mod tests {
     fn pokyn_ma_prikaz_i_platny_json() {
         let t = super::pokyn(r"C:\Program Files\Winsent\syswatch-ui.exe");
         assert!(t.contains(r#"winsent -- "C:\Program Files\Winsent\syswatch-ui.exe" --mcp"#));
+        assert!(t.contains(r"%LOCALAPPDATA%\Claude-Data\claude_…\, starší v %APPDATA%\Claude\;"));
         let j: serde_json::Value = serde_json::from_str(&t[t.find("{\n").unwrap()..]).unwrap();
         assert_eq!(j["mcpServers"]["winsent"]["command"], r"C:\Program Files\Winsent\syswatch-ui.exe");
         assert_eq!(j["mcpServers"]["winsent"]["args"][0], "--mcp");
