@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// `HardwareReport` přečte razítko času z bajtu příznaku `Option`,
 /// takže vyjde rok 1970 a nikde se nic nezhroutí. Tichý nesmysl je
 /// horší než chybová hláška, protože ho nikdo nenahlásí.
-pub const PROTOCOL_VERSION: u32 = 56;
+pub const PROTOCOL_VERSION: u32 = 57;
 
 /// Požadavek UI → služba.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -96,7 +96,9 @@ pub enum Request {
     /// Hardwarový přehled: deska, BIOS, baterie, teploty, disky (v9).
     QueryHardware,
     /// Síť: spojení seskupená per aplikace (v9, SPEC kap. 12).
-    QueryNetwork,
+    /// `preklad`: neznámé adresy dát přeložit reverznímu DNS. Můstek pro
+    /// Clauda ho nechce — jen čte, co už Winsent ví.
+    QueryNetwork { preklad: bool },
     /// Připojení: adaptéry, IP konfigurace, WiFi (v9).
     QueryConnection,
     /// Security: stav ochrany + oprávnění aplikací (v9, SPEC kap. 13).
@@ -187,7 +189,8 @@ pub enum Request {
     /// S kým mluvily všechny aplikace za poslední půlminutu (mapa).
     QueryNetZive,
     /// S kým mluvily všechny aplikace od `from` (nedávná místa na mapě).
-    QueryNetMista { from: i64 },
+    /// `preklad` jako u `QueryNetwork`.
+    QueryNetMista { from: i64, preklad: bool },
     /// Teploty všech čidel po 10 s (grafy v Tasks).
     QueryTeploty { from: i64, to: i64 },
 }
@@ -422,7 +425,7 @@ mod wire_shape {
     /// NIKDY nepřepisuj jen čísla tady.
     #[test]
     fn zmena_tvaru_zpravy_vyzaduje_povyseni_protokolu() {
-        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 56)
+        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 57)
         let mereno: Vec<(&str, (usize, u64), (usize, u64))> = vec![
             ("ProcRow", otisk::<ProcRow>(), (24, 17595938677206541484)),
             ("SystemSnapshot", otisk::<SystemSnapshot>(), (32, 14742943376526283089)),

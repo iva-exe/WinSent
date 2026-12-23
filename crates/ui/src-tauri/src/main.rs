@@ -10,6 +10,7 @@ mod geo;
 mod hotkey;
 mod ikony;
 mod launch;
+mod mcp;
 mod repair;
 mod roura;
 mod spotlight;
@@ -1870,6 +1871,10 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 }
 
 fn main() {
+    // Můstek pro Clauda: bez okna, bez ikony a mimo hlídač jediné instance.
+    if std::env::args_os().nth(1).is_some_and(|a| a == mcp::PREPINAC) {
+        return mcp::bezi();
+    }
     tauri::Builder::default()
         // MUSÍ být první plugin (vyžaduje dokumentace pluginu).
         //
@@ -1904,6 +1909,9 @@ fn main() {
             query_launchable_icon,
             query_fallback_icon,
             query_autostart,
+            mcp::prepinac::query_mcp,
+            mcp::prepinac::set_mcp,
+            mcp::prepinac::mcp_pokyn,
             set_autostart,
             get_spotlight_hotkey,
             get_spotlight_hotkey_error,

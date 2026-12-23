@@ -81,11 +81,42 @@
 			/* starší hostitel to neumí — bere se jako zapnutá */
 		}
 		try {
+			mcp = await invoke('query_mcp');
+		} catch (e) {
+			mcpChyba = String(e);
+		}
+		try {
 			zoom = await invoke('query_ui_zoom');
 		} catch {
 			/* starší hostitel to neumí — zůstane sto procent */
 		}
 	});
+
+	// Můstek pro Clauda (MCP). Appka jen drží přepínač; samotné čtení
+	// spouští Claude, když se na něco zeptá.
+	let mcp = $state(false);
+	let mcpChyba = $state('');
+	let mcpZkopirovano = $state(false);
+
+	async function prepniMcp() {
+		try {
+			mcp = await invoke('set_mcp', { enabled: !mcp });
+			mcpChyba = '';
+			mcpZkopirovano = false;
+		} catch (e) {
+			mcpChyba = String(e);
+		}
+	}
+
+	async function kopirujMcp() {
+		try {
+			await navigator.clipboard.writeText(await invoke('mcp_pokyn'));
+			mcpZkopirovano = true;
+			mcpChyba = '';
+		} catch (e) {
+			mcpChyba = String(e);
+		}
+	}
 
 	async function prepniAutostart() {
 		try {
@@ -933,6 +964,34 @@
 			<p class="row-ok path">Uloženo: {pcPath}</p>
 		{:else if pcState === 'error'}
 			<p class="row-err">Nepodařilo se: {pcStep}</p>
+		{/if}
+	</section>
+
+	<section class="card">
+		<header class="card-head"><span class="label-tech">// claude</span></header>
+		<button class="row opt" role="switch" aria-checked={mcp} onclick={prepniMcp}>
+			<span class="row-main">
+				<span class="row-name">Číst stav počítače v Claudovi</span>
+				<span class="row-why">
+					Jen čtení a jen když se Claude zeptá. Co přečte, zpracuje Anthropic. Jména účtů
+					a počítače, adresy, soubory a hesla se skryjí.
+				</span>
+				{#if mcpChyba}<span class="row-err">{mcpChyba}</span>{/if}
+			</span>
+			<span class="sw" class:on={mcp}><span class="knob"></span></span>
+		</button>
+		{#if mcp}
+			<div class="row">
+				<span class="row-main">
+					<span class="row-name">Připojit</span>
+					<span class="row-why">Pokyn vlož Claudovi do chatu a pak ho restartuj.</span>
+				</span>
+				<span class="row-act">
+					<button class="v-btn" onclick={kopirujMcp}>
+						{mcpZkopirovano ? 'Zkopírováno' : 'Kopírovat pokyn'}
+					</button>
+				</span>
+			</div>
 		{/if}
 	</section>
 

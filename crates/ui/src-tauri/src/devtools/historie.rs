@@ -384,6 +384,18 @@ impl Zapis {
 
 static ULOZISTE: Mutex<Option<Uloziste>> = Mutex::new(None);
 
+/// Přehled historie jen k přečtení, pro můstek (src/mcp). `Uloziste` by
+/// poškozený přehled odložilo stranou a běžící příkazy okna označilo za
+/// přerušené.
+pub fn prectena() -> Result<Vec<ZaznamHistorie>, String> {
+    let base = std::env::var_os("APPDATA").ok_or("chybí složka APPDATA")?;
+    match std::fs::read(PathBuf::from(base).join(r"Winsent\devtools-historie\index.json")) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|_| "Přehled historie je poškozený".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
 /// Historie uživatele. None v testech (do skutečné historie nepíšou)
 /// a bez %APPDATA%.
 fn s_ulozistem<R>(f: impl FnOnce(&mut Uloziste) -> R) -> Option<R> {

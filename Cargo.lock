@@ -4483,6 +4483,7 @@ version = "0.1.0"
 dependencies = [
  "core-types",
  "ipc",
+ "regex",
  "serde",
  "serde_json",
  "tauri",

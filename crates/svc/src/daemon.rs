@@ -1460,7 +1460,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     .collect();
                 Response::NetZive(sekund, rows)
             }
-            Request::QueryNetMista { from } => {
+            Request::QueryNetMista { from, preklad } => {
                 let mista = {
                     let conn = prehled_conn.lock().expect("prehled conn lock");
                     store::prehled::sit_mista(&conn, from, 1500)
@@ -1472,7 +1472,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             mista
                                 .into_iter()
                                 .map(|(key, c, ts)| {
-                                    (key, crate::prehled::cil_se_jmenem(c, &mut cache, |ip| { let _ = dns_tx.try_send(ip); }), ts)
+                                    (key, crate::prehled::cil_se_jmenem(c, &mut cache, |ip| { if preklad { let _ = dns_tx.try_send(ip); } }), ts)
                                 })
                                 .collect(),
                         )
@@ -1948,9 +1948,10 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             // sampleru. PTR jména jdou z cache; neznámé adresy se
             // zařadí resolveru na pozadí — pipe vlákno NIKDY nečeká
             // na DNS (lookup umí blokovat sekundy).
-            Request::QueryNetwork => {
+            Request::QueryNetwork { preklad } => {
                 let conns = win_sys::conns::snapshot();
-                for ip in collector_net::addrs_to_resolve(&conns) {
+                let neznama = if preklad { collector_net::addrs_to_resolve(&conns) } else { Default::default() };
+                for ip in neznama {
                     let known = dns_cache.lock().expect("dns cache lock").contains_key(&ip);
                     if !known {
                         let _ = dns_tx.try_send(ip);

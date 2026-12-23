@@ -26,6 +26,9 @@ tauri-plugin-single-instance = "2"
 # Výstupy vswhere, nodejs.org, GitHub API a package.json (src/devtools.rs).
 # Tauri ho táhne tak jako tak — nic nového se nestahuje ani nepřibývá.
 serde_json = "1"
+# Maska soukromých údajů v můstku pro Clauda (src/mcp/maska.rs). V binárce
+# už je přes tauri-utils, nic nového nepřibývá.
+regex = "1"
 
 # Win32 jen pro to, co je vázané na RELACI uživatele a služba v session 0
 # to nevidí: spuštění odinstalátoru (src/uninstall.rs) a připojené
@@ -53,4 +56,7 @@ features = [
     # v System32/SysWOW64 z VERSIONINFO. win-sys má tuhle feature
     # zapnutou už teď, takže se nic nového nepřekládá.
     "Win32_Storage_FileSystem",
+    # Místní čas v odpovědích můstku (src/mcp/cas.rs).
+    "Win32_System_Time",
+    "Win32_System_SystemInformation",
 ]
