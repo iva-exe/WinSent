@@ -19,6 +19,21 @@ export const DRUHY = {
 	nezname: 'Neznámé zařízení'
 };
 
+/// Skupiny v seznamu a v grafu: jméno a druhy, které do ní patří.
+export const SKUPINY = [
+	['směrovač a Wi-Fi', ['router', 'ap']],
+	['počítače', ['pocitac', 'notebook', 'nas']],
+	['telefony a tablety', ['telefon', 'tablet']],
+	['televize a zvuk', ['tv', 'repro', 'konzole']],
+	['domácnost', ['domacnost', 'kamera', 'tiskarna']],
+	['neznámá', ['nezname']]
+];
+
+export function skupina(z) {
+	const i = z.brana ? 0 : SKUPINY.findIndex(([, druhy]) => druhy.includes(z.druh));
+	return i < 0 ? SKUPINY.length - 1 : i;
+}
+
 /// Jak zařízení říkat: vlastní jméno, to, které hlásí, výrobce, druh.
 export function jmenoZarizeni(z) {
 	return z.vlastni || z.jmeno || z.vyrobce || DRUHY[z.druh] || DRUHY.nezname;
@@ -51,9 +66,10 @@ export function rozmisti(uzly, w, celaVyska, uroven = 0) {
 	const [rx, ry] = [Math.max(60, w / 2 - 76), Math.max(60, h / 2 - 62)];
 	const ostatni = uzly
 		.filter((u) => u.druh !== 'internet' && !u.brana && !u.ja)
-		.sort((a, b) => cisloIp(a.ip) - cisloIp(b.ip));
-	const strany = [[], []];
-	ostatni.forEach((u, i) => strany[i % 2].push(u));
+		.sort((a, b) => skupina(a) - skupina(b) || cisloIp(a.ip) - cisloIp(b.ip));
+	// Dokola po skupinách: vpravo zdola nahoru, vlevo shora dolů.
+	const pul = Math.ceil(ostatni.length / 2);
+	const strany = [ostatni.slice(0, pul), ostatni.slice(pul).reverse()];
 	strany.forEach((strana, s) => {
 		const n = strana.length;
 		const drahy = n > 10 ? [1, 0.72, 0.45] : n > 4 ? [1, 0.6] : [1];

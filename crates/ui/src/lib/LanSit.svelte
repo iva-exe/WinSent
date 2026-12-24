@@ -9,14 +9,14 @@
 	// domácnost umí říct jedině směrovač, a jen na čáře k internetu.
 	import { onMount, untrack } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import { LoaderCircle, Radar, RotateCcw, TriangleAlert } from 'lucide-svelte';
+	import { ChevronRight, LoaderCircle, Radar, RotateCcw, TriangleAlert } from 'lucide-svelte';
 	import LanIkona from '$lib/LanIkona.svelte';
 	import LanDetail from '$lib/LanDetail.svelte';
-	import { posuvne } from '$lib/posuvne.js';
+	import { rozbal } from '$lib/rozbal.js';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { fmtObjem } from '$lib/barvy.js';
 	import { naInternetu, tecek } from '$lib/mapa.js';
-	import { DRUHY, Pamet, jmenoZarizeni, okraj, pred, rozdilCitace, rozmisti, spoj, tesnost } from '$lib/lan.js';
+	import { DRUHY, SKUPINY, Pamet, jmenoZarizeni, okraj, pred, rozdilCitace, rozmisti, skupina, spoj, tesnost } from '$lib/lan.js';
 
 	let { filter = '', ikony, bezIkony, nacti, onaplikace, onmapa } = $props();
 
@@ -187,7 +187,7 @@
 	// Zařízení chodí s každým načtením v nových objektech. Rozmístění se
 	// počítá znovu, jen když se změní něco, na čem opravdu záleží.
 	const klicMist = $derived(
-		uzly.map((u) => [u.id, u.ip, u.brana ? 1 : 0, u.ja ? 1 : 0, u.misto ?? ''].join()).join(';')
+		uzly.map((u) => [u.id, u.ip, u.druh, u.brana ? 1 : 0, u.ja ? 1 : 0, u.misto ?? ''].join()).join(';')
 	);
 	const uroven = $derived(tesnost(uzly.length, sirka, vyska));
 	const rozmistene = $derived.by(() => {
@@ -373,17 +373,45 @@
 		});
 	}
 
-	const seznam = $derived(
-		zarizeni
-			.filter((z) => !hledane || hledane.has(z.id))
-			.toSorted((a, b) => b.online - a.online || !!b.brana - !!a.brana || b.ja - a.ja)
+	// Seznam po skupinách, kdo v síti teď není, je zvlášť dole.
+	const nalezena = $derived(zarizeni.filter((z) => !hledane || hledane.has(z.id)));
+	const skupiny = $derived(
+		SKUPINY.map(([jmeno], i) => ({
+			jmeno,
+			clenove: nalezena
+				.filter((z) => z.online && skupina(z) === i)
+				.toSorted((a, b) => !!b.brana - !!a.brana || b.ja - a.ja || jmenoZarizeni(a).localeCompare(jmenoZarizeni(b), 'cs'))
+		})).filter((s) => s.clenove.length)
 	);
+	const pryc = $derived(nalezena.filter((z) => !z.online).toSorted((a, b) => (b.naposledy ?? 0) - (a.naposledy ?? 0)));
+	let prycOtevrene = $state(false);
 	const vSiti = $derived(zarizeni.filter((z) => z.online).length);
 	const rychlost = (b) => fmtObjem(b) + '/s';
 	const sklonuj = (n) => `${n} zařízení`;
 </script>
 
 <svelte:window onpointermove={tahni} onpointerup={pust} />
+
+{#snippet radek(z)}
+	{@const p = provoz.get(z.id) ?? NIC}
+	{@const vyrobce = z.vyrobce_hlasi || z.vyrobce}
+	<button class="radek" class:pryc={!z.online} onclick={() => (vybrane = z.id)} oncontextmenu={(e) => menu(e, z)}>
+		<LanIkona druh={z.druh} size={18} />
+		<span class="hl">
+			<span class="jm">{jmenoZarizeni(z)}{#if z.nove}<span class="nove">nové</span>{/if}</span>
+			<span class="pod">
+				<span class="value-mono">{z.ip}</span>
+				{#if z.ja}· tenhle počítač
+				{:else if !z.online && z.naposledy}· {pred(z.naposledy, ted)}
+				{:else if vyrobce && vyrobce !== jmenoZarizeni(z)}· {vyrobce}{/if}
+			</span>
+		</span>
+		<span class="value-mono cisla">
+			{#if p.rx >= 1000}<span class="down">↓ {rychlost(p.rx)}</span>{/if}
+			{#if p.tx >= 1000}<span class="up">↑ {rychlost(p.tx)}</span>{/if}
+		</span>
+	</button>
+{/snippet}
 
 {#if prehled && !sit}
 	<p class="prazdno">{chyba || 'Tenhle počítač teď v žádné místní síti není.'}</p>
@@ -514,28 +542,28 @@
 					<p class="varuj"><TriangleAlert size={13} /> Windows má tuhle síť za veřejnou, proto se sama neprohledává.</p>
 				{/if}
 				{#if chyba}<p class="chyba">{chyba}</p>{/if}
-				<ul use:posuvne={{ vyber: '.radek.active', druh: 'radek' }}>
-					{#each seznam as z (z.id)}
-						{@const p = provoz.get(z.id) ?? NIC}
-						<li>
-							<button class="radek" class:pryc={!z.online} onclick={() => (vybrane = z.id)} oncontextmenu={(e) => menu(e, z)}>
-								<LanIkona druh={z.druh} size={18} />
-								<span class="hl">
-									<span class="jm">{jmenoZarizeni(z)}{#if z.nove}<span class="nove">nové</span>{/if}</span>
-									<span class="value-mono ip">
-										{z.ip}{z.online ? '' : z.naposledy ? ` · ${pred(z.naposledy, ted)}` : ''}
-									</span>
-								</span>
-								<span class="value-mono cisla">
-									{#if p.rx >= 1000}<span class="down">↓ {rychlost(p.rx)}</span>{/if}
-									{#if p.tx >= 1000}<span class="up">↑ {rychlost(p.tx)}</span>{/if}
-								</span>
-							</button>
-						</li>
+				<div class="telo">
+					{#each skupiny as s (s.jmeno)}
+						<h3 class="label-tech"><span>// {s.jmeno}</span><span>{s.clenove.length}</span></h3>
+						<ul>
+							{#each s.clenove as z (z.id)}<li>{@render radek(z)}</li>{/each}
+						</ul>
 					{:else}
-						<li class="nic">{hledane ? 'Nic neodpovídá hledání.' : 'Zatím nikdo.'}</li>
+						{#if !pryc.length}<p class="nic">{hledane ? 'Nic neodpovídá hledání.' : 'Zatím nikdo.'}</p>{/if}
 					{/each}
-				</ul>
+					{#if pryc.length}
+						{@const otevrene = prycOtevrene || !!hledane}
+						<button class="skupina label-tech" aria-expanded={otevrene} onclick={() => (prycOtevrene = !prycOtevrene)}>
+							<span class="sipka" class:dolu={otevrene}><ChevronRight size={13} /></span>
+							<span>teď mimo síť</span><span>{pryc.length}</span>
+						</button>
+						{#if otevrene}
+							<ul transition:rozbal>
+								{#each pryc as z (z.id)}<li>{@render radek(z)}</li>{/each}
+							</ul>
+						{/if}
+					{/if}
+				</div>
 				{#if prehled.hledano_ts}
 					<p class="kdy label-tech">prohledáno {pred(prehled.hledano_ts, ted)}</p>
 				{/if}
@@ -549,7 +577,7 @@
 <style>
 	.lan {
 		display: grid;
-		grid-template-columns: minmax(0, 1fr) 372px;
+		grid-template-columns: minmax(0, 1fr) clamp(380px, 37%, 500px);
 		gap: 14px;
 		flex: 1;
 		min-height: 0;
@@ -565,10 +593,50 @@
 		overflow: hidden;
 		user-select: none;
 	}
+	/* Hlavička stojí, posouvá se jen obsah pod ní. */
 	aside {
-		overflow-y: auto;
-		padding: 14px;
+		display: flex;
+		flex-direction: column;
 		min-height: 0;
+		padding: 14px 0 0 14px;
+		overflow: hidden;
+	}
+	.telo {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 0 14px 14px 0;
+	}
+	h3,
+	.skupina {
+		display: flex;
+		align-items: center;
+		gap: 4px;
+		width: 100%;
+		margin: 14px 0 4px;
+		padding: 0 8px 4px;
+		border: 0;
+		border-bottom: 1px solid var(--border);
+		background: none;
+		font-weight: 500;
+		text-align: left;
+	}
+	h3:first-child {
+		margin-top: 4px;
+	}
+	.skupina {
+		cursor: pointer;
+	}
+	h3 span:last-child,
+	.skupina span:last-child {
+		margin-left: auto;
+	}
+	.sipka {
+		display: inline-flex;
+		transition: transform 160ms ease;
+	}
+	.sipka.dolu {
+		transform: rotate(90deg);
 	}
 	svg,
 	canvas {
@@ -707,6 +775,14 @@
 		background: rgba(20, 21, 26, 0.8);
 		color: var(--text-dim);
 	}
+	.legenda span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		flex: none;
+	}
+	.legenda span:nth-child(3) {
+		flex: 0 1 auto;
+	}
 	.legenda i {
 		display: inline-block;
 		width: 7px;
@@ -757,7 +833,7 @@
 		align-items: flex-start;
 		justify-content: space-between;
 		gap: 10px;
-		margin-bottom: 8px;
+		margin: 0 14px 8px 0;
 	}
 	h2 {
 		margin: 0;
@@ -813,11 +889,14 @@
 		white-space: nowrap;
 		font-size: var(--fs-md);
 	}
-	.hl .ip {
+	.pod {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 		font-size: var(--fs-2xs);
 		color: var(--text-dim);
 	}
-	.radek.pryc .ip {
+	.radek.pryc .pod {
 		color: var(--text-faint);
 	}
 	.cisla {
@@ -854,7 +933,9 @@
 		color: var(--text-dim);
 	}
 	.kdy {
-		margin: 10px 8px 0;
+		margin: 0;
+		padding: 7px 8px;
+		border-top: 1px solid var(--border);
 		font-size: var(--fs-2xs);
 	}
 </style>

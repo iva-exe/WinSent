@@ -6,7 +6,6 @@
 	import {
 		ArrowLeft,
 		ArrowRight,
-		ChevronRight,
 		ExternalLink,
 		Eye,
 		EyeOff,
@@ -18,7 +17,7 @@
 	} from 'lucide-svelte';
 	import LanIkona from '$lib/LanIkona.svelte';
 	import LanGraf from '$lib/LanGraf.svelte';
-	import { rozbal } from '$lib/rozbal.js';
+	import { posuvne } from '$lib/posuvne.js';
 	import { fmtObjem } from '$lib/barvy.js';
 	import { naInternetu } from '$lib/mapa.js';
 	import { sluzbaZarizeni, NESIFROVANE } from '$lib/porty.js';
@@ -140,34 +139,63 @@
 		pise = false;
 		onjmeno(text.trim().slice(0, 60));
 	}
-	let hlasiOtevrene = $state(false);
 
-	const udaje = $derived(
-		jeInternet
+	// Záložka drží i při přechodu na jiné zařízení, když ji to má taky.
+	let zalozka = $state('prehled');
+	const sluzeb = $derived(new Set([...z.sluzby?.map((s) => s.port || s.nazev) ?? [], ...(otevrene ?? [])]).size);
+	const zalozky = $derived(
+		z.ja || jeInternet
 			? []
 			: [
-					['IP adresa', z.ip],
-					['další adresy', z.dalsi_ip?.join('\n')],
-					['MAC', z.mac],
-					['', z.nahodna_mac && 'adresa vymyšlená kvůli soukromí, výrobce z ní poznat nejde'],
-					['výrobce karty', z.vyrobce],
-					['výrobce', z.vyrobce_hlasi !== z.vyrobce && z.vyrobce_hlasi],
-					['model', z.model],
-					['jméno v síti', z.sitove_jmeno !== z.jmeno && z.sitove_jmeno],
-					['skupina', z.skupina],
-					...(z.ja
-						? [
-								['adaptér', sit.popis],
-								['připojení', { ethernet: 'kabel', wifi: 'Wi-Fi' }[sit.druh] ?? sit.adapter],
-								['rychlost', sit.rychlost_mbps && `${sit.rychlost_mbps} Mb/s`],
-								['signál', sit.signal_pct != null && `${sit.signal_pct} %`],
-								['brána', sit.brana],
-								['DNS', sit.dns.join('\n')],
-								['adresu přidělil', sit.dhcp ? (sit.dhcp_server ?? 'DHCP') : 'nastavená ručně']
-							]
-						: []),
-					['poprvé viděno', z.prvni && new Date(z.prvni * 1000).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })]
-				].filter((u) => u[1])
+					['prehled', 'Přehled'],
+					z.smerovac && ['internet', 'Internet'],
+					['provoz', 'Provoz'],
+					(online || sluzeb > 0) && ['sluzby', 'Služby', sluzeb],
+					['udaje', 'Údaje']
+				].filter(Boolean)
+	);
+	const aktivni = $derived(zalozky.some((x) => x[0] === zalozka) ? zalozka : 'prehled');
+
+	const datum = (t) =>
+		t &&
+		new Date(t * 1000).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+	const neco = (radky) => radky.filter((r) => r[1]);
+	const zaklad = $derived(
+		neco([
+			['IP adresa', z.ip, 1],
+			['výrobce', z.vyrobce_hlasi || z.vyrobce],
+			['model', z.model],
+			['poprvé viděno', datum(z.prvni)]
+		])
+	);
+	const adresy = $derived(
+		neco([
+			['IP adresa', z.ip, 1],
+			['další adresy', z.dalsi_ip?.join('\n'), 1],
+			['MAC', z.mac, 1],
+			['', z.nahodna_mac && 'adresa vymyšlená kvůli soukromí, výrobce z ní poznat nejde']
+		])
+	);
+	const pristroj = $derived(
+		neco([
+			['výrobce karty', z.vyrobce],
+			['výrobce', z.vyrobce_hlasi !== z.vyrobce && z.vyrobce_hlasi],
+			['model', z.model],
+			['jméno v síti', z.sitove_jmeno !== z.jmeno && z.sitove_jmeno],
+			['skupina', z.skupina],
+			['poprvé viděno', datum(z.prvni)]
+		])
+	);
+	const pripojeni = $derived(
+		neco([
+			['připojení', { ethernet: 'kabel', wifi: 'Wi-Fi' }[sit.druh] ?? sit.adapter],
+			['adaptér', sit.popis],
+			['rychlost', sit.rychlost_mbps && `${sit.rychlost_mbps} Mb/s`],
+			['signál', sit.signal_pct != null && `${sit.signal_pct} %`],
+			['brána', sit.brana, 1],
+			['DNS', sit.dns.join('\n'), 1],
+			['adresu přidělil', sit.dhcp ? (sit.dhcp_server ?? 'DHCP') : 'nastavená ručně']
+		])
 	);
 </script>
 
@@ -215,165 +243,258 @@
 	</div>
 </header>
 
-{#if chyba}<p class="chyba">{chyba}</p>{/if}
+{#snippet tabulka(radky)}
+	<dl>
+		{#each radky as [k, v, mono], i (i)}
+			<dt>{k}</dt>
+			<dd class:value-mono={mono} class:dim={!k}>{v}</dd>
+		{/each}
+	</dl>
+{/snippet}
 
-{#if z.stranka && z.online}
-	<button class="akce" onclick={otevri}><ExternalLink size={14} /> Otevřít stránku zařízení</button>
+{#snippet dlazdice(polozky)}
+	<div class="cisla">
+		{#each polozky as [popis, hodnota, trida], i (i)}
+			<div><span class="label-tech">{popis}</span><span class="value-mono {trida}">{hodnota}</span></div>
+		{/each}
+	</div>
+{/snippet}
+
+{#if zalozky.length}
+	<div class="seg" use:posuvne>
+		{#each zalozky as [klic, nazev, pocet] (klic)}
+			<button class:on={aktivni === klic} aria-pressed={aktivni === klic} onclick={() => (zalozka = klic)}>
+				{nazev}{#if pocet}<span class="pocet">{pocet}</span>{/if}
+			</button>
+		{/each}
+	</div>
 {/if}
 
-{#if z.smerovac || jeInternet}
-	<h3 class="label-tech">// internet</h3>
-	<dl>
-		{#if z.smerovac && smer?.pripojeno != null}
-			<dt>stav</dt>
-			<dd class:ok={smer.pripojeno} class:zle={!smer.pripojeno}>
-				{smer.pripojeno ? 'připojeno' : 'odpojeno'}{smer.bezi_s ? ` · ${doba(smer.bezi_s)}` : ''}
-			</dd>
-		{/if}
-		{#if doma}
-			<dt title="Součet za všechna zařízení, jak ho hlásí směrovač">celá domácnost</dt>
-			<dd class="value-mono"><span class="down">↓ {rychlost(doma.rx)}</span> <span class="up">↑ {rychlost(doma.tx)}</span></dd>
-		{/if}
-		{#if jeInternet}
-			<dt>tenhle počítač</dt>
-			<dd class="value-mono"><span class="down">↓ {rychlost(provoz.rx)}</span> <span class="up">↑ {rychlost(provoz.tx)}</span></dd>
-		{/if}
-		{#if smer?.verejna_ip}
-			<dt>veřejná adresa</dt>
-			<dd class="value-mono">
-				{ukazIp ? smer.verejna_ip : '•••.•••.•••.•••'}
-				<button class="ikona-btn" aria-label={ukazIp ? 'Skrýt' : 'Ukázat'} onclick={() => (ukazIp = !ukazIp)}>
-					{#if ukazIp}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+{#key id + aktivni}
+	<div class="telo">
+		{#if chyba}<p class="chyba">{chyba}</p>{/if}
+
+		{#if z.ja}
+			{@render dlazdice([
+				['stahuje', rychlost(provoz.rx), 'down'],
+				['posílá', rychlost(provoz.tx), 'up']
+			])}
+			<h3 class="label-tech">// připojení</h3>
+			{@render tabulka(pripojeni)}
+			<h3 class="label-tech">// adresy</h3>
+			{@render tabulka(adresy)}
+			<button class="akce" onclick={() => goto('/connection')}><ArrowRight size={14} /> Všechno o připojení</button>
+		{:else if jeInternet}
+			{#if doma}
+				<h3 class="label-tech" title="Součet za všechna zařízení, jak ho hlásí směrovač">// celá domácnost</h3>
+				{@render dlazdice([
+					['stahuje', rychlost(doma.rx), 'down'],
+					['posílá', rychlost(doma.tx), 'up']
+				])}
+			{/if}
+			<h3 class="label-tech">// tenhle počítač</h3>
+			{@render dlazdice([
+				['stahuje', rychlost(provoz.rx), 'down'],
+				['posílá', rychlost(provoz.tx), 'up']
+			])}
+			<button class="akce" onclick={onmapa}><Globe size={14} /> Kam to vede na mapě</button>
+		{:else if aktivni === 'prehled'}
+			{#if online}
+				{@render dlazdice([
+					['stahuješ', rychlost(provoz.rx), 'down'],
+					['posíláš', rychlost(provoz.tx), 'up'],
+					['odezva', dobre.length ? ms(odezvy.at(-1)) : '—', '']
+				])}
+				{#if dobre.length}
+					<svg class="odezva" viewBox="0 0 40 20" preserveAspectRatio="none" aria-hidden="true">
+						{#each odezvy as o, i (i)}
+							<rect
+								x={40 - odezvy.length + i + 0.12}
+								width="0.76"
+								y={o == null ? 0 : 20 - Math.max(1, (o / nejvic) * 20)}
+								height={o == null ? 20 : Math.max(1, (o / nejvic) * 20)}
+								class:ztrata={o == null}
+							/>
+						{/each}
+					</svg>
+					<p class="dim value-mono male">
+						odezva průměr {ms(dobre.reduce((a, b) => a + b, 0) / dobre.length)} · nejvíc {ms(Math.max(...dobre))}
+						{#if odezvy.length > dobre.length}· ztraceno {odezvy.length - dobre.length} z {odezvy.length}{/if}
+					</p>
+				{:else}
+					<p class="dim male">{odezvy.length > 2 ? 'Na ping neodpovídá, některá zařízení to dělají schválně.' : 'Odezva se měří…'}</p>
+				{/if}
+			{/if}
+			<h3 class="label-tech">// zařízení</h3>
+			{@render tabulka(zaklad)}
+			{#if z.stranka && online}
+				<button class="akce" onclick={otevri}><ExternalLink size={14} /> Otevřít stránku zařízení</button>
+			{/if}
+			{#if z.zPameti}
+				<button class="akce" onclick={onzapomen}><Trash2 size={14} /> Zapomenout zařízení</button>
+			{/if}
+		{:else if aktivni === 'internet'}
+			{#if doma}
+				<h3 class="label-tech" title="Součet za všechna zařízení, jak ho hlásí směrovač">// celá domácnost</h3>
+				{@render dlazdice([
+					['stahuje', rychlost(doma.rx), 'down'],
+					['posílá', rychlost(doma.tx), 'up']
+				])}
+			{/if}
+			{#if smer}
+				<h3 class="label-tech">// připojení</h3>
+				<dl>
+					{#if smer.pripojeno != null}
+						<dt>stav</dt>
+						<dd class:ok={smer.pripojeno} class:zle={!smer.pripojeno}>
+							{smer.pripojeno ? 'připojeno' : 'odpojeno'}{smer.bezi_s ? ` · ${doba(smer.bezi_s)}` : ''}
+						</dd>
+					{/if}
+					{#if smer.verejna_ip}
+						<dt>veřejná adresa</dt>
+						<dd class="value-mono">
+							{ukazIp ? smer.verejna_ip : '•••.•••.•••.•••'}
+							<button class="ikona-btn" aria-label={ukazIp ? 'Skrýt' : 'Ukázat'} onclick={() => (ukazIp = !ukazIp)}>
+								{#if ukazIp}<EyeOff size={13} />{:else}<Eye size={13} />{/if}
+							</button>
+						</dd>
+						{#if !naInternetu(smer.verejna_ip)}
+							<dt></dt>
+							<dd class="dim">sdílená u poskytovatele, z internetu se na ni připojit nejde</dd>
+						{/if}
+					{/if}
+				</dl>
+				{#if smer.pravidla}
+					<h3 class="label-tech">// otevřeno z internetu přes UPnP</h3>
+					{#each smer.pravidla as p, i (i)}
+						<p class="radek" class:vyp={!p.zapnute}>
+							<span class="value-mono">{p.zvenku}/{p.protokol}</span>
+							<ArrowRight size={13} />
+							<span class="jm">{komu(p.kam)}<span class="value-mono dim">:{p.port}</span></span>
+							<span class="dim popis">{p.popis}</span>
+						</p>
+					{:else}
+						<p class="dim">Žádný port. Ručně nastavená pravidla směrovač tudy nehlásí.</p>
+					{/each}
+				{/if}
+			{:else}
+				<p class="dim">{online ? 'Ptám se směrovače…' : 'Směrovač neodpovídá.'}</p>
+			{/if}
+		{:else if aktivni === 'provoz'}
+			<h3 class="label-tech" title="Co si mezi sebou posílají ostatní zařízení, z tohohle počítače vidět není.">
+				// mezi zařízením a tímhle počítačem
+			</h3>
+			{#if online}
+				{@render dlazdice([
+					['stahuješ', rychlost(provoz.rx), 'down'],
+					['posíláš', rychlost(provoz.tx), 'up']
+				])}
+			{/if}
+			<LanGraf adresy={[z.ip, ...(z.dalsi_ip ?? [])]} {ikony} {bezIkony} {nacti} {onaplikace} />
+		{:else if aktivni === 'sluzby'}
+			{#if z.sluzby.length}
+				<h3 class="label-tech">// nabízí v síti</h3>
+				{#each z.sluzby as s, i (i)}
+					<p class="radek"><span class="jm">{s.nazev}</span>{#if s.port}<span class="value-mono dim">{s.port}</span>{/if}</p>
+				{/each}
+			{/if}
+			<h3 class="label-tech">// otevřené porty</h3>
+			{#if otevrene}
+				{#each otevrene as p (p)}
+					<p class="radek">
+						<span class="jm">{sluzbaZarizeni(p)}</span>
+						{#if NESIFROVANE.has(p)}<span class="varuj"><TriangleAlert size={12} /> nešifrované</span>{/if}
+						<span class="value-mono dim">{p}</span>
+					</p>
+				{:else}
+					<p class="dim">Žádný běžný port neodpovídá.</p>
+				{/each}
+			{:else if online}
+				<button class="akce" disabled={zkousi} onclick={zjistiPorty} title="Zkusí se připojit na 27 běžných portů, nic na ně neposílá">
+					{#if zkousi}<span class="toci"><LoaderCircle size={14} /></span> Zkouším…{:else}Zjistit otevřené porty{/if}
 				</button>
-			</dd>
-			{#if !naInternetu(smer.verejna_ip)}
-				<dt></dt>
-				<dd class="dim">sdílená u poskytovatele, z internetu se na ni připojit nejde</dd>
+			{/if}
+		{:else}
+			<h3 class="label-tech">// adresy</h3>
+			{@render tabulka(adresy)}
+			<h3 class="label-tech">// zařízení</h3>
+			{@render tabulka(pristroj)}
+			{#if z.hlasi?.length}
+				<h3 class="label-tech">// všechno, co o sobě hlásí</h3>
+				<dl class="hlasi value-mono">
+					{#each z.hlasi as [sluzba, k, v], i (i)}
+						{#if sluzba !== z.hlasi[i - 1]?.[0]}<dt class="skupina">{sluzba}</dt>{/if}
+						<dt>{k}</dt>
+						<dd>{v}</dd>
+					{/each}
+				</dl>
 			{/if}
 		{/if}
-	</dl>
-	{#if smer?.pravidla}
-		<h3 class="label-tech">// otevřeno z internetu přes UPnP</h3>
-		{#each smer.pravidla as p, i (i)}
-			<p class="radek" class:vyp={!p.zapnute}>
-				<span class="value-mono">{p.zvenku}/{p.protokol}</span>
-				<ArrowRight size={13} />
-				<span class="jm">{komu(p.kam)}<span class="value-mono dim">:{p.port}</span></span>
-				<span class="dim">{p.popis}</span>
-			</p>
-		{:else}
-			<p class="dim">Žádný port. Ručně nastavená pravidla směrovač tudy nehlásí.</p>
-		{/each}
-	{/if}
-	{#if jeInternet}
-		<button class="akce" onclick={onmapa}><Globe size={14} /> Kam to vede na mapě</button>
-	{/if}
-{/if}
-
-{#if z.ja}
-	<h3 class="label-tech">// právě teď</h3>
-	<p class="value-mono rychlosti">
-		<span class="down">↓ {rychlost(provoz.rx)}</span>
-		<span class="up">↑ {rychlost(provoz.tx)}</span>
-	</p>
-{:else if !jeInternet}
-	<h3 class="label-tech" title="Co si mezi sebou posílají ostatní zařízení, z tohohle počítače vidět není.">
-		// provoz s tímhle počítačem
-	</h3>
-	<p class="value-mono rychlosti">
-		<span class="down">↓ {rychlost(provoz.rx)}</span>
-		<span class="up">↑ {rychlost(provoz.tx)}</span>
-	</p>
-	<LanGraf adresy={[z.ip, ...(z.dalsi_ip ?? [])]} {ikony} {bezIkony} {nacti} {onaplikace} />
-{/if}
-
-{#if merit}
-	<h3 class="label-tech">// odezva</h3>
-	{#if dobre.length}
-		<div class="odezva">
-			<svg viewBox="0 0 40 20" preserveAspectRatio="none" aria-hidden="true">
-				{#each odezvy as o, i (i)}
-					<rect
-						x={40 - odezvy.length + i + 0.12}
-						width="0.76"
-						y={o == null ? 0 : 20 - Math.max(1, (o / nejvic) * 20)}
-						height={o == null ? 20 : Math.max(1, (o / nejvic) * 20)}
-						class:ztrata={o == null}
-					/>
-				{/each}
-			</svg>
-			<span class="value-mono">{ms(odezvy.at(-1))}</span>
-		</div>
-		<p class="dim value-mono male">
-			průměr {ms(dobre.reduce((a, b) => a + b, 0) / dobre.length)} · nejvíc {ms(Math.max(...dobre))}
-			{#if odezvy.length > dobre.length}· ztraceno {odezvy.length - dobre.length} z {odezvy.length}{/if}
-		</p>
-	{:else}
-		<p class="dim">{odezvy.length > 2 ? 'Na ping neodpovídá, některá zařízení to dělají schválně.' : 'Měří se…'}</p>
-	{/if}
-
-	<h3 class="label-tech">// služby</h3>
-	{#each z.sluzby as s, i (i)}
-		<p class="radek"><span class="jm">{s.nazev}</span>{#if s.port}<span class="value-mono dim">{s.port}</span>{/if}</p>
-	{/each}
-	{#if otevrene}
-		{#each otevrene.filter((p) => !z.sluzby.some((s) => s.port === p)) as p (p)}
-			<p class="radek">
-				<span class="jm">{sluzbaZarizeni(p)}</span>
-				{#if NESIFROVANE.has(p)}<span class="varuj"><TriangleAlert size={12} /> nešifrované</span>{/if}
-				<span class="value-mono dim">{p}</span>
-			</p>
-		{:else}
-			{#if !z.sluzby.length}<p class="dim">Žádný běžný port neodpovídá.</p>{/if}
-		{/each}
-	{:else}
-		<button class="akce" disabled={zkousi} onclick={zjistiPorty} title="Zkusí se připojit na 27 běžných portů, nic na ně neposílá">
-			{#if zkousi}<span class="toci"><LoaderCircle size={14} /></span> Zkouším…{:else}Zjistit otevřené porty{/if}
-		</button>
-	{/if}
-{/if}
-
-{#if udaje.length}
-	<h3 class="label-tech">// údaje a nastavení</h3>
-	<dl>
-		{#each udaje as [k, v], i (i)}
-			<dt>{k}</dt>
-			<dd class:value-mono={['IP adresa', 'další adresy', 'MAC', 'brána', 'DNS'].includes(k)} class:dim={!k}>{v}</dd>
-		{/each}
-	</dl>
-{/if}
-
-{#if z.hlasi?.length}
-	<button class="rozbalit label-tech" aria-expanded={hlasiOtevrene} onclick={() => (hlasiOtevrene = !hlasiOtevrene)}>
-		<span class="sipka" class:dolu={hlasiOtevrene}><ChevronRight size={13} /></span> všechno, co o sobě hlásí ({z.hlasi.length})
-	</button>
-	{#if hlasiOtevrene}
-		<div transition:rozbal>
-			<dl class="hlasi value-mono">
-				{#each z.hlasi as [sluzba, k, v], i (i)}
-					{#if sluzba !== z.hlasi[i - 1]?.[0]}<dt class="skupina">{sluzba}</dt>{/if}
-					<dt>{k}</dt>
-					<dd>{v}</dd>
-				{/each}
-			</dl>
-		</div>
-	{/if}
-{/if}
-
-{#if z.ja}
-	<button class="akce" onclick={() => goto('/connection')}><ArrowRight size={14} /> Všechno o připojení</button>
-{:else if z.zPameti}
-	<button class="akce" onclick={onzapomen}><Trash2 size={14} /> Zapomenout zařízení</button>
-{/if}
-{#if z.brana}
-	<button class="akce" onclick={() => onvyber('internet')}><ArrowRight size={14} /> Internet</button>
-{/if}
+	</div>
+{/key}
 
 <style>
 	header {
 		display: flex;
 		align-items: center;
 		gap: 10px;
+		margin: 0 14px 12px 0;
+	}
+	.telo {
+		flex: 1;
+		min-height: 0;
+		overflow-y: auto;
+		padding: 0 14px 14px 0;
+	}
+	.telo > h3:first-child {
+		margin-top: 2px;
+	}
+	.seg {
+		display: flex;
+		gap: 2px;
+		margin: 0 14px 12px 0;
+		padding: 2px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+	}
+	.seg button {
+		flex: 1;
+		padding: 4px 6px;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--text-dim);
+		font: inherit;
+		font-size: var(--fs-sm);
+		white-space: nowrap;
+		cursor: pointer;
+	}
+	.seg button:hover,
+	.seg button.on {
+		color: var(--text);
+	}
+	.pocet {
+		margin-left: 5px;
+		font-size: var(--fs-2xs);
+		color: var(--text-dim);
+	}
+	.cisla {
+		display: flex;
+		gap: 8px;
+	}
+	.cisla div {
+		display: flex;
+		flex: 1;
+		flex-direction: column;
+		gap: 2px;
+		min-width: 0;
+		padding: 7px 10px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+		white-space: nowrap;
+	}
+	.cisla + :global(.hlava) {
+		margin-top: 12px;
 	}
 	.dlazdice {
 		display: grid;
@@ -504,11 +625,6 @@
 	.up {
 		color: var(--net-up);
 	}
-	.rychlosti {
-		display: flex;
-		gap: 12px;
-		margin: 0 0 8px;
-	}
 	.radek {
 		display: flex;
 		align-items: center;
@@ -520,6 +636,12 @@
 	}
 	.radek .value-mono {
 		font-size: var(--fs-xs);
+	}
+	.popis {
+		max-width: 45%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
 	}
 	.radek .jm {
 		flex: 1;
@@ -536,13 +658,10 @@
 		font-size: var(--fs-xs);
 	}
 	.odezva {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-	}
-	.odezva svg {
-		flex: 1;
+		display: block;
+		width: 100%;
 		height: 34px;
+		margin-top: 10px;
 	}
 	.odezva rect {
 		fill: rgba(255, 255, 255, 0.55);
@@ -580,23 +699,6 @@
 		to {
 			transform: rotate(360deg);
 		}
-	}
-	.rozbalit {
-		display: flex;
-		align-items: center;
-		gap: 4px;
-		margin: 16px 0 6px;
-		padding: 0;
-		border: 0;
-		background: none;
-		cursor: pointer;
-	}
-	.sipka {
-		display: inline-flex;
-		transition: transform 160ms ease;
-	}
-	.sipka.dolu {
-		transform: rotate(90deg);
 	}
 	.hlasi {
 		font-size: var(--fs-2xs);
