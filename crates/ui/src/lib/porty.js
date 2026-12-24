@@ -65,5 +65,11 @@ const DOMA = {
 
 /// Služba na zařízení v místní síti.
 export const sluzbaZarizeni = (port) => DOMA[port] ?? sluzbaPortu(port);
-/// Služby, které posílají i heslo nešifrovaně.
-export const NESIFROVANE = new Set([21, 23]);
+/// Služby, které posílají data nešifrovaně, a co to znamená.
+export const NESIFROVANE = new Map([
+	[21, 'heslo i soubory jdou sítí nešifrovaně'],
+	[23, 'heslo i příkazy jdou sítí nešifrovaně'],
+	[554, 'obraz jde sítí nešifrovaně'],
+	[1883, 'zprávy a obvykle i heslo jdou sítí nešifrovaně'],
+	[5900, 'vzdálená plocha, obvykle nešifrovaná']
+]);

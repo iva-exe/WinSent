@@ -8,7 +8,7 @@ use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 use windows::Win32::NetworkManagement::IpHelper::{
     FreeMibTable, GetIpNetTable2, IcmpCloseHandle, IcmpCreateFile, IcmpSendEcho, SendARP,
-    ICMP_ECHO_REPLY, MIB_IPNET_TABLE2,
+    ICMP_ECHO_REPLY, IP_OPTION_INFORMATION, MIB_IPNET_TABLE2,
 };
 use windows::Win32::Networking::NetworkListManager::{INetworkListManager, NetworkListManager};
 use windows::Win32::Networking::WinSock::{AF_INET, AF_INET6, AF_UNSPEC};
@@ -92,6 +92,24 @@ pub fn arp(ip: Ipv4Addr, odkud: Ipv4Addr) -> Option<Mac> {
 
 /// Odezva v milisekundách; None = neodpovědělo.
 pub fn ping(ip: Ipv4Addr, cekat_ms: u32) -> Option<f32> {
+    ping_ttl(ip, cekat_ms, 128).filter(|o| o.cil).map(|o| o.ms)
+}
+
+/// Kdo se na ping ozval.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Odezva {
+    pub kdo: Ipv4Addr,
+    /// Odpověděl cíl; jinak směrovač, u kterého došel počet skoků.
+    pub cil: bool,
+    pub ms: f32,
+}
+
+/// Ping, který dojde nejvýš přes `skoku` směrovačů. Zastaví-li se
+/// cestou, odpoví ten, u kterého skončil — tak se pozná první směrovač
+/// poskytovatele.
+pub fn ping_ttl(ip: Ipv4Addr, cekat_ms: u32, skoku: u8) -> Option<Odezva> {
+    const TTL_VYPRSELO: u32 = 11013;
+    let volby = IP_OPTION_INFORMATION { Ttl: skoku, ..Default::default() };
     // SAFETY: handle se zavírá na všech cestách; odpověď se čte jen
     // z bufferu, který API vyplnilo, a jen když hlásí aspoň jednu.
     unsafe {
@@ -105,7 +123,7 @@ pub fn ping(ip: Ipv4Addr, cekat_ms: u32) -> Option<f32> {
             u32::from(ip).to_be(),
             data.as_ptr() as *const _,
             data.len() as u16,
-            None,
+            Some(&volby),
             buf.as_mut_ptr() as *mut _,
             std::mem::size_of_val(&buf) as u32,
             cekat_ms,
@@ -116,11 +134,15 @@ pub fn ping(ip: Ipv4Addr, cekat_ms: u32) -> Option<f32> {
             return None;
         }
         let r = &*(buf.as_ptr() as *const ICMP_ECHO_REPLY);
-        if r.Status != 0 {
+        if r.Status != 0 && r.Status != TTL_VYPRSELO {
             return None;
         }
         // Windows měří po celých milisekundách a doma je odezva kratší.
-        Some(if r.RoundTripTime < 2 { trvalo } else { r.RoundTripTime as f32 })
+        Some(Odezva {
+            kdo: Ipv4Addr::from(u32::from_be(r.Address)),
+            cil: r.Status == 0,
+            ms: if r.RoundTripTime < 2 { trvalo } else { r.RoundTripTime as f32 },
+        })
     }
 }
 

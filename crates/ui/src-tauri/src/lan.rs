@@ -91,6 +91,11 @@ pub struct Zarizeni {
     pub model: Option<String>,
     pub vyrobce_hlasi: Option<String>,
     pub druh: &'static str,
+    /// Podle čeho se poznalo zařízení, které samo nic neřeklo: "ios",
+    /// "tuya", "jako_brana", "soukroma". Vysvětlení má UI (lan.js).
+    pub poznano: Option<&'static str>,
+    /// Název jeho webové stránky.
+    pub titul: Option<String>,
     pub ja: bool,
     pub brana: bool,
     pub online: bool,
@@ -125,7 +130,23 @@ struct Fakta {
     sluzby: Vec<mdns::Sluzba>,
     upnp: Option<upnp::Popis>,
     porty: Option<Vec<u16>>,
+    znaky: Option<Znaky>,
 }
+
+/// Co prozradilo zařízení, které samo nic neřeklo.
+#[derive(Debug, Clone, Default)]
+struct Znaky {
+    ios: bool,
+    tuya: bool,
+    /// Stejná úvodní stránka správy jako u směrovače.
+    jako_brana: bool,
+    titul: Option<String>,
+}
+
+/// Port, který drží otevřený jen iPhone a iPad (synchronizace).
+const PORT_IOS: u16 = 62078;
+/// Místní ovládání zařízení na platformě Tuya (Smart Life).
+const PORT_TUYA: u16 = 6668;
 
 #[derive(Default)]
 struct Stav {
@@ -142,6 +163,8 @@ struct Stav {
     kontrola: Option<Instant>,
     /// Odkud pokračovat, když se mlčících nevejde do jedné kontroly víc.
     na_rade: usize,
+    /// Kolikátý směrovač na cestě ven je už poskytovatelův; 0 = neozývá se.
+    poskytovatel: Option<u8>,
 }
 
 static STAV: Mutex<Option<Stav>> = Mutex::new(None);
@@ -451,7 +474,8 @@ fn popis(z: &mut Zarizeni, f: &Fakta) {
     z.porty = f.porty.clone();
     z.smerovac = upnp.smerovac.is_some();
     z.stranka = stranka(f).is_some();
-    let text = [&z.jmeno, &z.sitove_jmeno, &z.model, &z.vyrobce_hlasi]
+    z.titul = f.znaky.as_ref().and_then(|z| z.titul.clone());
+    let text = [&z.jmeno, &z.sitove_jmeno, &z.model, &z.vyrobce_hlasi, &z.titul]
         .into_iter()
         .flatten()
         .map(|t| t.to_lowercase())
@@ -466,6 +490,21 @@ fn popis(z: &mut Zarizeni, f: &Fakta) {
         netbios: nb.is_some_and(|n| n.pocitac.is_some()),
         vyrobce: z.vyrobce.as_deref().unwrap_or(""),
     });
+    if let Some(znaky) = f.znaky.as_ref().filter(|_| !z.brana) {
+        let nemluvi = z.jmeno.is_none() && z.sluzby.is_empty() && znaky.titul.is_none();
+        let (podle, druh) = match znaky {
+            Znaky { jako_brana: true, .. } => ("jako_brana", "ap"),
+            Znaky { ios: true, .. } => ("ios", "telefon"),
+            Znaky { tuya: true, .. } => ("tuya", "domacnost"),
+            // Jen odhad, UI ho tak i píše.
+            _ if nemluvi && z.nahodna_mac => ("soukroma", "telefon"),
+            _ => return,
+        };
+        z.poznano = Some(podle);
+        if z.druh == "nezname" {
+            z.druh = druh;
+        }
+    }
 }
 
 /// Jména, která si zařízení vyrobilo samo a člověku nic neřeknou:
@@ -695,6 +734,44 @@ fn prohledej(sit: &Sit, kolo: u64) {
     });
 }
 
+/// Třetí kolo: kdo o sobě nic neřekl, toho prozradí pár portů, které
+/// používá jen jeden druh zařízení, nebo jeho stránka. Jen v síti, které
+/// uživatel věří.
+fn doptej(sit: &Sit, kolo: u64) {
+    if !sit.duveryhodna() || !plati(kolo) {
+        return;
+    }
+    let mlci: Vec<Ipv4Addr> = stav(|s| zarizeni(s, sit, ted()))
+        .iter()
+        .filter(|z| !z.ja && !z.brana && z.online && z.jmeno.is_none())
+        .filter_map(|z| z.ip.parse().ok())
+        .take(128)
+        .collect();
+    let brana = OnceLock::new();
+    let stranka_brany = || brana.get_or_init(|| sit.brana.and_then(|b| http::get(b, 80, "/"))).as_deref();
+    na_vlaknech(mlci, 24, |ip| {
+        if !plati(kolo) {
+            return;
+        }
+        let otevreny = |p: u16| TcpStream::connect_timeout(&(ip, p).into(), Duration::from_millis(900)).is_ok();
+        let mut z = Znaky { ios: otevreny(PORT_IOS), ..Default::default() };
+        if !z.ios {
+            z.tuya = otevreny(PORT_TUYA);
+            if let Some(html) = otevreny(80).then(|| http::get(ip, 80, "/")).flatten() {
+                z.titul = text::znacka(&html, "title").and_then(|t| text::neprazdny(&t));
+                z.jako_brana = stejna_sprava(&html, stranka_brany());
+            }
+        }
+        v_kole(kolo, |s| s.fakta.entry(ip).or_default().znaky = Some(z));
+    });
+}
+
+/// Opakovače a přístupové body mívají tutéž správu jako směrovač od
+/// stejného výrobce. Prázdná nebo kratičká stránka nic nedokazuje.
+fn stejna_sprava(html: &str, brana: Option<&str>) -> bool {
+    html.trim().len() >= 80 && brana.is_some_and(|b| b.trim() == html.trim())
+}
+
 /// Rozdělané hledání. Konec se zapíše, i kdyby vlákno spadlo — jinak
 /// by se už nikdy nedalo hledat znovu.
 struct Hledani {
@@ -729,6 +806,7 @@ impl Hledani {
 
     fn bez(self) {
         prohledej(&self.sit, self.kolo);
+        doptej(&self.sit, self.kolo);
     }
 }
 
@@ -794,6 +872,59 @@ pub async fn lan_prohledat(sit: u32, sama: bool) -> Result<(), String> {
 pub async fn lan_odezva(ip: String) -> Result<Option<f32>, String> {
     let ip = znama(&ip)?;
     v_poolu(move || win_sys::lan::ping(ip, 1000)).await
+}
+
+/// Odezva po cestě ven: směrovač, první stroj poskytovatele, internet.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct Cesta {
+    smerovac: Option<f32>,
+    poskytovatel: Option<f32>,
+    /// Poskytovatelův směrovač se na ping vůbec ozývá.
+    poskytovatel_znam: bool,
+    internet: Option<f32>,
+}
+
+/// Veřejné servery DNS, kterých se dá zeptat na odezvu (Cloudflare,
+/// Quad9). Druhý jen, když první mlčí. Posílá se prázdný ping.
+const VENKU: [Ipv4Addr; 2] = [Ipv4Addr::new(1, 1, 1, 1), Ipv4Addr::new(9, 9, 9, 9)];
+
+/// Kolikátý skok je první za domácí sítí. Rozsah 192.168 bývá druhý
+/// směrovač nebo modem doma, ten poskytovateli nepatří.
+fn najdi_poskytovatele(brana: Ipv4Addr) -> u8 {
+    for skoku in 2..=5 {
+        match win_sys::lan::ping_ttl(VENKU[0], 1000, skoku) {
+            Some(o) if o.cil => return 0,
+            Some(o) if o.kdo != brana && o.kdo.octets()[..2] != [192, 168] => return skoku,
+            _ => {}
+        }
+    }
+    0
+}
+
+/// Kde to vázne: jednou změří všechny tři. Volá se, jen když je
+/// v aplikaci otevřený panel internetu.
+#[tauri::command]
+pub async fn lan_cesta(ip: String) -> Result<Cesta, String> {
+    let brana = znama(&ip)?;
+    v_poolu(move || {
+        let (kolo, znam) = stav(|s| (s.kolo, s.poskytovatel));
+        let skoku = znam.unwrap_or_else(|| {
+            let n = najdi_poskytovatele(brana);
+            v_kole(kolo, |s| s.poskytovatel = Some(n));
+            n
+        });
+        let mut c = Cesta { poskytovatel_znam: skoku > 0, ..Default::default() };
+        let Cesta { smerovac, poskytovatel, internet, .. } = &mut c;
+        std::thread::scope(|t| {
+            vedle(t, || *smerovac = win_sys::lan::ping(brana, 1000));
+            if skoku > 0 {
+                vedle(t, || *poskytovatel = win_sys::lan::ping_ttl(VENKU[0], 1000, skoku).map(|o| o.ms));
+            }
+            vedle(t, || *internet = VENKU.iter().find_map(|ip| win_sys::lan::ping(*ip, 1000)));
+        });
+        c
+    })
+    .await
 }
 
 /// Běžné služby domácích zařízení; čemu porty říkat, ví UI (porty.js).
@@ -930,6 +1061,28 @@ mod tests {
     }
 
     #[test]
+    fn mlcici_zarizeni_prozradi_znaky() {
+        let druh = |mac: Mac, znaky: Znaky| {
+            let mut z = Zarizeni {
+                nahodna_mac: vyrobce::nahodna(&mac),
+                vyrobce: vyrobce::najdi(&mac).map(str::to_string),
+                ..Default::default()
+            };
+            popis(&mut z, &Fakta { znaky: Some(znaky), ..Default::default() });
+            (z.poznano, z.druh)
+        };
+        let (karta, vymyslena) = ([0x98, 0x17, 0x3C, 0, 0, 1], [0x7E, 0, 0, 0, 0, 1]);
+        assert_eq!(druh(karta, Znaky { ios: true, ..Default::default() }), (Some("ios"), "telefon"));
+        assert_eq!(druh(karta, Znaky { tuya: true, ..Default::default() }), (Some("tuya"), "domacnost"));
+        assert_eq!(druh(karta, Znaky { jako_brana: true, ..Default::default() }), (Some("jako_brana"), "ap"));
+        assert_eq!(druh(vymyslena, Znaky::default()), (Some("soukroma"), "telefon"));
+        // Nic neřeklo a nic neprozradilo: nehádá se.
+        assert_eq!(druh(karta, Znaky::default()), (None, "nezname"));
+        let html = "x".repeat(100);
+        assert!(stejna_sprava(&html, Some(&html)) && !stejna_sprava(&html, None) && !stejna_sprava("", Some("")));
+    }
+
+    #[test]
     fn jina_sit_se_stejnou_adresou_je_jina() {
         let a = sit([192, 168, 1, 10], 24);
         let b = Sit { id: "b".into(), kategorie: Some(0), ..a.clone() };
@@ -964,8 +1117,8 @@ mod tests {
         println!("za {:?}", t.elapsed());
         for z in &p.zarizeni {
             println!(
-                "{} {}… {:?} | {:?} | {:?} | {} | on {} | model {:?} | hlásí {:?} | {:?} | web {} smer {} hlasi {}",
-                z.ip, &z.mac[..8], z.vyrobce, z.jmeno, z.sitove_jmeno, z.druh, z.online, z.model, z.vyrobce_hlasi,
+                "{} {}… {:?} | {:?} | {:?} | {} {:?} | on {} | model {:?} | hlásí {:?} | {:?} | web {} smer {} hlasi {}",
+                z.ip, &z.mac[..8], z.vyrobce, z.jmeno, z.sitove_jmeno, z.druh, z.poznano, z.online, z.model, z.vyrobce_hlasi,
                 z.sluzby.iter().map(|s| &s.nazev).collect::<Vec<_>>(), z.stranka, z.smerovac, z.hlasi.len()
             );
             if z.smerovac {

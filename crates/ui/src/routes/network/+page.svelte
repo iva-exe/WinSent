@@ -30,6 +30,7 @@
 	import SitGraf from '$lib/SitGraf.svelte';
 	import MapaSite from '$lib/MapaSite.svelte';
 	import LanSit from '$lib/LanSit.svelte';
+	import { hlidka } from '$lib/lanhlidka.svelte.js';
 	import { prefs, setPref } from '$lib/prefs.svelte.js';
 	import { fmtObjem } from '$lib/barvy.js';
 
@@ -296,6 +297,7 @@
 		{#each POHLEDY as [id, jmeno, Ikona] (id)}
 			<button class:on={prefs.sitPohled === id} onclick={() => setPref('sitPohled', id)}>
 				<Ikona size={14} /> {jmeno}
+				{#if id === 'lan' && hlidka.nove}<span class="nove" title="nové zařízení v lokální síti">{hlidka.nove}</span>{/if}
 			</button>
 		{/each}
 	</div>
@@ -518,6 +520,14 @@
 		font: inherit;
 		font-size: var(--fs-sm);
 		cursor: pointer;
+	}
+	.nove {
+		padding: 0 5px;
+		border-radius: 999px;
+		background: var(--warn);
+		color: #1b1200;
+		font-size: var(--fs-2xs);
+		line-height: 1.45;
 	}
 	.seg button:hover,
 	.seg button.on {

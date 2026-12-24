@@ -34,9 +34,17 @@ export function skupina(z) {
 	return i < 0 ? SKUPINY.length - 1 : i;
 }
 
+/// Zařízení, které o sobě nic neřeklo: jak mu říkat a podle čeho se poznalo.
+export const POZNANO = {
+	ios: ['iPhone nebo iPad', 'otevřený port 62078, ten mají jen iPhony a iPady'],
+	tuya: ['Zařízení Tuya', 'otevřený port 6668, ten používají zařízení platformy Tuya (Smart Life)'],
+	jako_brana: ['Opakovač nebo přístupový bod', 'má stejnou správu jako tvůj směrovač'],
+	soukroma: ['Nejspíš telefon', 'nic o sobě neříká a má vymyšlenou adresu, to dělají hlavně telefony a tablety']
+};
+
 /// Jak zařízení říkat: vlastní jméno, to, které hlásí, výrobce, druh.
 export function jmenoZarizeni(z) {
-	return z.vlastni || z.jmeno || z.vyrobce || DRUHY[z.druh] || DRUHY.nezname;
+	return z.vlastni || z.jmeno || POZNANO[z.poznano]?.[0] || z.vyrobce || DRUHY[z.druh] || DRUHY.nezname;
 }
 
 const cisloIp = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);
@@ -158,6 +166,7 @@ export function rozdilCitace(pred, ted, sekund) {
 const KLIC = 'winsent.lan';
 const NEJVIC = 200;
 const DEN = 86400;
+const HODINA = 3600;
 
 function cti() {
 	try {
@@ -167,6 +176,9 @@ function cti() {
 		return {};
 	}
 }
+
+/// Uživatel o něm něco napsal; takové se samo nezapomene.
+const popsane = (p) => !!(p.vlastni || p.druhVlastni || p.poznamka);
 
 export class Pamet {
 	#vse = cti();
@@ -186,14 +198,31 @@ export class Pamet {
 			if (z.ja) continue;
 			const p = s.zarizeni[z.mac];
 			if (!p) nove = true;
-			const zaznam = (s.zarizeni[z.mac] ??= { prvni: ted });
+			// Na právě poznané síti je nové všechno, tam se nehlásí nic.
+			const zaznam = (s.zarizeni[z.mac] ??= { prvni: ted, ...(ted - s.od > HODINA && { hlasit: true }) });
 			if (z.online) zaznam.naposledy = ted;
 			// Co zařízení řeklo dřív, platí, i když je teď vypnuté.
-			for (const k of ['ip', 'jmeno', 'vyrobce', 'model', 'nahodna_mac'])
+			for (const k of ['ip', 'jmeno', 'vyrobce', 'model', 'nahodna_mac', 'poznano'])
 				if (z[k]) zaznam[k] = z[k];
 			if (z.druh !== 'nezname') zaznam.druh = z.druh;
 		}
 		if (nove || ted - this.#ulozeno > 60) this.uloz(ted);
+	}
+
+	/// Otevřel už uživatel někdy Lokální síť v téhle síti?
+	zna(klic) {
+		return Object.hasOwn(this.#vse, klic);
+	}
+
+	/// Nová zařízení, o kterých uživatel ještě neví.
+	neohlasena(klic) {
+		return Object.values(this.#vse[klic]?.zarizeni ?? {}).filter((z) => z.hlasit).length;
+	}
+
+	prohlednuto(klic, ted) {
+		if (!this.neohlasena(klic)) return;
+		for (const z of Object.values(this.#vse[klic].zarizeni)) delete z.hlasit;
+		this.uloz(ted);
 	}
 
 	zmen(klic, mac, zmena, ted) {
@@ -217,7 +246,7 @@ export class Pamet {
 		for (const s of Object.values(this.#vse)) {
 			const z = Object.entries(s.zarizeni ?? {});
 			if (z.length <= NEJVIC) continue;
-			z.sort((a, b) => (b[1].naposledy ?? 0) - (a[1].naposledy ?? 0));
+			z.sort((a, b) => popsane(b[1]) - popsane(a[1]) || (b[1].naposledy ?? 0) - (a[1].naposledy ?? 0));
 			s.zarizeni = Object.fromEntries(z.slice(0, NEJVIC));
 		}
 		try {
@@ -235,32 +264,37 @@ export function spoj(zarizeni, sit, ted) {
 		return {
 			...z,
 			id: z.mac || z.ip,
-			druh: z.druh === 'nezname' ? (p.druh ?? z.druh) : z.druh,
+			druh: p.druhVlastni || (z.druh === 'nezname' ? (p.druh ?? z.druh) : z.druh),
 			jmeno: z.jmeno ?? p.jmeno ?? null,
 			model: z.model ?? p.model ?? null,
+			poznano: z.poznano ?? p.poznano ?? null,
 			vlastni: p.vlastni ?? '',
+			druhVlastni: p.druhVlastni ?? '',
+			poznamka: p.poznamka ?? '',
 			misto: p.misto,
 			prvni: p.prvni,
 			naposledy: p.naposledy,
 			// Na právě poznané síti je nové všechno, tam to nic neříká.
-			nove: !z.ja && !!p.prvni && ted - p.prvni < DEN && p.prvni - sit.od > 3600
+			nove: !z.ja && !!p.prvni && ted - p.prvni < DEN && p.prvni - sit.od > HODINA
 		};
 	});
 	const znam = new Set(zarizeni.map((z) => z.mac));
 	for (const [mac, p] of Object.entries(sit.zarizeni)) {
 		if (znam.has(mac) || !p.ip || !p.naposledy) continue;
 		// Telefony si adresu mění, stará už se nevrátí.
-		if (ted - p.naposledy > (p.nahodna_mac && !p.vlastni ? 2 : 30) * DEN) continue;
+		if (ted - p.naposledy > (p.nahodna_mac ? 2 : 30) * DEN && !popsane(p)) continue;
 		out.push({
 			dalsi_ip: [],
 			sluzby: [],
 			hlasi: [],
 			porty: null,
 			vlastni: '',
+			druhVlastni: '',
+			poznamka: '',
 			...p,
 			id: mac,
 			mac,
-			druh: p.druh ?? 'nezname',
+			druh: p.druhVlastni || p.druh || 'nezname',
 			ja: false,
 			brana: false,
 			online: false,
@@ -277,4 +311,31 @@ export function pred(ts, ted) {
 	if (s < 5400) return `před ${Math.round(s / 60)} min`;
 	if (s < DEN) return `před ${Math.round(s / 3600)} h`;
 	return new Date(ts * 1000).toLocaleDateString('cs-CZ', { day: 'numeric', month: 'numeric' });
+}
+
+const stredni = (v) => v.toSorted((a, b) => a - b)[v.length >> 1];
+
+/// Kde to vázne, podle posledních měření odezvy (null = ztraceno).
+/// Vrací [stav, věta]; stav 'meri' | 'ok' | 'vazne'.
+export function kdeVazne(mereni, wifi) {
+	const v = mereni.slice(-20);
+	if (v.length < 5) return ['meri', 'Měří se…'];
+	const rada = (k) => {
+		const ok = v.map((m) => m[k]).filter((x) => x != null);
+		return { ztrata: 1 - ok.length / v.length, ms: ok.length ? stredni(ok) : null };
+	};
+	const [s, p, i] = [rada('smerovac'), rada('poskytovatel'), rada('internet')];
+	const zaklad = s.ms ?? 0;
+	const spatny = (r) => r.ztrata > 0.12 || r.ms - zaklad > 100;
+	const venku = spatny(i);
+	// Směrovač, který na ping nikdy neodpoví, není porucha, když internet jde.
+	const mlci = s.ms == null && !venku;
+	if (!mlci && (s.ztrata > 0.12 || s.ms > 30))
+		return ['vazne', `Vázne to doma, mezi počítačem a směrovačem${wifi ? ' (Wi-Fi)' : ''}.`];
+	if (!venku) return ['ok', 'V pořádku.'];
+	// Stroje poskytovatele na ping odpovídat nemusí, samy o sobě nic neznamenají.
+	if (!v.at(-1).poskytovatel_znam) return ['vazne', 'Doma je to v pořádku, vázne to za směrovačem.'];
+	return spatny(p)
+		? ['vazne', 'Doma je to v pořádku, vázne to u poskytovatele.']
+		: ['vazne', 'Doma i u poskytovatele je to v pořádku, vázne to dál v internetu.'];
 }

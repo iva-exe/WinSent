@@ -14,6 +14,7 @@
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import { daemon, startDaemonPolling } from '$lib/daemon.svelte.js';
 	import ItemMenu from '$lib/ItemMenu.svelte';
+	import { hlidka, hlidej } from '$lib/lanhlidka.svelte.js';
 	import { updater, startUpdateChecks, runUpdate } from '$lib/updater.svelte.js';
 	import { goto } from '$app/navigation';
 	import { SEKCE } from '$lib/sections.js';
@@ -96,6 +97,7 @@
 			};
 		}
 		if (volBadge) b['/files'] = volBadge;
+		if (hlidka.nove) b['/network'] = { count: hlidka.nove, color: 'var(--warn)', popis: 'nové zařízení v lokální síti' };
 		return b;
 	});
 
@@ -143,6 +145,8 @@
 		startUpdateChecks();
 		const t = setInterval(pollUptime, 5000);
 		const t2 = setInterval(pollBadges, 60000);
+		// Lišta vyhledávání je druhé okno se stejným rámem, stačí hlídat jednou.
+		const nehlidej = page.url.pathname.startsWith('/spotlight') ? null : hlidej();
 		// Po zobrazení okna hned aktuální odznaky a uptime — za skrytí se
 		// nic nesbíralo, takže by jinak až minutu svítil stav z doby,
 		// kdy se okno zavřelo.
@@ -155,6 +159,7 @@
 		return () => {
 			clearInterval(t);
 			clearInterval(t2);
+			nehlidej?.();
 			document.removeEventListener('visibilitychange', probuzeni);
 		};
 	});
@@ -222,7 +227,7 @@
 								<span
 									class="nav-badge"
 									style:background={badges[item.href].color}
-									title="vyžaduje pozornost"
+									title={badges[item.href].popis ?? 'vyžaduje pozornost'}
 									>{badges[item.href].count ?? ''}</span
 								>
 							{/if}

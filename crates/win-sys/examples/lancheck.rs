@@ -9,6 +9,10 @@ fn main() {
     let t = Instant::now();
     let _ = (win_sys::ipcfg::adapters(), win_sys::lan::sousede());
     println!("adaptéry a sousedé za {:?}", t.elapsed());
+    for skoku in 1..=5 {
+        let o = win_sys::lan::ping_ttl(std::net::Ipv4Addr::new(1, 1, 1, 1), 1000, skoku);
+        println!("skok {skoku}: {:?}", o.map(|o| (o.cil, o.kdo.is_private(), o.ms)));
+    }
     let a = win_sys::ipcfg::adapters();
     for a in &a {
         println!("{} idx {} metr {} up {} v4 {:?} dhcp {:?} guid {}", a.name, a.index, a.metrika, a.up, a.v4, a.dhcp_server, a.guid);

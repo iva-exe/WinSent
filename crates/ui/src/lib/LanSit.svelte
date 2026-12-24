@@ -9,19 +9,21 @@
 	// domácnost umí říct jedině směrovač, a jen na čáře k internetu.
 	import { onMount, untrack } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import { ChevronRight, LoaderCircle, Radar, RotateCcw, TriangleAlert } from 'lucide-svelte';
+	import { ChevronRight, LoaderCircle, Maximize, Minus, Plus, Radar, RotateCcw, TriangleAlert } from 'lucide-svelte';
 	import LanIkona from '$lib/LanIkona.svelte';
 	import LanDetail from '$lib/LanDetail.svelte';
+	import LanRizika from '$lib/LanRizika.svelte';
+	import { hlidka, pamet } from '$lib/lanhlidka.svelte.js';
+	import { posuvne } from '$lib/posuvne.js';
 	import { rozbal } from '$lib/rozbal.js';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { fmtObjem } from '$lib/barvy.js';
 	import { naInternetu, tecek } from '$lib/mapa.js';
-	import { DRUHY, SKUPINY, Pamet, jmenoZarizeni, okraj, pred, rozdilCitace, rozmisti, skupina, spoj, tesnost } from '$lib/lan.js';
+	import { DRUHY, SKUPINY, jmenoZarizeni, okraj, pred, rozdilCitace, rozmisti, skupina, spoj, tesnost } from '$lib/lan.js';
 
 	let { filter = '', ikony, bezIkony, nacti, onaplikace, onmapa } = $props();
 
 	const now = () => Math.floor(Date.now() / 1000);
-	const pamet = new Pamet();
 	let ted = $state(now());
 	let prehled = $state.raw(null);
 	let chyba = $state('');
@@ -54,7 +56,11 @@
 			const s = p.site.find((x) => x.index === p.vybrana);
 			if (!s) return;
 			const brana = p.zarizeni.find((z) => z.brana);
-			if (brana) pamet.videno(brana.mac, p.zarizeni, ted);
+			if (brana) {
+				pamet.videno(brana.mac, p.zarizeni, ted);
+				// Kdo se dívá sem, ten nová zařízení vidí.
+				pamet.prohlednuto(brana.mac, ted);
+			}
 			const id = `${s.index}|${s.ip}|${s.id}`;
 			if (!zkuseno.has(id) && !p.hleda) {
 				zkuseno.add(id);
@@ -120,6 +126,11 @@
 		};
 	});
 	onMount(() => {
+		hlidka.otevreno = true;
+		hlidka.nove = 0;
+		return () => (hlidka.otevreno = false);
+	});
+	onMount(() => {
 		const cti = async () => {
 			if (document.hidden) return;
 			try {
@@ -164,6 +175,40 @@
 	let vyska = $state(0);
 	let tazeny = $state.raw(null);
 
+	// Přiblížení zařízení nezvětšuje, dává jim víc místa: graf se
+	// rozmístí na větší plochu a oknem je z ní vidět výřez.
+	const NEJBLIZ = 4;
+	let priblizeni = $state(1);
+	let posun = $state.raw([0, 0]);
+	const plochaW = $derived(sirka * priblizeni);
+	const plochaH = $derived(vyska * priblizeni);
+	const vyrez = $derived([
+		Math.min(0, Math.max(sirka - plochaW, posun[0])),
+		Math.min(0, Math.max(vyska - plochaH, posun[1]))
+	]);
+	function pribliz(krat, x = sirka / 2, y = vyska / 2) {
+		const nove = Math.min(NEJBLIZ, Math.max(1, priblizeni * krat));
+		const pomer = nove / priblizeni;
+		// Co je pod kurzorem, zůstane pod ním.
+		posun = [x - (x - vyrez[0]) * pomer, y - (y - vyrez[1]) * pomer];
+		priblizeni = nove;
+	}
+	function kolecko(e) {
+		e.preventDefault();
+		const o = e.currentTarget.getBoundingClientRect();
+		pribliz(Math.exp(-e.deltaY * 0.0015), e.clientX - o.left, e.clientY - o.top);
+	}
+	// Zařízení vybrané v seznamu se přesune do výřezu.
+	$effect(() => {
+		vybrane;
+		untrack(() => {
+			const p = mista.get(vybrane);
+			if (!p || priblizeni === 1) return;
+			const [x, y] = [p[0] + vyrez[0], p[1] + vyrez[1]];
+			if (x < 50 || y < 40 || x > sirka - 50 || y > vyska - 80) posun = [sirka / 2 - p[0], vyska / 2 - p[1]];
+		});
+	});
+
 	const internet = $derived.by(() => {
 		zmena;
 		return {
@@ -177,7 +222,7 @@
 	});
 	// Ve velké firemní síti by se uzly do okna nevešly; přednost mají
 	// zařízení, která jsou v síti, zbytek je v seznamu vpravo.
-	const strop = $derived(Math.max(12, Math.floor((sirka * vyska) / 5000)));
+	const strop = $derived(Math.max(12, Math.floor((plochaW * plochaH) / 5000)));
 	const uzly = $derived.by(() => {
 		if (!sit) return [];
 		const podle = (z) => (z.brana || z.ja || z.id === vybrane ? 0 : z.online ? 1 : 2);
@@ -189,13 +234,13 @@
 	const klicMist = $derived(
 		uzly.map((u) => [u.id, u.ip, u.druh, u.brana ? 1 : 0, u.ja ? 1 : 0, u.misto ?? ''].join()).join(';')
 	);
-	const uroven = $derived(tesnost(uzly.length, sirka, vyska));
+	const uroven = $derived(tesnost(uzly.length, plochaW, plochaH));
 	const rozmistene = $derived.by(() => {
 		klicMist;
 		return rozmisti(
 			untrack(() => uzly),
-			sirka,
-			vyska,
+			plochaW,
+			plochaH,
 			uroven
 		);
 	});
@@ -206,7 +251,7 @@
 		return new Set(
 			zarizeni
 				.filter((z) =>
-					[jmenoZarizeni(z), z.jmeno, z.ip, z.mac, z.vyrobce, z.model, z.sitove_jmeno, DRUHY[z.druh]].some((t) =>
+					[jmenoZarizeni(z), z.jmeno, z.ip, z.mac, z.vyrobce, z.model, z.sitove_jmeno, z.poznamka, DRUHY[z.druh]].some((t) =>
 						t?.toLowerCase().includes(q)
 					)
 				)
@@ -258,6 +303,7 @@
 		const ctx = platno.getContext('2d');
 		ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 		ctx.clearRect(0, 0, sirka, vyska);
+		ctx.translate(vyrez[0], vyrez[1]);
 		for (const c of cary) {
 			for (const [i, bps] of [c.keStredu, c.odStredu].entries()) {
 				const n = tecek(bps);
@@ -287,6 +333,7 @@
 	$effect(() => {
 		cary;
 		hledane;
+		vyrez;
 		if (platno && sirka) untrack(kresli);
 	});
 	$effect(() => {
@@ -316,12 +363,22 @@
 	// ── tažení ──
 	let tah = null;
 	let potazeno = false;
+	// Tažení prázdného místa posouvá výřez.
+	let chyceno = $state.raw(null);
+	function chytPlochu(e) {
+		if (e.button !== 0 || priblizeni === 1 || e.target.closest('button')) return;
+		chyceno = { x: e.clientX, y: e.clientY, od: vyrez };
+	}
 	function chyt(e, u) {
 		if (e.button !== 0) return;
 		potazeno = false;
 		tah = { u, x: e.clientX, y: e.clientY, od: mista.get(u.id) };
 	}
 	function tahni(e) {
+		if (chyceno) {
+			posun = [chyceno.od[0] + e.clientX - chyceno.x, chyceno.od[1] + e.clientY - chyceno.y];
+			return;
+		}
 		if (!tah) return;
 		const dx = e.clientX - tah.x;
 		const dy = e.clientY - tah.y;
@@ -330,14 +387,15 @@
 		tazeny = {
 			id: tah.u.id,
 			p: [
-				Math.min(sirka - 40, Math.max(40, tah.od[0] + dx)),
-				Math.min(vyska - 74, Math.max(30, tah.od[1] + dy))
+				Math.min(plochaW - 40, Math.max(40, tah.od[0] + dx)),
+				Math.min(plochaH - 74, Math.max(30, tah.od[1] + dy))
 			]
 		};
 	}
 	function pust() {
+		chyceno = null;
 		if (tah && tazeny) {
-			pamet.zmen(klicSite, tah.u.id, { misto: [tazeny.p[0] / sirka, tazeny.p[1] / vyska] }, now());
+			pamet.zmen(klicSite, tah.u.id, { misto: [tazeny.p[0] / plochaW, tazeny.p[1] / plochaH] }, now());
 			zmena++;
 		}
 		tah = null;
@@ -385,6 +443,7 @@
 	);
 	const pryc = $derived(nalezena.filter((z) => !z.online).toSorted((a, b) => (b.naposledy ?? 0) - (a.naposledy ?? 0)));
 	let prycOtevrene = $state(false);
+	let rizika = $state(false);
 	const vSiti = $derived(zarizeni.filter((z) => z.online).length);
 	const rychlost = (b) => fmtObjem(b) + '/s';
 	const sklonuj = (n) => `${n} zařízení`;
@@ -417,8 +476,18 @@
 	<p class="prazdno">{chyba || 'Tenhle počítač teď v žádné místní síti není.'}</p>
 {:else}
 	<div class="lan">
-		<div class="graf" bind:clientWidth={sirka} bind:clientHeight={vyska}>
+		<!-- svelte-ignore a11y_no_static_element_interactions -->
+		<div
+			class="graf"
+			class:posuvny={priblizeni > 1}
+			class:chyceno
+			bind:clientWidth={sirka}
+			bind:clientHeight={vyska}
+			onwheel={kolecko}
+			onpointerdown={chytPlochu}
+		>
 			<svg aria-hidden="true">
+				<g transform="translate({vyrez[0]} {vyrez[1]})">
 				{#each cary as c (c.id)}
 					<line
 						class:pryc={!c.online}
@@ -434,8 +503,10 @@
 						<circle class="konec" class:pryc={!c.online} class:ztlum={ztlumene(c.id)} cx={p[0]} cy={p[1]} r="3" />
 					{/each}
 				{/each}
+				</g>
 			</svg>
 			<canvas bind:this={platno}></canvas>
+			<div class="vrstva" style:transform="translate({vyrez[0]}px, {vyrez[1]}px)">
 			{#each uzly as u (u.id)}
 				{@const p = mista.get(u.id)}
 				{#if p}
@@ -463,6 +534,15 @@
 				{/if}
 			{/each}
 
+			</div>
+
+			<div class="lupa">
+				{#if priblizeni > 1}
+					<button title="Celá síť" aria-label="Celá síť" onclick={() => (priblizeni = 1)}><Maximize size={14} /></button>
+				{/if}
+				<button title="Oddálit" aria-label="Oddálit" disabled={priblizeni === 1} onclick={() => pribliz(1 / 1.4)}><Minus size={14} /></button>
+				<button title="Přiblížit (kolečkem myši)" aria-label="Přiblížit" disabled={priblizeni === NEJBLIZ} onclick={() => pribliz(1.4)}><Plus size={14} /></button>
+			</div>
 			<div class="legenda label-tech">
 				<span><i class="rx"></i> staženo</span>
 				<span><i class="tx"></i> odesláno</span>
@@ -490,6 +570,7 @@
 					{zarizeni}
 					{ted}
 					{doma}
+					brana={brana?.online ? brana.ip : null}
 					{ikony}
 					{bezIkony}
 					{nacti}
@@ -498,8 +579,8 @@
 					provoz={provoz.get(vybrany.id) ?? NIC}
 					onzpet={() => (vybrane = null)}
 					onvyber={(id) => (vybrane = id)}
-					onjmeno={(vlastni) => {
-						pamet.zmen(klicSite, vybrany.mac, { vlastni }, now());
+					onupravit={(zmeny) => {
+						pamet.zmen(klicSite, vybrany.id, zmeny, now());
 						zmena++;
 					}}
 					onzapomen={() => {
@@ -542,6 +623,15 @@
 					<p class="varuj"><TriangleAlert size={13} /> Windows má tuhle síť za veřejnou, proto se sama neprohledává.</p>
 				{/if}
 				{#if chyba}<p class="chyba">{chyba}</p>{/if}
+				<div class="seg" use:posuvne>
+					<button class:on={!rizika} aria-pressed={!rizika} onclick={() => (rizika = false)}>Zařízení</button>
+					<button class:on={rizika} aria-pressed={rizika} onclick={() => (rizika = true)}>Rizika</button>
+				</div>
+				{#if rizika}
+					<div class="telo">
+						<LanRizika {zarizeni} smerovac={ptatSe} onvyber={(id) => (vybrane = id)} onzmena={nactiPrehled} />
+					</div>
+				{:else}
 				<div class="telo">
 					{#each skupiny as s (s.jmeno)}
 						<h3 class="label-tech"><span>// {s.jmeno}</span><span>{s.clenove.length}</span></h3>
@@ -564,6 +654,7 @@
 						{/if}
 					{/if}
 				</div>
+				{/if}
 				{#if prehled.hledano_ts}
 					<p class="kdy label-tech">prohledáno {pred(prehled.hledano_ts, ted)}</p>
 				{/if}
@@ -795,6 +886,65 @@
 	}
 	.legenda .tx {
 		background: var(--net-up);
+	}
+	.vrstva {
+		position: absolute;
+		inset: 0;
+	}
+	.graf.posuvny {
+		cursor: grab;
+	}
+	.graf.chyceno {
+		cursor: grabbing;
+	}
+	.lupa {
+		position: absolute;
+		top: 12px;
+		right: 12px;
+		display: flex;
+		gap: 4px;
+	}
+	.lupa button {
+		display: grid;
+		place-items: center;
+		width: 28px;
+		height: 28px;
+		padding: 0;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-sm);
+		background: #1b1c22;
+		color: var(--text);
+		cursor: pointer;
+	}
+	.lupa button:hover:not(:disabled) {
+		border-color: rgba(255, 255, 255, 0.5);
+	}
+	.lupa button:disabled {
+		color: var(--text-faint);
+		cursor: default;
+	}
+	.seg {
+		display: flex;
+		gap: 2px;
+		margin: 0 14px 10px 0;
+		padding: 2px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius-sm);
+	}
+	.seg button {
+		flex: 1;
+		padding: 4px 6px;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--text-dim);
+		font: inherit;
+		font-size: var(--fs-sm);
+		cursor: pointer;
+	}
+	.seg button:hover,
+	.seg button.on {
+		color: var(--text);
 	}
 	.srovnat,
 	.hledat {

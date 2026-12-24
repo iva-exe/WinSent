@@ -17,11 +17,12 @@
 	} from 'lucide-svelte';
 	import LanIkona from '$lib/LanIkona.svelte';
 	import LanGraf from '$lib/LanGraf.svelte';
+	import LanCesta from '$lib/LanCesta.svelte';
 	import { posuvne } from '$lib/posuvne.js';
 	import { fmtObjem } from '$lib/barvy.js';
 	import { naInternetu } from '$lib/mapa.js';
 	import { sluzbaZarizeni, NESIFROVANE } from '$lib/porty.js';
-	import { DRUHY, jmenoZarizeni, pred } from '$lib/lan.js';
+	import { DRUHY, POZNANO, jmenoZarizeni, pred } from '$lib/lan.js';
 
 	let {
 		z,
@@ -29,6 +30,7 @@
 		zarizeni,
 		provoz,
 		doma,
+		brana,
 		ted,
 		ikony,
 		bezIkony,
@@ -37,7 +39,7 @@
 		onmapa,
 		onzpet,
 		onvyber,
-		onjmeno,
+		onupravit,
 		onzapomen
 	} = $props();
 
@@ -127,19 +129,23 @@
 		return c ? jmenoZarizeni(c) : adresa;
 	};
 
-	// ── vlastní jméno ──
+	// ── vlastní jméno, druh a poznámka; jen v tomhle počítači ──
 	let pise = $state(false);
-	let text = $state('');
+	let nove = $state({ vlastni: '', druhVlastni: '', poznamka: '' });
 	$effect(() => {
 		id;
 		pise = false;
 	});
-	function uloz() {
-		if (!pise) return;
-		pise = false;
-		onjmeno(text.trim().slice(0, 60));
+	function uprav() {
+		nove = { vlastni: z.vlastni, druhVlastni: z.druhVlastni, poznamka: z.poznamka };
+		pise = true;
 	}
-
+	function uloz(e) {
+		e.preventDefault();
+		onupravit({ ...nove, vlastni: nove.vlastni.trim(), poznamka: nove.poznamka.trim() });
+		pise = false;
+	}
+	const NABIDKA = [['', 'Poznat samo'], ...Object.entries(DRUHY).filter(([d]) => d !== 'internet' && d !== 'nezname')];
 	// Záložka drží i při přechodu na jiné zařízení, když ji to má taky.
 	let zalozka = $state('prehled');
 	const sluzeb = $derived(new Set([...z.sluzby?.map((s) => s.port || s.nazev) ?? [], ...(otevrene ?? [])]).size);
@@ -165,7 +171,9 @@
 			['IP adresa', z.ip, 1],
 			['výrobce', z.vyrobce_hlasi || z.vyrobce],
 			['model', z.model],
-			['poprvé viděno', datum(z.prvni)]
+			['poznáno podle', !z.jmeno && !z.druhVlastni && POZNANO[z.poznano]?.[1]],
+			['poprvé viděno', datum(z.prvni)],
+			['poznámka', z.poznamka]
 		])
 	);
 	const adresy = $derived(
@@ -182,6 +190,7 @@
 			['výrobce', z.vyrobce_hlasi !== z.vyrobce && z.vyrobce_hlasi],
 			['model', z.model],
 			['jméno v síti', z.sitove_jmeno !== z.jmeno && z.sitove_jmeno],
+			['název stránky', z.titul],
 			['skupina', z.skupina],
 			['poprvé viděno', datum(z.prvni)]
 		])
@@ -203,34 +212,12 @@
 	<button class="ikona-btn" aria-label="Zpět na seznam" onclick={onzpet}><ArrowLeft size={16} /></button>
 	<span class="dlazdice" class:vyp={!z.online}><LanIkona druh={z.druh} size={22} /></span>
 	<div class="titul">
-		{#if pise}
-			<!-- svelte-ignore a11y_autofocus -->
-			<input
-				autofocus
-				bind:value={text}
-				placeholder={jmenoZarizeni({ ...z, vlastni: '' })}
-				onblur={uloz}
-				onkeydown={(e) => {
-					if (e.key === 'Enter') uloz();
-					if (e.key === 'Escape') pise = false;
-				}}
-			/>
-		{:else}
-			<h2>
-				<span>{jmenoZarizeni(z)}</span>
-				{#if !z.ja && !jeInternet}
-					<button
-						class="ikona-btn"
-						title="Pojmenovat (jen tady ve Winsentu)"
-						aria-label="Pojmenovat"
-						onclick={() => {
-							text = z.vlastni;
-							pise = true;
-						}}><Pencil size={13} /></button
-					>
-				{/if}
-			</h2>
-		{/if}
+		<h2>
+			<span>{jmenoZarizeni(z)}</span>
+			{#if !z.ja && !jeInternet && !pise}
+				<button class="ikona-btn" title="Jméno, druh a poznámka" aria-label="Upravit" onclick={uprav}><Pencil size={13} /></button>
+			{/if}
+		</h2>
 		<p>
 			{#if z.ja}Tenhle počítač
 			{:else if jeInternet}Všechno mimo tvoji síť
@@ -260,7 +247,7 @@
 	</div>
 {/snippet}
 
-{#if zalozky.length}
+{#if zalozky.length && !pise}
 	<div class="seg" use:posuvne>
 		{#each zalozky as [klic, nazev, pocet] (klic)}
 			<button class:on={aktivni === klic} aria-pressed={aktivni === klic} onclick={() => (zalozka = klic)}>
@@ -270,6 +257,26 @@
 	</div>
 {/if}
 
+{#if pise}
+	<form class="telo" onsubmit={uloz}>
+		<h3 class="label-tech">// jméno</h3>
+		<!-- svelte-ignore a11y_autofocus -->
+		<input autofocus maxlength="60" bind:value={nove.vlastni} placeholder={jmenoZarizeni({ ...z, vlastni: '' })} />
+		<h3 class="label-tech">// druh</h3>
+		<div class="druhy">
+			{#each NABIDKA as [d, nazev] (d)}
+				<button type="button" class:on={nove.druhVlastni === d} aria-pressed={nove.druhVlastni === d} onclick={() => (nove.druhVlastni = d)}>
+					<LanIkona druh={d || 'nezname'} size={16} />
+					{nazev}
+				</button>
+			{/each}
+		</div>
+		<h3 class="label-tech">// poznámka</h3>
+		<textarea rows="3" maxlength="500" bind:value={nove.poznamka}></textarea>
+		<button class="akce hlavni">Uložit</button>
+		<button type="button" class="akce" onclick={() => (pise = false)}>Zrušit</button>
+	</form>
+{:else}
 {#key id + aktivni}
 	<div class="telo">
 		{#if chyba}<p class="chyba">{chyba}</p>{/if}
@@ -297,6 +304,7 @@
 				['stahuje', rychlost(provoz.rx), 'down'],
 				['posílá', rychlost(provoz.tx), 'up']
 			])}
+			{#if brana}<LanCesta ip={brana} wifi={sit.druh === 'wifi'} />{/if}
 			<button class="akce" onclick={onmapa}><Globe size={14} /> Kam to vede na mapě</button>
 		{:else if aktivni === 'prehled'}
 			{#if online}
@@ -327,6 +335,12 @@
 			{/if}
 			<h3 class="label-tech">// zařízení</h3>
 			{@render tabulka(zaklad)}
+			{#if z.druh === 'nezname'}
+				<p class="dim male">
+					Nic o sobě neříká{!z.vyrobce && !z.nahodna_mac ? ' a výrobce jeho karty se v registru neuvádí' : ''}. Pomůže ho na chvíli vypnout a podívat se, co z grafu zmizí.
+				</p>
+				<button class="akce" onclick={uprav}><Pencil size={14} /> Označit, co to je</button>
+			{/if}
 			{#if z.stranka && online}
 				<button class="akce" onclick={otevri}><ExternalLink size={14} /> Otevřít stránku zařízení</button>
 			{/if}
@@ -341,6 +355,7 @@
 					['posílá', rychlost(doma.tx), 'up']
 				])}
 			{/if}
+			{#if online}<LanCesta {ip} wifi={sit.druh === 'wifi'} />{/if}
 			{#if smer}
 				<h3 class="label-tech">// připojení</h3>
 				<dl>
@@ -403,7 +418,7 @@
 				{#each otevrene as p (p)}
 					<p class="radek">
 						<span class="jm">{sluzbaZarizeni(p)}</span>
-						{#if NESIFROVANE.has(p)}<span class="varuj"><TriangleAlert size={12} /> nešifrované</span>{/if}
+						{#if NESIFROVANE.has(p)}<span class="varuj" title={NESIFROVANE.get(p)}><TriangleAlert size={12} /> nešifrované</span>{/if}
 						<span class="value-mono dim">{p}</span>
 					</p>
 				{:else}
@@ -432,6 +447,7 @@
 		{/if}
 	</div>
 {/key}
+{/if}
 
 <style>
 	header {
@@ -534,9 +550,43 @@
 		font-size: var(--fs-sm);
 		color: var(--text-dim);
 	}
-	input {
+	.druhy {
+		display: grid;
+		grid-template-columns: repeat(2, minmax(0, 1fr));
+		gap: 4px;
+	}
+	.druhy button {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		padding: 5px 9px;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--text-dim);
+		font: inherit;
+		font-size: var(--fs-sm);
+		text-align: left;
+		cursor: pointer;
+	}
+	.druhy button:hover {
+		background: var(--surface-hover);
+		color: var(--text);
+	}
+	.druhy button.on {
+		border-color: var(--border-strong);
+		background: var(--surface-hover);
+		color: var(--text);
+	}
+	.akce.hlavni {
+		border-color: rgba(255, 255, 255, 0.55);
+	}
+	input,
+	textarea {
+		box-sizing: border-box;
 		width: 100%;
-		padding: 3px 7px;
+		resize: vertical;
+		padding: 5px 9px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-sm);
 		background: var(--surface);
