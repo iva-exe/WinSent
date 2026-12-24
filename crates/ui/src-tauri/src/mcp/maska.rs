@@ -270,6 +270,7 @@ impl Maska {
         s = cesty(&s);
         s = KLICE.replace_all(&s, "<skryto>").into_owned();
         s = NOSIC.replace_all(&s, "$1 <skryto>").into_owned();
+        s = TAJNE_SET.replace_all(&s, "${1}<skryto>").into_owned();
         s = TAJNE_VOLBA.replace_all(&s, "${1}<skryto>").into_owned();
         s = TAJNE_ROVNA
             .replace_all(&s, |c: &Captures| {

@@ -135,20 +135,6 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 
-    // Úklid prázdných složek fyzicky neumí smazat soubor.
-    #[test]
-    fn smazat_jde_jen_prazdna_slozka() {
-        let d = std::env::temp_dir().join(format!("winsent-prazdna-{}", std::process::id()));
-        std::fs::create_dir_all(d.join(r"a\b")).expect("složky");
-        let f = d.join(r"a\soubor.txt");
-        std::fs::write(&f, b"x").expect("zapsat");
-        assert!(smaz_prazdnou(&d).is_err());
-        assert!(f.exists(), "soubor musí přežít");
-        std::fs::remove_file(&f).expect("uklidit");
-        smaz_prazdnou(&d).expect("prázdná jde");
-        assert!(!d.exists());
-    }
-
     // Neexistující aplikace: ověření hlásí „už není" (nic k odinstalaci).
     #[test]
     fn verify_missing_app_is_gone() {
@@ -202,20 +188,6 @@ pub fn purge_plan(action: &Action, sid: Option<&str>) -> Vec<PlanStep> {
     steps
 }
 
-/// Odstraní složku, ve které nejsou žádné soubory. Záměrně jen přes
-/// `remove_dir`: Windows neprázdnou složku odmítnou, takže se tudy soubor
-/// nedá smazat, ani kdyby všechny kontroly předtím selhaly.
-fn smaz_prazdnou(dir: &std::path::Path) -> std::io::Result<()> {
-    for e in std::fs::read_dir(dir)? {
-        let e = e?;
-        // Odkaz (junction) není `is_dir` — nesleduje se a složka zůstane.
-        if e.file_type()?.is_dir() {
-            smaz_prazdnou(&e.path())?;
-        }
-    }
-    std::fs::remove_dir(dir)
-}
-
 /// Provedení úklidu. Volá se JEN po `Verdict::Allow`, takže existenci
 /// a prázdnost už někdo ověřil — přesto se prázdnost testuje ještě
 /// jednou těsně před smazáním: mezi verdiktem a zápisem může uběhnout
@@ -246,7 +218,7 @@ pub fn purge_execute(action: &Action, sid: Option<&str>) -> (bool, String) {
         if !p.exists() {
             continue;
         }
-        match smaz_prazdnou(p) {
+        match win_sys::fspath::smaz_prazdnou_slozku(&d) {
             Ok(()) => done.push(format!("složka {d}")),
             Err(e) => return (false, format!("složku {d} nejde odstranit: {e}")),
         }

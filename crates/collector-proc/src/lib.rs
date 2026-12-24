@@ -599,7 +599,8 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
                 tracing::debug!(disk = d.disk.index, error = %e, "čtení čítačů disku selhalo")
             })
             .ok();
-        d.chyba = ted.is_none();
+        // Drží se do obnov_disky: po výměně USB disku má nový totéž číslo.
+        d.chyba |= ted.is_none();
         let Some((prev, now)) = posun_citace(&mut d.prev, ted) else {
             continue;
         };

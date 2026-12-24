@@ -56,6 +56,9 @@ pub struct Orchestrator {
     /// cesty, kdy). Podle nich služba sama zkontroluje, že soubory
     /// zmizely — výsledek nerozhoduje UI.
     mazani: Mutex<HashMap<i64, (Vec<String>, i64)>>,
+    /// Kdo zásah spustil: audit_id → (účet, kdy). Výsledek smí ohlásit
+    /// jen on.
+    kdo: Mutex<HashMap<i64, (Option<String>, i64)>>,
     next_id: AtomicU64,
     /// Striktní režim (SPEC 17.5): nevratná T1 → bod obnovení.
     strict: bool,
@@ -77,6 +80,7 @@ impl Orchestrator {
             audit_conn: Mutex::new(audit_conn),
             plans: Mutex::new(HashMap::new()),
             mazani: Mutex::new(HashMap::new()),
+            kdo: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             strict: true,
             uvolni_zapis,
@@ -129,6 +133,27 @@ impl Orchestrator {
             tracing::error!(error = %e, "zápis auditu selhal");
             -1
         })
+    }
+
+    /// Zamítnutí, o kterém rozhodl handler (zná klienta).
+    pub fn zamitni(&self, action: &Action, reason: &str) -> ActionResult {
+        let t0 = Instant::now();
+        let id = self.audit(action, "deny", Some(reason), None, None);
+        deny_result(reason, t0, id)
+    }
+
+    fn zapamatuj(&self, audit_id: i64, sid: Option<&str>) {
+        let now = unix_now();
+        let mut kdo = self.kdo.lock().expect("kdo lock");
+        kdo.retain(|_, (_, ts)| now - *ts < 24 * 3600);
+        kdo.insert(audit_id, (sid.map(str::to_string), now));
+    }
+
+    /// Spustil zásah tenhle účet? Po restartu služby se to neví a platí
+    /// jen ostatní kontroly.
+    fn je_jeho(&self, audit_id: i64, sid: Option<&str>) -> bool {
+        let kdo = self.kdo.lock().expect("kdo lock");
+        kdo.get(&audit_id).is_none_or(|(s, _)| s.as_deref() == sid)
     }
 
     /// T0: validace + provedení + ověření v jednom volání (< 50 ms).
@@ -347,6 +372,7 @@ impl Orchestrator {
         mazani.retain(|_, (_, ts)| now - *ts < DELETE_REPORT_TTL_S);
         mazani.insert(id, (canon.clone(), now));
         drop(mazani);
+        self.zapamatuj(id, sid);
         Ok((canon, id))
     }
 
@@ -361,12 +387,16 @@ impl Orchestrator {
     /// kolik jich z disku opravdu zmizelo.
     pub fn report_delete(
         &self,
+        sid: Option<&str>,
         audit_id: i64,
         ok: bool,
         recycled: u32,
         detail: &str,
     ) -> ActionResult {
         let t0 = Instant::now();
+        if !self.je_jeho(audit_id, sid) {
+            return deny_result("mazání spustil jiný účet", t0, audit_id);
+        }
         let conn = self.audit_conn();
         if audit_id <= 0 || !rozpracovane_mazani(&conn, audit_id) {
             return deny_result("auditní záznam nepatří rozpracovanému mazání", t0, audit_id);
@@ -471,6 +501,7 @@ impl Orchestrator {
             Some("running"),
             Some(&format!("spouští UI v relaci uživatele: {command}")),
         );
+        self.zapamatuj(id, sid);
         Ok((command, id))
     }
 
@@ -484,6 +515,9 @@ impl Orchestrator {
         detail: &str,
     ) -> ActionResult {
         let t0 = Instant::now();
+        if !self.je_jeho(audit_id, sid) {
+            return deny_result("odinstalaci spustil jiný účet", t0, audit_id);
+        }
         // Prázdný klíč posílá UI jen tehdy, když odinstalátor vůbec nešel
         // spustit (zrušené UAC, chybějící soubor). Pak se nic nikomu
         // nepředalo — i aplikace ze Steamu musí skončit jako failed.
@@ -748,6 +782,18 @@ mod tests {
         assert_eq!(o.execute(a, id).verdict, "allow");
     }
 
+    // Výsledek ohlásí jen ten, kdo zásah spustil.
+    #[test]
+    fn cizi_hlaseni_neprojde() {
+        let o = orch();
+        let (a, b) = (Some("S-1-5-21-1-1-1-1001"), Some("S-1-5-21-1-1-1-1002"));
+        o.zapamatuj(5, a);
+        assert!(o.je_jeho(5, a) && !o.je_jeho(5, b) && !o.je_jeho(5, None));
+        assert!(o.je_jeho(6, b), "neznámé rozhodnou ostatní kontroly");
+        assert_eq!(o.report_delete(b, 5, true, 1, "").verdict, "deny");
+        assert_eq!(o.report_uninstall(b, 5, "app:x", "").verdict, "deny");
+    }
+
     // Audit se nemaže, takže dlouhý text od klienta se do něj nedostane.
     #[test]
     fn audit_nenafoukne_dlouhy_cil() {
@@ -879,11 +925,11 @@ mod tests {
 
         // UI tvrdí úspěch, ale soubor tu pořád je → rozhodne disk;
         // a v koši nic není, ať UI hlásí cokoli.
-        let r = o.report_delete(audit_id, true, 1, "podvrh");
+        let r = o.report_delete(None, audit_id, true, 1, "podvrh");
         assert_eq!(r.outcome.as_deref(), Some("failed"));
         assert_eq!(reversible_of(&o, audit_id), None);
         // Uzavřený záznam se znovu nepřepisuje.
-        let r = o.report_delete(audit_id, true, 1, "znovu");
+        let r = o.report_delete(None, audit_id, true, 1, "znovu");
         assert_eq!(r.verdict, "deny");
         let _ = std::fs::remove_file(&f);
 
@@ -898,7 +944,7 @@ mod tests {
             Some("running"),
             None,
         );
-        assert_eq!(o.report_delete(jiny, true, 1, "podvrh").verdict, "deny");
+        assert_eq!(o.report_delete(None, jiny, true, 1, "podvrh").verdict, "deny");
     }
 
     // Mazání úspěšné: soubor zmizí (tady ho odklidí test sám, jako by
@@ -920,7 +966,7 @@ mod tests {
                 .expect("plán");
             let (_, audit_id) = o.authorize_delete(None, plan.plan_id).expect("schváleno");
             let _ = std::fs::remove_file(&f);
-            let r = o.report_delete(audit_id, false, v_kosi, "ui nevěděl");
+            let r = o.report_delete(None, audit_id, false, v_kosi, "ui nevěděl");
             assert_eq!(r.outcome.as_deref(), Some("ok"));
             reversible_of(&o, audit_id)
         };

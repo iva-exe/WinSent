@@ -46,7 +46,7 @@ const WRITE_OWNER: u32 = 0x0008_0000;
 const ACE_POVOLIT: u8 = 0;
 
 /// Přípona věcí odložených stranou.
-const STRANOU: &str = "odlozeno";
+pub const STRANOU: &str = "odlozeno";
 /// Stropy průchodu obsahem — složka služby má desítky souborů.
 const HLOUBKA: u32 = 8;
 const POLOZEK: usize = 20_000;

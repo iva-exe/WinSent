@@ -1607,6 +1607,10 @@ fn delete_target(raw: &str, mista: &Mista) -> Result<String, String> {
     }
     // ČERSTVÁ kontrola existence (SPEC 17.3) — UI mohlo ukazovat
     // starý stav.
+    // Odkaz v cestě by jinak poslal dotaz na existenci až na síť.
+    if !win_sys::fspath::je_mistni_cesta(p) {
+        return Err(format!("cesta nevede na místní disk: {p}"));
+    }
     if !std::path::Path::new(p).exists() {
         return Err(format!("už neexistuje: {p}"));
     }

@@ -115,6 +115,10 @@ impl Uloziste {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
             Err(e) => return Err(e),
         };
+        // Starší verze ukládaly příkazy i s hesly; příští zápis je přepíše.
+        for p in zaznamy.iter_mut().flat_map(|z| &mut z.prikazy) {
+            *p = super::tajne::skryj(p);
+        }
         // Co „běží“ z minula, skončilo s WinSentem (job procesy zabil).
         for z in zaznamy.iter_mut().filter(|z| z.vysledek == "bezi") {
             z.vysledek = "preruseno".into();
@@ -244,7 +248,12 @@ impl Uloziste {
         }
         let b = std::fs::read(soubor(&self.dir, id))
             .map_err(|_| "Výpis už není uložený — uvolnil místo novějším".to_string())?;
-        Ok(String::from_utf8_lossy(&b).lines().filter_map(cti_radek).collect())
+        let mut radky: Vec<RadekVypisu> =
+            String::from_utf8_lossy(&b).lines().filter_map(cti_radek).collect();
+        for r in radky.iter_mut().filter(|r| r.stream == "cmd") {
+            r.line = super::tajne::skryj(&r.line);
+        }
+        Ok(radky)
     }
 }
 

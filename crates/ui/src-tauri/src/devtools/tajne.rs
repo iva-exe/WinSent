@@ -48,6 +48,12 @@ pub static TAJNE_VOLBA: LazyLock<Regex> = LazyLock::new(|| {
         r#"(?i)((?:^|[\s"'])(?:--?|/){TAJNE}[=:])("(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+)"#
     ))
 });
+// `set "NAZEV=hodnota s mezerou"` — uvozovky jsou kolem celého přiřazení.
+pub static TAJNE_SET: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r#"(?i)("{TAJNE}=)[^"\r\n]+"#)));
+// Přiřazení v příkazu: hodnota sahá až k mezeře, i s čárkou.
+static TAJNE_PRIRAZENI: LazyLock<Regex> =
+    LazyLock::new(|| re(&format!(r#"(?i)((?:^|\s){TAJNE}=)[^\s"'&]+"#)));
 vzor!(NET_USE, r"(?i)(\bnet1?(?:\.exe)?\W{1,3}(?:use|user)\s)[^\n]*");
 vzor!(NOSIC, r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/._~=-]{8,}");
 vzor!(
@@ -57,7 +63,8 @@ vzor!(
 vzor!(DLOUHY_KLIC, r"[A-Za-z0-9+/=_]{40,}");
 
 // Jen pro příkazy z konzole: můstek adresy zkracuje celé.
-vzor!(UDAJE_V_URL, r#"(?i)(\b[a-z][a-z0-9+.-]*://)([^/\s@"']+)@"#);
+// Heslo smí obsahovat i „@“, platí až ten poslední před lomítkem.
+vzor!(UDAJE_V_URL, r#"(?i)(\b[a-z][a-z0-9+.-]*://)([^/\s"'?#]+)@"#);
 // Tajná hodnota bez pomlček a rovnítka: podle příkazu, který ji čeká.
 static HOLA: LazyLock<Regex> = LazyLock::new(|| {
     re(&format!(
@@ -79,6 +86,8 @@ pub fn skryj(prikaz: &str) -> String {
     let s = NET_USE.replace_all(&s, "${1}<skryto>");
     let s = KLICE.replace_all(&s, "<skryto>");
     let s = NOSIC.replace_all(&s, "$1 <skryto>");
+    let s = TAJNE_SET.replace_all(&s, "${1}<skryto>");
+    let s = TAJNE_PRIRAZENI.replace_all(&s, "${1}<skryto>");
     let s = TAJNE_VOLBA.replace_all(&s, "${1}<skryto>");
     let s = TAJNE_ROVNA.replace_all(&s, "${1}<skryto>");
     let s = TAJNE_PREP.replace_all(&s, "${1}<skryto>");
@@ -147,6 +156,9 @@ mod tests {
             ("npm publish --token Tajne123 --tag beta", "npm publish --token <skryto> --tag beta"),
             ("x --password=\"Moje Tajne123\" -v", "x --password=<skryto> -v"),
             ("set API_KEY=Tajne123&& npm test", "set API_KEY=<skryto>&& npm test"),
+            ("set \"DB_PASSWORD=Taj ne 123\"&& npm t", "set \"DB_PASSWORD=<skryto>\"&& npm t"),
+            ("docker run -e MYSQL_ROOT_PASSWORD=Tajne,123 mysql", "docker run -e MYSQL_ROOT_PASSWORD=<skryto> mysql"),
+            ("git clone https://jan:Taj@ne123@h.cz/a", "git clone https://<skryto>@h.cz/a"),
             ("setx DB_PASSWORD Tajne123 /m", "setx DB_PASSWORD <skryto> /m"),
             ("npm config set //reg.example.com/:_authToken Tajne123", "npm config set //reg.example.com/:_authToken <skryto>"),
             ("git config --global user.password Tajne123", "git config --global user.password <skryto>"),

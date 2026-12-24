@@ -138,9 +138,12 @@ fn mistni(path: &str, zanoreni: u32) -> bool {
     }
     let koren = wide(&p[..3]);
     // SAFETY: NUL-ukončený vstup.
-    // 2 = vyměnitelný, 3 = pevný; síťový (4) ani neznámý ne.
-    if !matches!(unsafe { GetDriveTypeW(PCWSTR(koren.as_ptr())) }, 2 | 3) {
-        return false;
+    // 2 = vyměnitelný, 3 = pevný; síťový (4) ani neznámý ne. 1 = takový
+    // disk teď není: nevede nikam a volající zjistí, že cesta neexistuje.
+    match unsafe { GetDriveTypeW(PCWSTR(koren.as_ptr())) } {
+        2 | 3 => {}
+        1 => return true,
+        _ => return false,
     }
     let mut cur = p[..2].to_string();
     let casti: Vec<&str> = p[3..].split('\\').filter(|c| !c.is_empty()).collect();
@@ -180,6 +183,57 @@ fn mistni(path: &str, zanoreni: u32) -> bool {
         return mistni(&cil, zanoreni + 1);
     }
     true
+}
+
+/// Smaže složku, ve které nejsou žádné soubory, i s prázdnými
+/// podsložkami. Mazaná složka se drží otevřená a musí ležet přesně na
+/// zadané cestě: kdo by mezi kontrolou a smazáním vyměnil některou část
+/// cesty za odkaz, dostane chybu, ne smazání cizí složky pod SYSTEM.
+/// Neprázdnou složku Windows odmítnou samy.
+pub fn smaz_prazdnou_slozku(cesta: &str) -> std::io::Result<()> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows::Win32::Foundation::HANDLE;
+    use windows::Win32::Storage::FileSystem::{
+        FileDispositionInfo, GetFinalPathNameByHandleW, SetFileInformationByHandle,
+        FILE_DISPOSITION_INFO, GETFINALPATHNAMEBYHANDLE_FLAGS,
+    };
+    for e in std::fs::read_dir(cesta)? {
+        let e = e?;
+        // Odkaz (junction) není `is_dir` — nesleduje se a složka zůstane.
+        if e.file_type()?.is_dir() {
+            smaz_prazdnou_slozku(&e.path().to_string_lossy())?;
+        }
+    }
+    // DELETE | FILE_READ_ATTRIBUTES; BACKUP_SEMANTICS | OPEN_REPARSE_POINT.
+    let f = std::fs::OpenOptions::new()
+        .access_mode(0x0001_0000 | 0x80)
+        .custom_flags(0x0200_0000 | 0x0020_0000)
+        .open(cesta)?;
+    let atributy = f.metadata()?.file_attributes();
+    let h = HANDLE(f.as_raw_handle());
+    let mut buf = vec![0u16; 32_768];
+    // SAFETY: handle patří otevřenému `f`, buffer je lokální.
+    let n = unsafe { GetFinalPathNameByHandleW(h, &mut buf, GETFINALPATHNAMEBYHANDLE_FLAGS(0)) };
+    let skutecna = String::from_utf16_lossy(&buf[..(n as usize).min(buf.len())]);
+    let holy = |c: &str| c.trim_start_matches(r"\\?\").trim_end_matches('\\').to_lowercase();
+    if n == 0
+        || atributy & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0
+        || holy(&skutecna) != holy(cesta)
+    {
+        return Err(std::io::Error::other("složka leží jinde, než vede cesta"));
+    }
+    let info = FILE_DISPOSITION_INFO { DeleteFile: true.into() };
+    // SAFETY: totéž; velikost odpovídá struktuře.
+    unsafe {
+        SetFileInformationByHandle(
+            h,
+            FileDispositionInfo,
+            (&info as *const FILE_DISPOSITION_INFO).cast(),
+            std::mem::size_of::<FILE_DISPOSITION_INFO>() as u32,
+        )
+    }
+    .map_err(|e| std::io::Error::other(e.message()))
 }
 
 /// Co leží na jednom místě cesty.
@@ -252,6 +306,46 @@ mod tests {
         ] {
             assert!(!spolecna_slozka(p), "{p} patří programu");
         }
+    }
+
+    // Odpojený disk není síť: program z něj jde uklidit z registru.
+    #[test]
+    fn chybejici_disk_je_mistni() {
+        let volne = (b'D'..=b'Z').map(char::from).find(|l| {
+            let k = wide(&format!(r"{l}:\"));
+            // SAFETY: NUL-ukončený vstup.
+            1 == unsafe { GetDriveTypeW(PCWSTR(k.as_ptr())) }
+        });
+        if let Some(l) = volne {
+            assert!(je_mistni_cesta(&format!(r"{l}:\Hry\Neco")));
+        }
+    }
+
+    #[test]
+    fn maze_se_jen_prazdna_a_jen_na_sve_ceste() {
+        let d = std::env::temp_dir().join(format!("winsent-prazdna-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(d.join(r"prava\obsah\a\b")).unwrap();
+        let d = std::path::PathBuf::from(full_long_path(&d.to_string_lossy()).unwrap());
+        let cesta = |c: &str| d.join(c).to_string_lossy().into_owned();
+        let ok = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", &cesta("odkaz"), &cesta("prava")])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            // Podstrčený odkaz v cestě i odkaz sám.
+            assert!(smaz_prazdnou_slozku(&cesta(r"odkaz\obsah\a\b")).is_err());
+            assert!(smaz_prazdnou_slozku(&cesta("odkaz")).is_err());
+            assert!(d.join(r"prava\obsah\a\b").exists());
+            let _ = std::fs::remove_dir(d.join("odkaz"));
+        }
+        std::fs::write(d.join(r"prava\soubor"), b"x").unwrap();
+        assert!(smaz_prazdnou_slozku(&cesta("prava")).is_err());
+        assert!(d.join(r"prava\soubor").exists());
+        std::fs::create_dir_all(d.join(r"prazdna\x\y")).unwrap();
+        smaz_prazdnou_slozku(&cesta("prazdna")).unwrap();
+        assert!(!d.join("prazdna").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     // Na síťovou cestu se služba nesmí ani zeptat; test proto zkouší jen

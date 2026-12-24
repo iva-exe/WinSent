@@ -522,6 +522,27 @@ fn pong(verze: u32, started: Instant) -> Response {
     }
 }
 
+/// Z mapy souborů programu vyřadí cesty v profilech, kam klient nesmí.
+fn jen_viditelne(rows: &mut Vec<core_types::proc::AppPathRow>, klient: &ipc::server::ClientInfo) {
+    let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
+    rows.retain(|r| r.role == "registry" || profily.smi(&r.path));
+}
+
+/// Leží všechny mazané soubory mimo cizí profily? Bere i krátký tvar
+/// (`C:\USERS~1\…`), pokud soubor existuje.
+fn smi_na_soubory(action: &core_types::action::Action, klient: &ipc::server::ClientInfo) -> bool {
+    let core_types::action::Action::DeleteFiles { paths } = action else {
+        return true;
+    };
+    let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
+    paths.iter().all(|p| {
+        let p = p.trim();
+        profily.smi(p)
+            && (!win_sys::fspath::je_mistni_cesta(p)
+                || win_sys::fspath::full_long_path(p).is_none_or(|c| profily.smi(&c)))
+    })
+}
+
 /// Složka, ve které databáze leží nebo naposledy ležela.
 fn slozka_db(db: &std::path::Path) -> &std::path::Path {
     db.parent().unwrap_or(db)
@@ -2021,7 +2042,10 @@ pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
             Request::QueryAppMap { identity_key } => {
                 let conn = read_conn.lock().expect("read conn lock poisoned");
                 match store::apps::app_map(&conn, &identity_key) {
-                    Ok(rows) => Response::AppMap(rows),
+                    Ok(mut rows) => {
+                        jen_viditelne(&mut rows, klient);
+                        Response::AppMap(rows)
+                    }
                     Err(e) => Response::Error {
                         message: format!("čtení mapy souborů selhalo: {e}"),
                     },
@@ -2038,6 +2062,7 @@ pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
                 };
                 match map {
                     Ok(mut rows) => {
+                        jen_viditelne(&mut rows, klient);
                         let now = unix_now();
                         for p in rows.iter_mut() {
                             if p.role == "registry" {
@@ -2460,7 +2485,15 @@ pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
             }
             // Kdo drží soubory (v8, SPEC 18.1) — čistě čtecí dotaz na
             // Restart Manager; nic se neukončuje.
-            Request::QueryHolders { paths } => match win_sys::rm::holders(&paths) {
+            Request::QueryHolders { paths } => match win_sys::rm::holders(&{
+                // Restart Manager cestu otevře pod SYSTEM: na síť ani do
+                // cizího profilu nesmí.
+                let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
+                let mut paths = paths;
+                paths.truncate(256);
+                paths.retain(|p| win_sys::fspath::je_mistni_cesta(p) && profily.smi(p));
+                paths
+            }) {
                 Ok(hs) => Response::Holders(
                     hs.into_iter()
                         .map(|h| core_types::proc::HolderRow {
@@ -2483,7 +2516,8 @@ pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
                     store::apps::app_map(&conn, &identity_key)
                 };
                 match map {
-                    Ok(rows) => {
+                    Ok(mut rows) => {
+                        jen_viditelne(&mut rows, klient);
                         let paths: Vec<String> = rows.into_iter().map(|p| p.path).collect();
                         Response::Leftovers(actor_app::leftovers(&paths))
                     }
@@ -2523,7 +2557,13 @@ pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
                 ok,
                 recycled,
                 detail,
-            } => Response::ActionResult(orch.report_delete(audit_id, ok, recycled, &detail)),
+            } => Response::ActionResult(orch.report_delete(
+                klient.sid().as_deref(),
+                audit_id,
+                ok,
+                recycled,
+                &detail,
+            )),
             // Stav auto-úklidu (v4E) — progres indexace + výsledek.
             Request::QueryCleanup => {
                 let (indexing, running, report) = {
@@ -2546,6 +2586,12 @@ pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
             // nic se nespustí bez Verdict::Allow z validate/.
             Request::ToggleAction { action } => {
                 Response::ActionResult(orch.toggle(klient.sid().as_deref(), action))
+            }
+            // Jestli soubor v cizím profilu je, se z odpovědi nepozná.
+            Request::PlanAction { action: action @ core_types::action::Action::DeleteFiles { .. } }
+                if !smi_na_soubory(&action, klient) =>
+            {
+                Response::ActionResult(orch.zamitni(&action, "do cizího profilu Windows tenhle účet nepustí"))
             }
             Request::PlanAction { action } => match orch.plan(klient.sid().as_deref(), action) {
                 Ok(plan) => Response::PlanReady(plan),
@@ -2698,7 +2744,18 @@ pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
             Request::QueryAudit { limit } => {
                 let conn = read_conn.lock().expect("read conn lock poisoned");
                 match store::audit::recent(&conn, limit.min(500)) {
-                    Ok(rows) => Response::Audit(rows),
+                    Ok(mut rows) => {
+                        // Jména smazaných souborů patří jejich majiteli.
+                        let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
+                        for r in rows.iter_mut().filter(|r| r.action == "delete") {
+                            if !profily.smi(&r.target) {
+                                r.target = "soubor jiného účtu".into();
+                                r.deny_reason = None;
+                                r.reversible = None;
+                            }
+                        }
+                        Response::Audit(rows)
+                    }
                     Err(e) => Response::Error {
                         message: format!("čtení auditu selhalo: {e}"),
                     },

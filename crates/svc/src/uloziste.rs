@@ -64,6 +64,12 @@ pub fn cilova_slozka(
         return Ok(ted.to_path_buf());
     }
     let p = crate::config::validate_db_dir(prani, pevny)?;
+    // Historie už tam leží (starší verze ji dávala rovnou do zvolené
+    // složky, nebo disk změnil písmeno) a jinde není: použije se.
+    let ma = |s: &Path| s.join(store::DB_FILE).exists();
+    if ma(&p) && !ma(&p.join(PODSLOZKA)) && !ma(ted) {
+        return Ok(p);
+    }
     let nase = p
         .file_name()
         .is_some_and(|j| j.eq_ignore_ascii_case(PODSLOZKA))
@@ -81,6 +87,11 @@ fn prazdna(p: &Path) -> bool {
 
 /// Založí zamčenou podsložku pro nové umístění.
 pub fn priprav_slozku(p: &Path) -> std::io::Result<()> {
+    // Složka, kde databáze už je, může patřit uživateli i s jinými
+    // soubory. Co z ní zamknout, rozhodne `zamkni_misto`.
+    if p.join(store::DB_FILE).exists() {
+        return Ok(());
+    }
     if let Some(rodic) = p.parent() {
         std::fs::create_dir_all(rodic)?;
     }
@@ -145,7 +156,9 @@ pub fn otevri(z: &Zadani) -> Result<Otevrena, String> {
     let ted_db = ted.join(store::DB_FILE);
 
     let slozka = if z.opustit && ma_cil && !(z.dostupny)(ted) {
-        duvod = format!("Disk s původní databází není připojený, historie zůstala v {}.", ted.display());
+        if !cil.join(store::DB_FILE).exists() {
+            duvod = format!("Disk s původní databází není připojený, historie zůstala v {}.", ted.display());
+        }
         nova_slozka(z, &cil).map_err(|e| format!("{}: {e}", cil.display()))?;
         cil
     } else {
@@ -222,7 +235,32 @@ pub fn otevri(z: &Zadani) -> Result<Otevrena, String> {
     };
     // Otevřením vznikly `-wal` a `-shm` s právy složky.
     zamkni_misto(z, &slozka);
+    if duvod.is_empty() {
+        if let Some((odkaz, cil)) = odlozeny_odkaz(&slozka) {
+            duvod = format!(
+                "Databáze ležela přes odkaz do {}. Odkazy Winsent z bezpečnostních důvodů nesleduje, \
+                 starší historie zůstala tam. Až ji nebudeš potřebovat, smaž odkaz {}.",
+                cil.display(),
+                odkaz.display()
+            );
+        }
+    }
     Ok(Otevrena { conn, cesta, duvod })
+}
+
+/// Odkaz, který při zamykání šel stranou: místo složky s databází, nebo
+/// místo ní samé. Vrací ho i s cílem; na cíl se nesahá.
+fn odlozeny_odkaz(slozka: &Path) -> Option<(PathBuf, PathBuf)> {
+    let najdi = |kde: &Path, jmeno: &str| {
+        let predpona = format!("{jmeno}.{}-", zamek::STRANOU).to_lowercase();
+        std::fs::read_dir(kde).ok()?.flatten().find_map(|e| {
+            let sedi = e.file_name().to_string_lossy().to_lowercase().starts_with(&predpona);
+            let cil = sedi.then(|| std::fs::read_link(e.path()).ok()).flatten()?;
+            Some((e.path(), cil))
+        })
+    };
+    najdi(slozka, store::DB_FILE)
+        .or_else(|| najdi(slozka.parent()?, &slozka.file_name()?.to_string_lossy()))
 }
 
 fn nova_slozka(z: &Zadani, p: &Path) -> std::io::Result<()> {
@@ -376,6 +414,54 @@ mod tests {
         assert_eq!(o.cesta, vychozi.join(store::DB_FILE));
         assert!(o.duvod.contains("historie zůstala"));
         drop(o);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // Historie v umístění ze starší verze se najde, i když se ztratila
+    // stopa nebo disk změnil písmeno — a nezaloží se vedle prázdná.
+    #[test]
+    fn historie_ve_zvolene_slozce_se_pouzije() {
+        let d = temp("nalezena");
+        let (vychozi, data) = (d.join("vychozi"), d.join("Data"));
+        zapis(&data);
+        let prani = data.to_string_lossy().into_owned();
+        let o = otevri(&zadani(&vychozi, &vychozi, &prani)).ok().expect("bez stopy");
+        assert_eq!(o.cesta, data.join(store::DB_FILE));
+        assert_eq!((znacka(&o).as_deref(), o.duvod.as_str()), (Some("moje"), ""));
+        drop(o);
+        let pryc = d.join("pryc");
+        let mut z = zadani(&vychozi, &pryc, &prani);
+        z.dostupny = &|p| !p.ends_with("pryc");
+        z.opustit = true;
+        let o = otevri(&z).ok().expect("jiné písmeno");
+        assert_eq!((znacka(&o).as_deref(), o.duvod.as_str()), (Some("moje"), ""));
+        drop(o);
+        // Má-li historii i současné místo, stěhuje se jako dřív.
+        zapis(&vychozi);
+        assert_eq!(cilova_slozka(&prani, &vychozi, &vychozi, &|_| true).unwrap(), data.join(PODSLOZKA));
+        // Cizí soubory vedle databáze se nezamykají.
+        assert!(priprav_slozku(&data).is_ok() && !zamek::je_zamcena(&data));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    // Složka přes odkaz jde stranou; proč je historie prázdná, se řekne.
+    #[test]
+    fn odlozeny_odkaz_se_ohlasi() {
+        let d = temp("odkaz");
+        let (vychozi, cil) = (d.join("vychozi"), d.join("cil"));
+        std::fs::create_dir_all(&cil).unwrap();
+        let odkaz = d.join(format!("vychozi.{}-1", zamek::STRANOU));
+        let ok = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&odkaz, &cil])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        let o = otevri(&zadani(&vychozi, &vychozi, "")).ok().unwrap();
+        if ok {
+            assert!(o.duvod.contains("cil") && o.duvod.contains("odlozeno-1"), "{}", o.duvod);
+        }
+        drop(o);
+        let _ = std::fs::remove_dir(&odkaz);
         let _ = std::fs::remove_dir_all(&d);
     }
 
