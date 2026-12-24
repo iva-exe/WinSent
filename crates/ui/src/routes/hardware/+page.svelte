@@ -24,6 +24,7 @@
 	import { CATEGORIES, categoryOf, hasVidPid } from '$lib/devcategory.js';
 	import { mergeSame } from '$lib/mergesame.js';
 	import { tempTrida, colorForLoad, opotrebeniTrida } from '$lib/barvy.js';
+	import { druhTeploty, stavDisku } from '$lib/smart.js';
 	import CategoryNav from '$lib/CategoryNav.svelte';
 	import {
 		AudioLines,
@@ -233,9 +234,9 @@
 			// Nadpis bývá model, ale když ne, spojí se s ním typ disku.
 			return spolecne(r.disk.model || `Disk ${r.disk.index}`, [r.disk.model, 'disk'], '', [
 				{
-					label: 'Ukázat ve Files',
+					label: 'Zdraví disku',
 					icon: 'disk',
-					run: () => goto('/files')
+					run: () => goto(`/files?disk=${r.disk.index}`)
 				}
 			]);
 		}
@@ -777,26 +778,28 @@
 								{#if r.disk.used_pct != null}
 									<div><dt>Opotřebení</dt><dd>{r.disk.used_pct} %</dd></div>
 								{/if}
-								{#if r.disk.temp_c == null && r.disk.used_pct == null}
+								{#if r.disk.duvody.length || r.disk.bez_smart}
 									<div class="wide">
 										<dt>Zdraví</dt>
-										<dd class="dim">SMART přes NVMe umí jen novější disky; tenhle ho nedává</dd>
+										<dd class:dim={!r.disk.duvody.length}>{r.disk.duvody.join(', ') || r.disk.bez_smart}</dd>
 									</div>
 								{/if}
 							</dl>
 						</div>
 						<div class="side">
 							{#if r.disk.temp_c != null}
-								<span class="metric small {tempTrida(r.disk.temp_c, 'disk')}"
+								<span class="metric small {tempTrida(r.disk.temp_c, druhTeploty(r.disk))}"
 									>{r.disk.temp_c}<small>°C</small></span
 								>
 							{/if}
-							{#if r.disk.critical}
-								<span class="pill bad">SMART hlásí problém</span>
+							{#if r.disk.stav > 1}
+								<span class="pill {opotrebeniTrida(r.disk)}">{stavDisku(r.disk).text}</span>
 							{:else if r.disk.used_pct != null}
 								<span class="pill {opotrebeniTrida(r.disk)}"
 									>opotřebení {r.disk.used_pct} %</span
 								>
+							{:else if r.disk.stav === 1}
+								<span class="pill quiet">v pořádku</span>
 							{:else}
 								<span class="pill dim">zdraví nehlásí</span>
 							{/if}

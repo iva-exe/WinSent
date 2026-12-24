@@ -23,8 +23,9 @@ pub struct Volume {
 /// IOCTL_VOLUME_GET_VOLUME_DISK_EXTENTS.
 const IOCTL_GET_EXTENTS: u32 = 0x0056_0000;
 
-/// Fyzický disk pod svazkem (první extent — spanned svazky jsou vzácné).
-fn disk_of(letter: char) -> Option<u32> {
+/// Fyzický disk pod svazkem a kde na něm svazek začíná (první extent —
+/// svazky přes víc disků jsou vzácné).
+fn misto(letter: char) -> Option<(u32, u64)> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::Foundation::CloseHandle;
     use windows::Win32::Storage::FileSystem::{
@@ -64,8 +65,27 @@ fn disk_of(letter: char) -> Option<u32> {
         let _ = CloseHandle(h);
         ok.ok()?;
         let n = u32::from_le_bytes(buf[0..4].try_into().ok()?);
-        (n >= 1).then(|| u32::from_le_bytes(buf[8..12].try_into().unwrap_or_default()))
+        (n >= 1).then(|| {
+            (
+                u32::from_le_bytes(buf[8..12].try_into().unwrap_or_default()),
+                u64::from_le_bytes(buf[16..24].try_into().unwrap_or_default()),
+            )
+        })
     }
+}
+
+/// Kde svazky leží: (písmeno, disk, začátek v bajtech). Na souborový
+/// systém se neptá, takže nebudí spící disk.
+pub(crate) fn umisteni() -> Vec<(char, u32, u64)> {
+    // SAFETY: čisté čtení bitové masky.
+    let maska = unsafe { GetLogicalDrives() };
+    (0..26u8)
+        .filter(|i| maska & (1 << i) != 0)
+        .filter_map(|i| {
+            let l = (b'A' + i) as char;
+            misto(l).map(|(d, o)| (l, d, o))
+        })
+        .collect()
 }
 
 /// Vyjmenuje připojené svazky (bez CD/RAM disků).
@@ -117,7 +137,7 @@ pub fn volumes() -> Vec<Volume> {
                 total_bytes: total,
                 free_bytes: free,
                 fixed: dtype == 3,
-                disk_index: disk_of(letter),
+                disk_index: misto(letter).map(|m| m.0),
             });
         }
     }

@@ -152,6 +152,36 @@ pub fn disk_history(
     rows.collect()
 }
 
+/// Přečteno a zapsáno po dnech: `(půlnoc, disk, čtení, zápis)` v bajtech.
+///
+/// Skládá se z rychlostí, které kaskáda drží tak jako tak; vzorek platí
+/// po dobu svého kbelíku, takže minuta, ve které služba naběhla, vyjde
+/// o něco větší — údaj je přibližný. Den je místní (`posun_s` = náskok před UTC).
+pub fn disk_dny(
+    conn: &Connection,
+    from: i64,
+    posun_s: i64,
+) -> Result<Vec<(i64, u32, u64, u64)>, rusqlite::Error> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT (ts + ?2) / 86400 AS den, disk, SUM(r_bps * k), SUM(w_bps * k) FROM (
+             SELECT ts, disk, r_bps, w_bps, 1 AS k FROM disk_1s WHERE ts >= ?1
+             UNION ALL
+             SELECT ts, disk, r_bps, w_bps, 10 FROM disk_10s WHERE ts >= ?1
+             UNION ALL
+             SELECT ts, disk, r_bps, w_bps, 60 FROM disk_1m WHERE ts >= ?1)
+         GROUP BY den, disk ORDER BY den, disk",
+    )?;
+    let rows = stmt.query_map(params![from, posun_s], |r| {
+        Ok((
+            r.get::<_, i64>(0)? * 86400 - posun_s,
+            r.get::<_, i64>(1)? as u32,
+            r.get::<_, Option<i64>>(2)?.unwrap_or(0).max(0) as u64,
+            r.get::<_, Option<i64>>(3)?.unwrap_or(0).max(0) as u64,
+        ))
+    })?;
+    rows.collect()
+}
+
 /// Systémové body v rozsahu [from, to] (unix s, včetně). Čte napříč
 /// retenční kaskádou (1s → 10s → 1m) — úrovně se nepřekrývají (retence
 /// maže po agregaci), takže UNION ALL stačí; body jen řídnou s věkem.
@@ -258,6 +288,27 @@ mod tests {
 
     // Zámek grafu starší než hodina: 1s tabulky už jsou pryč, detail se
     // musí najít v agregátech — jinak UI ukázalo živé disky a GPU.
+    #[test]
+    fn disk_po_dnech_scita_celou_kaskadu() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::migrations::run(&conn).unwrap();
+        // Den 100 v místním čase (+1 h) začíná v 100*86400 - 3600 UTC.
+        let den = 100 * 86400 - 3600;
+        for (tabulka, ts, r, w) in [
+            ("disk_1m", den, 10, 1),
+            ("disk_10s", den + 600, 5, 2),
+            ("disk_1s", den + 86399, 7, 3),
+            ("disk_1s", den + 86400, 1, 1),
+        ] {
+            conn.execute(&format!("INSERT INTO {tabulka} (ts, disk, r_bps, w_bps) VALUES (?1, 0, ?2, ?3)"), params![ts, r, w])
+                .unwrap();
+        }
+        assert_eq!(
+            disk_dny(&conn, den, 3600).unwrap(),
+            vec![(den, 0, 600 + 50 + 7, 60 + 20 + 3), (den + 86400, 0, 1, 1)]
+        );
+    }
+
     #[test]
     fn detail_najde_i_agregat() {
         let conn = Connection::open_in_memory().unwrap();

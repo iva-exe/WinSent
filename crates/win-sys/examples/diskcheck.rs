@@ -11,15 +11,28 @@ fn main() {
         println!("OK: žádný fyzický disk k otevření (nic k ověření)");
         return;
     }
+    let mut ctecka = win_sys::smart::Ctecka::default();
+    let t = std::time::Instant::now();
+    let zdravi = ctecka.kolo(1);
+    let prvni = t.elapsed();
+    let t = std::time::Instant::now();
+    ctecka.kolo(2);
+    println!("  kolo: první {prvni:?}, další {:?}", t.elapsed());
     let mut bad = 0;
     for d in &disks {
-        let h = win_sys::smart::nvme_health(d.index);
+        let h = zdravi.iter().find(|h| h.index == d.index);
         println!(
             "  disk {} model={:?} smart={}",
             d.index,
             d.model,
-            if h.is_some() { "ano" } else { "ne" }
+            if h.is_some_and(|h| h.zmereno_ts.is_some()) { "ano" } else { "ne" }
         );
+        if let Some(h) = h {
+            // Sériové číslo se nevypisuje, jen jestli se přečetlo.
+            let mut h = h.clone();
+            h.seriove = format!("({} znaků)", h.seriove.len());
+            println!("  {h:?}");
+        }
         // Model složený z jediného slova jako „NVMe" nebo prázdný
         // znamená, že se přečetl špatný kus deskriptoru.
         let m = d.model.trim();

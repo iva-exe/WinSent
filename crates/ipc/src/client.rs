@@ -818,6 +818,18 @@ pub fn query_teploty(
     }
 }
 
+/// Přečteno a zapsáno po dnech; viz [`Response::DiskDny`].
+pub fn query_disk_dny(from: i64, posun_s: i64) -> Result<Vec<(i64, u32, u64, u64)>, Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryDiskDny { from, posun_s })? {
+        Response::DiskDny(dny) => Ok(dny),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
 /// Provoz aplikace po 10 s: (odkdy se zapisuje, body).
 #[allow(clippy::type_complexity)]
 pub fn query_net_history(identity_key: String, from: i64, to: i64) -> Result<(i64, Vec<(i64, u64, u64)>), Error> {

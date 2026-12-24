@@ -98,7 +98,7 @@ pub fn open_disks() -> Vec<Disk> {
             )
         };
         let Ok(handle) = handle else { continue };
-        let model = query_model(handle, index).unwrap_or_else(|| format!("Disk {index}"));
+        let model = model(handle, index);
         disks.push(Disk {
             index,
             model,
@@ -143,6 +143,10 @@ pub fn counters(disk: &Disk) -> Result<DiskCounters, Error> {
 /// Model disku: Vendor+Product ze StorageDeviceProperty; NVMe disky
 /// tam často nic nedají → fallback na registry
 /// `SYSTEM\CurrentControlSet\Services\disk\Enum` (Prod_… segment).
+pub(crate) fn model(handle: HANDLE, index: u32) -> String {
+    query_model(handle, index).unwrap_or_else(|| format!("Disk {index}"))
+}
+
 fn query_model(handle: HANDLE, index: u32) -> Option<String> {
     let from_ioctl = query_model_ioctl(handle);
     if from_ioctl.is_some() {

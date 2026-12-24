@@ -803,11 +803,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     // Úklidová analýza (v4E): auto-indexace všech NTFS svazků na pozadí
     // + duplicity/0B/junk. Stav sdílený s IPC (progres do UI).
     doplnit_prehled(&db_path, Arc::clone(&stop), Arc::clone(&live), prehled_tx);
-    merit_teploty_disku(
-        statics.disks.iter().map(|d| d.index).collect(),
-        Arc::clone(&stop),
-        teploty_tx,
-    );
+    merit_disky(Arc::clone(&stop), teploty_tx);
     let cleanup: CleanupShared = Arc::new(std::sync::Mutex::new(CleanupState::default()));
     let cleanup_ipc = Arc::clone(&cleanup);
     let fs_indexes_auto = Arc::clone(&fs_indexes);
@@ -1544,6 +1540,15 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     },
                 }
             }
+            Request::QueryDiskDny { from, posun_s } => {
+                let conn = read_conn.lock().expect("read conn lock poisoned");
+                match store::history::disk_dny(&conn, from, posun_s) {
+                    Ok(dny) => Response::DiskDny(dny),
+                    Err(e) => Response::Error {
+                        message: format!("čtení historie selhalo: {e}"),
+                    },
+                }
+            }
             Request::QueryCoreHistory { from, to } => {
                 let conn = read_conn.lock().expect("read conn lock poisoned");
                 match store::history::core_history(&conn, from, to) {
@@ -1810,8 +1815,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 scanning: INV_SCANNING.load(Ordering::SeqCst),
                 last_scan_ts: INV_WRITTEN_TS.load(Ordering::SeqCst),
             },
-            // Svazky + zdraví disků (v4C, SPEC 11.1). NVMe health log;
-            // SATA poctivě None (žádná vymyšlená čísla).
+            // Svazky + zdraví disků (v4C, SPEC 11.1).
             Request::QueryVolumes => {
                 let volumes = win_sys::volumes::volumes()
                     .into_iter()
@@ -1825,22 +1829,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         disk_index: v.disk_index,
                     })
                     .collect();
-                let health = statics
-                    .disks
-                    .iter()
-                    .map(|d| {
-                        let h = win_sys::smart::nvme_health(d.index);
-                        core_types::proc::DiskHealthRow {
-                            index: d.index,
-                            model: d.model.clone(),
-                            temp_c: h.map(|x| x.temp_c),
-                            used_pct: h.map(|x| x.used_pct),
-                            spare_pct: h.map(|x| x.spare_pct),
-                            power_on_hours: h.map(|x| x.power_on_hours),
-                            critical: h.map(|x| x.critical_warning),
-                        }
-                    })
-                    .collect();
+                let health = zdravi_disku(&statics);
                 Response::Volumes { volumes, health }
             }
             // Hardwarový přehled (v9, SPEC kap. 15). Tepelná kaskáda
@@ -1866,22 +1855,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             disk_index: v.disk_index,
                         })
                         .collect();
-                    let health = statics
-                        .disks
-                        .iter()
-                        .map(|d| {
-                            let h = win_sys::smart::nvme_health(d.index);
-                            core_types::proc::DiskHealthRow {
-                                index: d.index,
-                                model: d.model.clone(),
-                                temp_c: h.map(|x| x.temp_c),
-                                used_pct: h.map(|x| x.used_pct),
-                                spare_pct: h.map(|x| x.spare_pct),
-                                power_on_hours: h.map(|x| x.power_on_hours),
-                                critical: h.map(|x| x.critical_warning),
-                            }
-                        })
-                        .collect();
+                    let health = zdravi_disku(&statics);
                     let n = statics.logical_cores.max(1) as usize;
                     let rep = collector_hw::report(n, health, volumes, unix_now());
                     *cache = Some((Instant::now(), rep));
@@ -2554,36 +2528,46 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     Ok(())
 }
 
-/// Teploty disků do historie (grafy v Tasks) — jednou za půl minuty na
-/// vlastním vlákně, ať pomalý disk nezdrží sampler. Disk, který teplotu
-/// nehlásí (SATA, USB), se zkouší jen jednou za deset minut.
-fn merit_teploty_disku(
-    disky: Vec<u32>,
-    stop: Arc<AtomicBool>,
-    tx: std::sync::mpsc::SyncSender<crate::incidents::StoreMsg>,
-) {
+/// Zdraví disků, jak ho naposledy přečetlo vlákno „disky". Dotazy z UI
+/// čtou jen tohle: pomalý nebo zaseknutý disk je nezdrží.
+static DISKY: std::sync::Mutex<Vec<core_types::proc::DiskHealthRow>> = std::sync::Mutex::new(Vec::new());
+
+/// Zdraví disků pro odpověď; do prvního přečtení aspoň jejich jména.
+fn zdravi_disku(statics: &core_types::proc::StaticInfo) -> Vec<core_types::proc::DiskHealthRow> {
+    let disky = DISKY.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if !disky.is_empty() {
+        return disky;
+    }
+    statics
+        .disks
+        .iter()
+        .map(|d| core_types::proc::DiskHealthRow {
+            index: d.index,
+            model: d.model.clone(),
+            bez_smart: "ještě se čte".into(),
+            ..Default::default()
+        })
+        .collect()
+}
+
+/// Zdraví a teploty disků jednou za půl minuty na vlastním vlákně, ať
+/// pomalý disk nezdrží sampler. Teploty jdou i do historie (grafy).
+fn merit_disky(stop: Arc<AtomicBool>, tx: std::sync::mpsc::SyncSender<crate::incidents::StoreMsg>) {
     const KROK: Duration = Duration::from_secs(30);
-    const ZNOVU_PO: u32 = 20;
-    let _ = std::thread::Builder::new().name("teploty-disku".into()).spawn(move || {
+    let _ = std::thread::Builder::new().name("disky".into()).spawn(move || {
         let _ = win_sys::threading::set_current_thread_below_normal();
-        let mut nemeri = std::collections::HashSet::new();
-        let mut kolo = 0u32;
+        let mut ctecka = win_sys::smart::Ctecka::default();
         while !stop.load(Ordering::SeqCst) {
-            if kolo % ZNOVU_PO == 0 {
-                nemeri.clear();
-            }
-            kolo = kolo.wrapping_add(1);
-            let mut teploty = Vec::new();
-            for &d in disky.iter().filter(|d| !nemeri.contains(*d)).collect::<Vec<_>>() {
-                match win_sys::smart::nvme_health(d) {
-                    Some(h) => teploty.push((d, h.temp_c)),
-                    None => {
-                        nemeri.insert(d);
-                    }
-                }
-            }
+            let ts = unix_now();
+            let disky = ctecka.kolo(ts);
+            // Jen čerstvé: disk v klidu nebo ve spánku se teď neměřil.
+            let teploty: Vec<_> = disky
+                .iter()
+                .filter(|d| d.zmereno_ts == Some(ts))
+                .filter_map(|d| Some((d.index, d.temp_c?)))
+                .collect();
+            *DISKY.lock().unwrap_or_else(|e| e.into_inner()) = disky;
             if !teploty.is_empty() {
-                let ts = unix_now();
                 let k = store::prehled::Kbelik {
                     ts: ts - ts.rem_euclid(store::prehled::KROK_S),
                     disky: teploty,

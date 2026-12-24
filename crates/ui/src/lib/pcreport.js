@@ -24,6 +24,7 @@ const SEP = '='.repeat(72);
 const SUB = '-'.repeat(72);
 
 import { anycast, jmenoMesta, jmenoZeme, letisteZeJmena, naInternetu } from './mapa.js';
+import { radkyAta, stavDisku, typDisku } from './smart.js';
 
 // ── Skrývání identifikujících údajů ────────────────────────────────
 //
@@ -422,6 +423,25 @@ function parseJson(s) {
 	} catch {
 		return null;
 	}
+}
+
+/// Disk a jeho SMART. Sériové číslo do záznamu nepatří.
+function radekDisku(k) {
+	const tb = (b) => (b == null ? '—' : `${(b / 1e12).toFixed(2)} TB`);
+	const out = [
+		`  disk ${k.index}: ${k.model} (${typDisku(k)}, firmware ${k.firmware || '—'}, ${k.rozhrani || k.sbernice || '—'})`,
+		`    stav: ${stavDisku(k).text}${k.duvody.length ? ` — ${k.duvody.join('; ')}` : ''}${k.bez_smart ? ` — ${k.bez_smart}` : ''}`
+	];
+	if (k.zmereno_ts != null) {
+		out.push(
+			`    teplota ${k.temp_c ?? '—'} °C (mez ${k.temp_mez ?? '—'}, nejvíc ${k.temp_nejvyssi ?? '—'}), opotřebení ${k.used_pct ?? '—'} %, rezerva ${k.spare_pct ?? '—'} %`,
+			`    provoz ${k.power_on_hours ?? '—'} h, zapnutí ${k.zapnuti ?? '—'}, nečekaná vypnutí ${k.nahla_vypnuti ?? '—'}, zapsáno ${tb(k.zapsano)}, přečteno ${tb(k.precteno)}, chyby dat ${k.chyby_dat ?? '—'}`
+		);
+	}
+	for (const a of radkyAta(k)) {
+		out.push(`    ${a.id} ${pad(a.nazev, 28)} ${num(a.hodnota, 4)} ${num(a.nejhorsi, 4)} ${num(a.prah, 4)}  ${a.hex}${a.stav === 'ok' ? '' : '  !'}`);
+	}
+	return out;
 }
 
 function critLabel(k) {
@@ -854,8 +874,7 @@ export function reportText(d) {
 			);
 		}
 		S('Fyzické disky (SMART)');
-		L.push('(SMART se čte z NVMe health logu; u SATA disků ho Winsent zatím');
-		L.push(' nepřečte — pomlčka znamená „nevíme", ne „v pořádku")');
+		L.push('(pomlčka znamená „disk to nehlásí", ne „v pořádku")');
 		L.push('  # model                                    tepl.  opotř.  rezerva  provoz h  kritické');
 		for (const k of h.disks ?? []) {
 			L.push(
@@ -911,7 +930,7 @@ export function reportText(d) {
 	// ── Disky z Files (JEN technika, žádný obsah) ──
 	if (d.volumes) {
 		H('DISKY — KAPACITA A ZDRAVÍ');
-		L.push('(ze sekce Files se do záznamu bere jen tohle; obsah disku ne)');
+		L.push('(ze sekce Disks & Files se do záznamu bere jen tohle; obsah disku ne)');
 		L.push('');
 		for (const v of d.volumes.volumes ?? []) {
 			const used = v.total_bytes ? ((v.total_bytes - v.free_bytes) / v.total_bytes) * 100 : 0;
@@ -921,9 +940,7 @@ export function reportText(d) {
 		}
 		L.push('');
 		for (const k of d.volumes.health ?? []) {
-			L.push(
-				`  disk ${k.index}: ${k.model} — teplota ${k.temp_c ?? '—'} °C, opotřebení ${k.used_pct ?? '—'} %, rezerva ${k.spare_pct ?? '—'} %, provoz ${k.power_on_hours ?? '—'} h${k.critical ? '  KRITICKÉ' : k.critical == null ? '  (SMART nečitelný)' : ''}`
-			);
+			for (const r of radekDisku(k)) L.push(r);
 		}
 	}
 

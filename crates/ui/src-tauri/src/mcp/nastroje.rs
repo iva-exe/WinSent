@@ -997,6 +997,35 @@ fn jmeno_zarizeni(jmeno: &str, trida: &str, popis_tridy: &str, skryt: bool) -> S
     format!("({})", if popis_tridy.is_empty() { trida } else { popis_tridy })
 }
 
+/// Disk a jeho SMART. Sériové číslo je údaj o majiteli (záruka,
+/// registrace), ven jde jen s vypnutou ochranou.
+fn zdravi_disku(m: &Maska, d: &core_types::proc::DiskHealthRow) -> Value {
+    let mut o = json!({
+        "disk": d.index, "model": d.model, "firmware": d.firmware, "velikost_gb": gb(d.velikost),
+        "pripojeni": [&d.sbernice, &d.rozhrani, &d.rozhrani_max], "ssd": d.ssd, "otacky": d.otacky,
+        "stav": match d.stav { 1 => "v pořádku", 2 => "pozor", 3 => "špatný", _ => "neznámý" },
+        "duvody": d.duvody, "spi": d.spi, "zmereno": d.zmereno_ts.map(cas::text),
+        "teplota_c": d.temp_c, "teplota_mez_c": d.temp_mez, "teplota_nejvyssi_c": d.temp_nejvyssi,
+        "opotrebeni_pct": d.used_pct, "rezerva_pct": d.spare_pct, "hodin": d.power_on_hours,
+        "zapnuti": d.zapnuti, "nahla_vypnuti": d.nahla_vypnuti,
+        "zapsano_gb": d.zapsano.map(gb), "precteno_gb": d.precteno.map(gb),
+        "chyby_dat": d.chyby_dat, "kriticke_priznaky": d.critical, "funkce": d.funkce,
+        "oddily": d.oddily.iter().map(|o| json!([o.pismeno, o.druh, gb(o.delka)])).collect::<Vec<_>>(),
+        "smart": tabulka(&["id", "hodnota", "nejhorsi", "prah", "raw"], d.atributy.iter()
+            .map(|a| json!([format!("{:02X}", a.id), a.hodnota, a.nejhorsi, a.prah, a.raw])).collect()),
+    });
+    if let Some(o) = o.as_object_mut() {
+        if !d.bez_smart.is_empty() {
+            o.insert("smart_chybi".into(), json!(d.bez_smart));
+        }
+        if m.je_otevrena() {
+            o.insert("seriove_cislo".into(), json!(d.seriove));
+        }
+        o.retain(|_, v| !v.is_null());
+    }
+    o
+}
+
 fn hardware(m: &Maska, a: &Arg) -> Vysledek {
     let mut chyby = Vec::new();
     let s = nebo(volej(sluzba::query_sys_info), &mut chyby, "sestava");
@@ -1058,8 +1087,7 @@ fn hardware(m: &Maska, a: &Arg) -> Vysledek {
         })),
         "obrazovky": tabulka(&["jmeno", "adapter", "sirka", "vyska", "hz", "hlavni"], crate::display::displays().iter()
             .map(|d| json!([d.monitor, d.adapter, d.width, d.height, d.refresh_hz, d.primary])).collect()),
-        "disky": tabulka(&["disk", "model", "teplota_c", "opotrebeni_pct", "rezerva_pct", "hodin", "kriticke_priznaky"], zdravi.iter()
-            .map(|d| json!([d.index, d.model, d.temp_c, d.used_pct, d.spare_pct, d.power_on_hours, d.critical])).collect()),
+        "disky": zdravi.iter().map(|d| zdravi_disku(m, d)).collect::<Vec<_>>(),
         "svazky": tabulka(&["pismeno", "nazev", "system", "celkem_gb", "volno_gb", "pevny", "disk"], svazky.iter()
             .map(|v| json!([v.letter.to_string(), m.je_otevrena().then_some(&v.label), v.fs, gb(v.total_bytes), gb(v.free_bytes), v.fixed, v.disk_index])).collect()),
         "strankovaci_soubor": h.as_ref().and_then(|h| h.pagefile.as_ref())

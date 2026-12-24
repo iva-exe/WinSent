@@ -9,6 +9,7 @@
 	import { data } from './data.svelte.js';
 	import { doba } from './pomoc.js';
 	import { barvaTeploty } from '$lib/barvy.js';
+	import { druhTeploty } from '$lib/smart.js';
 
 	// Rozměry přicházejí v jednotkách mřížky: šířka ve sloupcích,
 	// výška v řádcích (řádek je nízký, viz registr.js). Obsah se podle
@@ -32,7 +33,7 @@
 		const gpu = data.system?.gpu?.temp_c;
 		if (gpu != null) out.push({ co: 'Grafika', c: gpu, zdroj: 'ovladač GPU', druh: 'gpu' });
 		for (const d of data.volumes?.health ?? []) {
-			if (d.temp_c != null) out.push({ co: d.model, c: d.temp_c, zdroj: 'SMART', druh: 'disk' });
+			if (d.temp_c != null) out.push({ co: d.model, c: d.temp_c, zdroj: 'SMART', druh: druhTeploty(d) });
 		}
 		return out;
 	});

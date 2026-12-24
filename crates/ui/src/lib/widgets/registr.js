@@ -130,11 +130,11 @@ const SEZNAM = [
 	w('baterie', 'Baterie', 'Hardware', '/hardware', Battery, 'stav a opotřebení, jen na notebooku', KartyHardware, ['hardware'], [1, 2]),
 	w('ovladace', 'Ovladače', 'Drivers', '/drivers', BrainCircuit, 'kolik jich je zvenčí a kolik hlásí problém', KartyHardware, ['drivers'], [2, 2]),
 
-	// -- Files / disk -------------------------------------------------
-	w('svazky', 'Obsazenost disků', 'Files', '/files', HardDrive, 'kolik místa zbývá na každém svazku', KartyDisk, ['volumes'], [2, 3]),
-	w('smart', 'Zdraví disků', 'Files', '/files', Gauge, 'opotřebení a odsloužené hodiny', KartyDisk, ['volumes'], [2, 2]),
-	w('velke', 'Co zabírá místo', 'Files', '/files', FolderTree, 'největší složky a soubory', KartyDisk, ['cleanup'], [2, 4], { min: [2, 3] }),
-	w('duplicity', 'Duplicity', 'Files', '/files', Copy, 'kolik místa drží kopie téhož', KartyDisk, ['cleanup'], [1, 2]),
+	// -- Disks & Files ------------------------------------------------
+	w('svazky', 'Obsazenost disků', 'Disks & Files', '/files', HardDrive, 'kolik místa zbývá na každém svazku', KartyDisk, ['volumes'], [2, 3]),
+	w('smart', 'Zdraví disků', 'Disks & Files', '/files', Gauge, 'stav, životnost a odsloužené hodiny', KartyDisk, ['volumes'], [2, 2]),
+	w('velke', 'Co zabírá místo', 'Disks & Files', '/files', FolderTree, 'největší složky a soubory', KartyDisk, ['cleanup'], [2, 4], { min: [2, 3] }),
+	w('duplicity', 'Duplicity', 'Disks & Files', '/files', Copy, 'kolik místa drží kopie téhož', KartyDisk, ['cleanup'], [1, 2]),
 	w('indexy', 'Stav indexů', 'Vyhledávání', '/search', FileSearch, 'na kterých discích už hledání funguje', KartyDisk, ['cleanup', 'volumes'], [2, 3], {
 		// Bez seznamu indexování by každý svazek vyšel jako „hledat se
 		// dá jen v NTFS" — nepravda, proto jsou hlavní obě sady.

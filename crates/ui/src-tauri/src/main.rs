@@ -416,6 +416,12 @@ fn query_teploty(from: i64, to: i64) -> Result<TeplotyDto, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Přečteno a zapsáno po dnech (Disks & Files).
+#[tauri::command(async)]
+fn query_disk_dny(from: i64, posun_s: i64) -> Result<Vec<(i64, u32, u64, u64)>, String> {
+    roura::volej(|| ipc::client::query_disk_dny(from, posun_s)).map_err(|e| e.to_string())
+}
+
 /// Provoz aplikace po deseti sekundách (sloupcový graf v Network).
 #[derive(Debug, Serialize)]
 struct NetHistoryDto {
@@ -1944,6 +1950,7 @@ fn main() {
             open_path,
             paths_exist,
             query_volumes,
+            query_disk_dny,
             query_hardware,
             query_displays,
             query_network,

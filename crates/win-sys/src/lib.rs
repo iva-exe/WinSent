@@ -38,6 +38,7 @@ pub mod security;
 pub mod services;
 pub mod shortcut;
 pub mod smart;
+mod smartcmd;
 pub mod smbios;
 pub mod sysinfo;
 pub mod sysowner;

@@ -73,8 +73,9 @@ export function barvaBunky(text, pct, zaklad = TEXT_C) {
 // ── teploty ──────────────────────────────────────────────────────
 // Jedna stupnice pro celou aplikaci: [varování, horko] ve °C. Hranice
 // jsou z Hardwaru, jediného místa, které rozlišovalo druh součástky —
-// NVMe disk má 60 °C už teplých, procesor ve hře běžně víc.
-export const TEPLOTY = { cpu: [75, 88], gpu: [75, 88], disk: [55, 70] };
+// NVMe disk má 60 °C už teplých, procesor ve hře běžně víc. Plotnový
+// disk (hdd) má od výrobců strop kolem 60 °C.
+export const TEPLOTY = { cpu: [75, 88], gpu: [75, 88], disk: [55, 70], hdd: [50, 60] };
 
 /// Schod pro štítky a text: 'cool' | 'warm' | 'hot'.
 export function tempTrida(c, druh) {
@@ -169,6 +170,9 @@ export const OPOTREBENI = [80, 100];
 /// `h` je záznam zdraví disku ze služby; chybějící údaj = v pořádku,
 /// jako dřív na všech místech.
 export function opotrebeniTrida(h) {
+	// Služba stav disku posoudila sama (win-sys/smart.rs): životnost,
+	// vadné sektory, meze výrobce i varování disku.
+	if (h?.stav) return ['ok', 'ok', 'warn', 'bad'][h.stav];
 	const u = h?.used_pct ?? 0;
 	return h?.critical || u >= OPOTREBENI[1] ? 'bad' : u >= OPOTREBENI[0] ? 'warn' : 'ok';
 }

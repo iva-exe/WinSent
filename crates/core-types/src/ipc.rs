@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// `HardwareReport` přečte razítko času z bajtu příznaku `Option`,
 /// takže vyjde rok 1970 a nikde se nic nezhroutí. Tichý nesmysl je
 /// horší než chybová hláška, protože ho nikdo nenahlásí.
-pub const PROTOCOL_VERSION: u32 = 58;
+pub const PROTOCOL_VERSION: u32 = 59;
 
 /// Požadavek UI → služba.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -190,6 +190,9 @@ pub enum Request {
     QueryNetMista { from: i64 },
     /// Teploty všech čidel po 10 s (grafy v Tasks).
     QueryTeploty { from: i64, to: i64 },
+    /// Kolik se na každém disku za den přečetlo a zapsalo. Den je
+    /// místní: `posun_s` = o kolik je místní čas napřed před UTC.
+    QueryDiskDny { from: i64, posun_s: i64 },
 }
 
 /// Odpověď služba → UI.
@@ -370,6 +373,8 @@ pub enum Response {
         /// `(index disku, body)` — jen disky, které teplotu hlásí.
         disky: Vec<(u32, Vec<(i64, f32)>)>,
     },
+    /// `(půlnoc dne v místním čase jako unix, disk, přečteno, zapsáno)`.
+    DiskDny(Vec<(i64, u32, u64, u64)>),
 }
 
 #[cfg(test)]
@@ -422,7 +427,7 @@ mod wire_shape {
     /// NIKDY nepřepisuj jen čísla tady.
     #[test]
     fn zmena_tvaru_zpravy_vyzaduje_povyseni_protokolu() {
-        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 58)
+        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 59)
         let mereno: Vec<(&str, (usize, u64), (usize, u64))> = vec![
             ("ProcRow", otisk::<ProcRow>(), (24, 17595938677206541484)),
             ("SystemSnapshot", otisk::<SystemSnapshot>(), (32, 14742943376526283089)),
@@ -435,7 +440,9 @@ mod wire_shape {
             ("HardwareReport", otisk::<HardwareReport>(), (19, 16128689981868478521)),
             ("OsInfoRow", otisk::<OsInfoRow>(), (10, 15116235607699317519)),
             ("PagefileRow", otisk::<PagefileRow>(), (4, 9219782284099688547)),
-            ("DiskHealthRow", otisk::<DiskHealthRow>(), (7, 6026345417622266159)),
+            ("SmartAtribut", otisk::<SmartAtribut>(), (6, 8238766429822150597)),
+            ("DiskOddil", otisk::<DiskOddil>(), (4, 10936823724131948988)),
+            ("DiskHealthRow", otisk::<DiskHealthRow>(), (40, 11884681826816708714)),
             ("PermissionRow", otisk::<PermissionRow>(), (9, 15657882981265654498)),
             ("ConnectionReport", otisk::<ConnectionReport>(), (4, 11340516523186696761)),
             ("DriversReport", otisk::<DriversReport>(), (3, 2119242957881570790)),

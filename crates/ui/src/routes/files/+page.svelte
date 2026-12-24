@@ -1,17 +1,15 @@
 <script>
 	import { posuvne } from '$lib/posuvne.js';
-	// Files (v4E): úklid a zdraví disků. Služba po startu sama zindexuje
-	// všechny NTFS svazky (progres níže) a najde duplicity, 0bajtové
-	// soubory a temp junk. Rychlé hledání je bonus dole. Jen čtení —
-	// mazání přijde v v8 (bezpečně, do koše).
+	// Disks & Files: zdraví disků (SMART), co zabírá místo a úklid.
+	// Služba po startu sama zindexuje všechny NTFS svazky a najde
+	// duplicity a 0bajtové soubory. Disky se jen čtou; jediný zásah na
+	// stránce je přesun souboru do koše.
 	import { onMount } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { getCurrentWindow } from '@tauri-apps/api/window';
 	import {
 		HardDrive,
-		Thermometer,
-		Activity,
 		Copy,
 		FileX,
 		Loader,
@@ -20,6 +18,8 @@
 		FileType2,
 		FolderTree
 	} from 'lucide-svelte';
+	import { page } from '$app/state';
+	import DiskZdravi from '$lib/DiskZdravi.svelte';
 	import SystemBadge from '$lib/SystemBadge.svelte';
 	import SouborIkona from '$lib/SouborIkona.svelte';
 	import {
@@ -35,6 +35,7 @@
 	// Pruh svazku a životnost disku na téže stupnici jako dlaždice na Home,
 	// Hardware a odznak Files v postranním panelu.
 	import { tempTrida, barvaTeploty, barvaZaplneni, barvaOpotrebeni } from '$lib/barvy.js';
+	import { druhTeploty, fmtDisk, stavDisku, typDisku } from '$lib/smart.js';
 
 	let volumes = $state([]);
 	let health = $state([]);
@@ -58,24 +59,55 @@
 	// Teplota disku ze SMART — stejná stupnice jako Hardware a Home, ale
 	// barva až od varování. Řádek vedle je klidný údaj, ne ukazatel:
 	// zelená by tu jen přidala barvu k číslu, které je v pořádku.
-	function barvaTeplotyDisku(c) {
-		return tempTrida(c, 'disk') === 'cool' ? null : barvaTeploty(c, 'disk');
+	function barvaTeplotyDisku(h) {
+		const druh = druhTeploty(h);
+		return tempTrida(h.temp_c, druh) === 'cool' ? null : barvaTeploty(h.temp_c, druh);
 	}
 
-	// Karty: fyzický disk + jeho svazky (spojené přes disk_index).
+	// Karty: fyzický disk + jeho svazky (spojené přes disk_index). Prázdná
+	// čtečka karet se taky hlásí jako disk, jen bez velikosti.
 	let diskCards = $derived.by(() => {
-		const cards = health.map((h) => ({
-			key: 'd' + h.index,
-			model: h.model,
-			health: h.temp_c != null ? h : null,
-			vols: volumes.filter((v) => v.disk_index === h.index)
-		}));
-		const orphan = volumes.filter((v) => v.disk_index == null);
+		const cards = health
+			.map((h) => ({
+				key: 'd' + h.index,
+				model: h.model,
+				health: h,
+				vols: volumes.filter((v) => v.disk_index === h.index)
+			}))
+			.filter((c) => c.vols.length || c.health.velikost || c.health.stav);
+		const orphan = volumes.filter((v) => !cards.some((c) => c.health.index === v.disk_index));
 		if (orphan.length) {
 			cards.push({ key: 'orphan', model: 'Ostatní svazky', health: null, vols: orphan });
 		}
-		return cards.filter((c) => c.vols.length || c.health);
+		return cards;
 	});
+
+	// ── Záložky a vybraný disk ───────────────────────────────────────
+	const ZALOZKY = [
+		['zdravi', 'Zdraví disku'],
+		['misto', 'Co zabírá místo'],
+		['uklid', 'Úklid']
+	];
+	let zalozka = $state('zdravi');
+	let zvoleny = $state(page.url.searchParams.has('disk') ? Number(page.url.searchParams.get('disk')) : null);
+	// Bez volby ten, který potřebuje pozornost, jinak systémový.
+	let vybrany = $derived.by(() => {
+		const disky = diskCards.filter((c) => c.health);
+		return (
+			disky.find((c) => c.health.index === zvoleny) ??
+			disky.toSorted((a, b) => b.health.stav - a.health.stav).find((c) => c.health.stav > 1) ??
+			disky.find((c) => c.vols.some((v) => v.letter === 'C')) ??
+			disky[0] ??
+			null
+		);
+	});
+	function vyber(c) {
+		if (!c.health) return;
+		zvoleny = c.health.index;
+		// Seznam největších věcí přejde na svazek téhož disku.
+		const l = c.vols.find((v) => bigVolumes.includes(v.letter))?.letter;
+		if (l) bigVolume = l;
+	}
 
 	// ── Ověření existence ─────────────────────────────────────────────
 	// Report ze služby je jednorázová cache spočtená krátce po startu
@@ -281,6 +313,8 @@
 	}
 
 	async function load() {
+		// Skryté okno (oznamovací oblast) nic neukazuje.
+		if (document.hidden) return;
 		try {
 			const r = await invoke('query_volumes');
 			volumes = r.volumes;
@@ -313,6 +347,7 @@
 	onMount(() => {
 		load();
 		const t = setInterval(load, 4000);
+		document.addEventListener('visibilitychange', load);
 		// Návrat focusu do okna = uživatel se vrátil z Průzkumníku, kde
 		// možná mazal. Přesnější a levnější trigger než periodický
 		// dotaz: ptát se disku na stovky cest každé 4 s je buzení disku
@@ -329,6 +364,7 @@
 		return () => {
 			dead = true;
 			clearInterval(t);
+			document.removeEventListener('visibilitychange', load);
 			unlisten?.();
 		};
 	});
@@ -336,54 +372,95 @@
 
 <div class="page">
 	<header class="head">
-		<h1>Files</h1>
-		<span class="sub">zdraví disků · úklid místa · duplicity</span>
+		<h1>Disks & Files</h1>
 	</header>
 
 	{#if loadError}
 		<p class="empty">{loadError}</p>
 	{/if}
 
-	<!-- ── Karty disků: kapacity + zdraví v jednom ── -->
+	<!-- ── Karty disků: kapacity + zdraví v jednom; klik vybere disk ── -->
 	<div class="disk-grid">
 		{#each diskCards as d (d.key)}
-			<div class="disk card">
-				<div class="d-head">
+			<svelte:element
+				this={d.health ? 'button' : 'div'}
+				class="disk card"
+				class:vybrany={d.health && d === vybrany}
+				role={d.health ? null : 'group'}
+				aria-pressed={d.health ? d === vybrany : null}
+				onclick={() => vyber(d)}
+			>
+				<span class="d-head">
 					<HardDrive size={18} />
-					<span class="d-model">{d.model}</span>
-					{#if d.health}
-						<span class="d-health" style:color={barvaOpotrebeni(d.health)}>
-							<Activity size={15} />
-							{100 - Math.min(d.health.used_pct ?? 0, 100)} % životnosti
+					<span class="d-model" title={d.model}>{d.model}</span>
+				</span>
+				{#if d.health}
+					<span class="d-head">
+						<span class="d-typ">{typDisku(d.health)}{d.health.velikost ? ` · ${fmtDisk(d.health.velikost)}` : ''}</span>
+						<span class="d-stav">
+							{#if d.health.temp_c != null}
+								<span style:color={barvaTeplotyDisku(d.health)}>{d.health.temp_c} °C</span>
+							{/if}
+							{#if d.health.stav}
+								<span class="d-puntik" style:color={barvaOpotrebeni(d.health)}>
+									<i></i>{stavDisku(d.health).text}
+								</span>
+							{:else}
+								<span class="dim" title={d.health.bez_smart}>{d.health.spi ? 'spí' : 'SMART —'}</span>
+							{/if}
 						</span>
-						<span class="d-h-item" style:color={barvaTeplotyDisku(d.health.temp_c)}><Thermometer size={15} /> {d.health.temp_c} °C</span>
-						<span class="d-h-item dim">{d.health.power_on_hours} h provozu</span>
-					{:else if d.key !== 'orphan'}
-						<span class="d-h-item dim">SMART nedostupný (SATA — doplní se)</span>
-					{/if}
-				</div>
+					</span>
+				{/if}
 				{#each d.vols as v (v.letter)}
 					{@const pct = usedPct(v)}
-					<div class="vol-row">
+					<span class="vol-row">
 						<span class="vol-letter mono">{v.letter}:</span>
 						<span class="vol-label">{v.label || 'Místní disk'}</span>
-						<span class="vol-fs label-tech">{v.fs}</span>
+						<span class="vol-nums mono"><b>{fmtSize(v.free_bytes)} volných</b></span>
 						<span class="bar"
 							><span class="bar-fill" style:width="{pct}%" style:background={barvaZaplneni(pct)}
 							></span></span
 						>
-						<span class="vol-nums mono"
-							>{fmtSize(v.total_bytes - v.free_bytes)} / {fmtSize(v.total_bytes)} ·
-							<b>{fmtSize(v.free_bytes)} volných</b></span
-						>
-					</div>
+						<span class="vol-pod mono">
+							<span>{v.fs}</span>
+							<span>{fmtSize(v.total_bytes - v.free_bytes)} / {fmtSize(v.total_bytes)}</span>
+						</span>
+					</span>
 				{/each}
-			</div>
+			</svelte:element>
 		{/each}
 	</div>
 
+	<div class="zalozky" use:posuvne={{ druh: 'plocha' }}>
+		{#each ZALOZKY as [id, nazev] (id)}
+			<button class:active={zalozka === id} onclick={() => (zalozka = id)}>
+				{nazev}
+				{#if id === 'uklid'}
+					{#if (cleanup?.indexing?.length && !indexingDone) || cleanup?.running}
+						<Loader size={13} class="ico-spin" />
+					{:else if dupWaste > 0}
+						<em>~{fmtSize(dupWaste)}</em>
+					{/if}
+				{/if}
+			</button>
+		{/each}
+	</div>
+
+	{#if zalozka === 'zdravi'}
+		{#if vybrany}
+			<DiskZdravi d={vybrany.health} {volumes} />
+		{:else if !loadError}
+			<p class="empty">Čekám na disky…</p>
+		{/if}
+	{/if}
+
 	<!-- ── Co zabírá nejvíc místa ── -->
-	{#if bigVolumes.length}
+	{#if zalozka === 'misto' && !bigVolumes.length}
+		<p class="empty">
+			{cleanup?.report ? 'Analýza nic velkého nenašla.' : 'Seznam přijde, až služba projde disky.'}
+		</p>
+	{/if}
+	{#if zalozka === 'misto' && bigVolumes.length}
 		<section class="card">
 			<div class="c-head">
 				<span class="label-tech">// co zabírá nejvíc místa</span>
@@ -458,6 +535,7 @@
 
 
 	<!-- ── Úklid: progres indexace + výsledky analýzy ── -->
+	{#if zalozka === 'uklid'}
 	<section class="card cleanup">
 		<div class="c-head">
 			<span class="label-tech">// úklid disků</span>
@@ -580,6 +658,7 @@
 			</p>
 		{/if}
 	</section>
+	{/if}
 
 	<!-- ── Přesun do koše: plán → potvrzení (v8, T1) ── -->
 	{#if delPlan}
@@ -665,10 +744,6 @@
 		font-size: 1.2rem;
 		font-weight: 600;
 	}
-	.sub {
-		color: var(--text-faint);
-		font-size: var(--fs-lg);
-	}
 	.card {
 		border: 1px dashed var(--border);
 		border-radius: var(--radius);
@@ -679,50 +754,94 @@
 	/* Karty disků — plná šířka, responsivní grid. */
 	.disk-grid {
 		display: grid;
-		grid-template-columns: repeat(auto-fit, minmax(420px, 1fr));
+		grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
 		gap: 10px;
 	}
-	.disk .d-head {
+	.disk {
+		display: flex;
+		flex-direction: column;
+		gap: 10px;
+		min-width: 0;
+		text-align: left;
+		color: var(--text);
+		font: inherit;
+		transition:
+			border-color 140ms,
+			background 140ms;
+	}
+	button.disk {
+		cursor: pointer;
+	}
+	button.disk:hover {
+		background: var(--surface-hover);
+	}
+	.disk.vybrany {
+		border-style: solid;
+		border-color: var(--border-strong);
+		background: var(--surface-hover);
+	}
+	.d-head {
 		display: flex;
 		align-items: center;
-		gap: 14px;
-		flex-wrap: wrap;
-		margin-bottom: 10px;
+		gap: 10px;
+		min-width: 0;
 	}
 	.d-model {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-weight: 600;
-		font-size: 0.95rem;
+		font-size: var(--fs-xl);
 	}
-	.d-health,
-	.d-h-item {
+	.d-typ {
+		font-size: var(--fs-sm);
+		color: var(--text-faint);
+	}
+	.d-stav {
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		margin-left: auto;
+		font-family: var(--font-mono);
+		font-size: var(--fs-sm);
+	}
+	.d-puntik {
 		display: flex;
 		align-items: center;
 		gap: 6px;
-		font-family: var(--font-mono);
-		font-size: var(--fs-md);
+	}
+	.d-puntik i {
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: currentColor;
 	}
 	.vol-row {
 		display: grid;
-		grid-template-columns: 34px minmax(90px, auto) auto 1fr minmax(230px, auto);
-		gap: 12px;
-		align-items: center;
-		padding: 6px 0;
+		grid-template-columns: auto 1fr auto;
+		gap: 5px 10px;
+		align-items: baseline;
 	}
 	.vol-letter {
 		font-weight: 500;
 	}
 	.vol-label {
-		font-size: var(--fs-lg);
+		font-size: var(--fs-md);
 		color: var(--text-dim);
 		white-space: nowrap;
 		overflow: hidden;
 		text-overflow: ellipsis;
 	}
-	.vol-fs {
+	.vol-pod {
+		grid-column: 1 / -1;
+		display: flex;
+		justify-content: space-between;
 		font-size: var(--fs-2xs);
+		color: var(--text-faint);
 	}
 	.bar {
-		height: 7px;
+		grid-column: 1 / -1;
+		height: 6px;
 		border-radius: 4px;
 		background: var(--surface-hover);
 		overflow: hidden;
@@ -734,13 +853,45 @@
 		border-radius: 4px;
 	}
 	.vol-nums {
-		font-size: var(--fs-sm);
+		font-size: var(--fs-xs);
 		color: var(--text-dim);
 		text-align: right;
+		white-space: nowrap;
 	}
 	.vol-nums b {
 		color: var(--text);
 		font-weight: 500;
+	}
+
+	.zalozky {
+		display: flex;
+		align-self: flex-start;
+		gap: 2px;
+		border: 1px solid var(--border);
+		border-radius: var(--radius);
+		padding: 3px;
+	}
+	.zalozky button {
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		background: none;
+		border: none;
+		color: var(--text-dim);
+		font: inherit;
+		font-size: var(--fs-md);
+		padding: 5px 14px;
+		border-radius: var(--radius-sm);
+		cursor: pointer;
+	}
+	.zalozky button.active {
+		color: var(--text);
+	}
+	.zalozky em {
+		font-style: normal;
+		font-family: var(--font-mono);
+		font-size: var(--fs-2xs);
+		color: var(--text-faint);
 	}
 
 	/* Úklid */
@@ -783,7 +934,8 @@
 	/* Scoped, ne :global(.spin): globální pravidlo téhle třídy točilo
 	   i tlačítko obnovení v Programs, které má tutéž třídu — a tam se
 	   měla točit jen ikona, ne celý rámeček. */
-	:global(.c-status .ico-spin) {
+	:global(.c-status .ico-spin),
+	:global(.zalozky .ico-spin) {
 		animation: spin 1.1s linear infinite;
 	}
 	@keyframes spin {
@@ -890,48 +1042,6 @@
 		margin-top: 12px;
 	}
 
-	/* Hledání */
-	.s-head {
-		display: flex;
-		align-items: center;
-		gap: 10px;
-		color: var(--text-dim);
-	}
-	.s-head input {
-		flex: 1;
-		background: none;
-		border: none;
-		outline: none;
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-2xl);
-		padding: 4px 0;
-	}
-	.sel {
-		background: var(--panel);
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-md);
-		padding: 4px 8px;
-	}
-	.hits {
-		list-style: none;
-		margin: 10px 0 0;
-		padding: 0;
-		max-height: 38vh;
-		overflow-y: auto;
-	}
-	.hits .row {
-		border-bottom: 1px dashed var(--border);
-	}
-	.row.system-f .r-path {
-		color: var(--warn);
-	}
-	.row.hidden-f .r-path {
-		color: var(--text-faint);
-	}
 	/* Řádek s cestou + tlačítko koše (mazání je nabídka, ne
 	   hlavní cesta — ta zůstává „otevřít složku"). */
 	.row-wrap {

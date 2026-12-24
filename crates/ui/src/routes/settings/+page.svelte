@@ -654,7 +654,7 @@
 			onclick={() => setPref('showZeroByte', !prefs.showZeroByte)}
 		>
 			<span class="row-main">
-				<span class="row-name">Prázdné soubory ve Files</span>
+				<span class="row-name">Prázdné soubory v Disks & Files</span>
 				<span class="row-why">Soubory o 0 B bývají zámky a rozdělaná stahování, ne smetí.</span>
 			</span>
 			<span class="sw" class:on={prefs.showZeroByte}><span class="knob"></span></span>

@@ -295,7 +295,31 @@ pub struct VolumeRow {
     pub disk_index: Option<u32>,
 }
 
-/// Zdraví fyzického disku (NVMe health log; SATA zatím None).
+/// Atribut SMART disku ATA (řádek tabulky).
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SmartAtribut {
+    pub id: u8,
+    /// Předpovědní: pod prahem výrobce čeká selhání, ne jen stáří.
+    pub predpoved: bool,
+    pub hodnota: u8,
+    pub nejhorsi: u8,
+    /// None = disk prahy nevydal.
+    pub prah: Option<u8>,
+    /// Surová hodnota (48 bitů); význam si určuje výrobce.
+    pub raw: u64,
+}
+
+/// Oddíl na fyzickém disku.
+#[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct DiskOddil {
+    pub zacatek: u64,
+    pub delka: u64,
+    /// data | EFI | vyhrazený | obnovení | Linux | jiný…
+    pub druh: String,
+    pub pismeno: Option<char>,
+}
+
+/// Fyzický disk a jeho zdraví. Co disk nehlásí, je None nebo prázdné.
 #[derive(Default, Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiskHealthRow {
     pub index: u32,
@@ -307,6 +331,55 @@ pub struct DiskHealthRow {
     pub power_on_hours: Option<u64>,
     /// NVMe critical warning bity (0 = OK).
     pub critical: Option<u8>,
+
+    /// 0 neznámý, 1 v pořádku, 2 pozor, 3 špatný; důvody od nejhoršího.
+    pub stav: u8,
+    pub duvody: Vec<String>,
+    /// Proč údaje chybí; prázdné = nechybí.
+    pub bez_smart: String,
+    /// Disk zrovna spí (nebudí se) — hodnoty jsou z `zmereno_ts`.
+    pub spi: bool,
+    pub zmereno_ts: Option<i64>,
+
+    /// NVMe | SATA | USB…
+    pub sbernice: String,
+    /// Rychlost linky teď a nejvyšší možná („SATA 6 Gb/s", „PCIe 3.0 ×4").
+    pub rozhrani: String,
+    pub rozhrani_max: String,
+    pub seriove: String,
+    pub firmware: String,
+    /// „ACS-3", „NVMe 1.3".
+    pub norma: String,
+    pub velikost: u64,
+    /// None = disk neprozradil.
+    pub ssd: Option<bool>,
+    pub otacky: Option<u16>,
+    pub vymenny: bool,
+    pub funkce: Vec<String>,
+    pub gpt: Option<bool>,
+    pub oddily: Vec<DiskOddil>,
+
+    pub zapnuti: Option<u64>,
+    pub nahla_vypnuti: Option<u64>,
+    /// Celkem za život disku, v bajtech.
+    pub zapsano: Option<u64>,
+    pub precteno: Option<u64>,
+    pub prikazu_zapisu: Option<u64>,
+    pub prikazu_cteni: Option<u64>,
+    pub zaneprazdnen_min: Option<u64>,
+    pub chyby_dat: Option<u64>,
+    pub zaznamu_chyb: Option<u64>,
+    /// Pod kolik procent náhradních bloků disk varuje.
+    pub spare_mez: Option<u8>,
+    /// Nejvyšší teplota podle výrobce a nejvyšší, kterou disk zažil.
+    pub temp_mez: Option<i32>,
+    pub temp_nejvyssi: Option<i32>,
+    /// Minut nad mezní teplotou.
+    pub horko_min: Option<u64>,
+    /// Jednotlivá čidla NVMe.
+    pub cidla: Vec<i32>,
+    /// Tabulka SMART (ATA); u NVMe prázdná, hodnoty nese řádek sám.
+    pub atributy: Vec<SmartAtribut>,
 }
 
 /// Nález hledání v MFT indexu (v4, SPEC kap. 11.2).

@@ -97,7 +97,7 @@ popisky: Fira Mono, uppercase, 10–11 px, `letter-spacing: .08em`,
 - **Sidebar**: samostatný zaoblený panel. Položky = Lucide ikona
   (20 px, stroke 1.75) + text. Aktivní: bílý text + `--surface-hover`
   pozadí; neaktivní `--text-dim`. Settings ukotvené dole.
-- **Sekce navigace** (názvy dle Frame 5): Home, Tasks, Programs, Files,
+- **Sekce navigace** (názvy dle Frame 5): Home, Tasks, Programs, Disks & Files,
   On start, Users, Hardware, Drivers, Connection, Network, Security
   + dole Settings. (Badge zdraví na položkách dle SPEC 9.2 přijde
   s daty.)

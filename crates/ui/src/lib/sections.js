@@ -11,7 +11,7 @@ import {
 	Activity,
 	TriangleAlert,
 	Blocks,
-	Files,
+	HardDrive,
 	Search,
 	ListStart,
 	Users,
@@ -38,7 +38,7 @@ export const SEKCE = [
 	// Hned pod Programs: jsou to taky nainstalované programy, jen pro
 	// vývojáře a s pohledem na verze místo na soubory.
 	{ href: '/devtools', label: 'Dev tools', icon: Wrench, vyvojar: true },
-	{ href: '/files', label: 'Files', icon: Files },
+	{ href: '/files', label: 'Disks & Files', icon: HardDrive },
 	{ href: '/search', label: 'Vyhledávání', icon: Search },
 	{ href: '/onstart', label: 'On start', icon: ListStart },
 	{ href: '/users', label: 'Users', icon: Users },

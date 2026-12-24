@@ -11,6 +11,7 @@
 	// Plnost a opotřebení na téže stupnici jako Files, Hardware a odznak
 	// v postranním panelu — dřív tu opotřebení neznalo kritické varování.
 	import { barvaZaplneni, barvaOpotrebeni } from '$lib/barvy.js';
+	import { stavDisku } from '$lib/smart.js';
 	// Táž značka jako v Files: na přehledu je nejvýš C:\Users a AppData,
 	// a bez značky by vypadaly jako „tady je co mazat".
 	import SystemBadge from '$lib/SystemBadge.svelte';
@@ -130,11 +131,11 @@
 			<li class="w-row">
 				<span class="w-name">{h.model}</span>
 				{#if h.zna}
-					{#if h.used_pct != null}
-						<span class="w-mono" style:color={barvaOpotrebeni(h)}>
-							{100 - Math.min(h.used_pct, 100)} % života
-						</span>
-					{/if}
+					<span class="w-mono" style:color={barvaOpotrebeni(h)} title={h.duvody.join('\n') || null}>
+						{h.stav === 1 && h.used_pct != null
+							? `${100 - Math.min(h.used_pct, 100)} % života`
+							: stavDisku(h).text}
+					</span>
 					{#if siroka && h.power_on_hours != null}
 						<span class="w-mono w-dim">{Math.round(h.power_on_hours / 24)} dní běhu</span>
 					{/if}
@@ -181,7 +182,7 @@
 		<span class="w-big">{velikost(dupNavic)}</span>
 		<span class="w-sub">nejméně tolik drží kopie téhož</span>
 		<span class="w-sub">
-			{dupSkupiny.length} největších skupin · úklid je v sekci Files
+			{dupSkupiny.length} největších skupin · úklid je v Disks & Files
 		</span>
 	{:else}
 		<span class="w-empty">Analýza duplicit ještě neproběhla.</span>
