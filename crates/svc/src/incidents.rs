@@ -45,6 +45,8 @@ pub enum StoreMsg {
     /// nic nezapisuje, jen hned probudí zapisovací vlákno, ať dopíše
     /// otevřenou dávku vzorků (viz Davka::zadost v daemonu).
     UvolniZamek,
+    /// Připojené disky se změnily — jména do grafů z historie.
+    JmenaDisku(Vec<core_types::proc::DiskDesc>),
     /// Výsledek skenu inventáře (v4) — nahradí obsah app/app_path.
     Inventory(Vec<store::apps::ScanApp>),
     /// Spočtená velikost cesty aplikace (lazy cache).
@@ -165,10 +167,11 @@ fn to_culprit(procs: &[ProcRow]) -> impl Fn(&(u32, String, f64)) -> (u32, String
 
 /// Je exit kód pádem? Jen NTSTATUS severity error (0xC…) — 0xE… jsou
 /// „user defined" kódy, které běžně vracejí kompilátory a skripty
-/// (E2E ukázal záplavu z rustc workerů). Výjimka 0xC000013A = ukončení
-/// Ctrl+C/zavřením konzole, to je běžné a chtěné.
+/// (E2E ukázal záplavu z rustc workerů). Výjimky, které pád nejsou:
+/// 0xC000013A = Ctrl+C/zavření konzole, 0xC000026B = Windows se vypínají
+/// nebo se uživatel odhlašuje, 0xC000042C = odmítnutá práva správce.
 pub fn is_crash_exit(code: u32) -> bool {
-    (code >> 28) == 0xC && code != 0xC000_013A
+    (code >> 28) == 0xC && !matches!(code, 0xC000_013A | 0xC000_026B | 0xC000_042C)
 }
 
 /// Co ten NTSTATUS znamená, česky. `None` = kód, který nepoznáváme —
@@ -238,6 +241,16 @@ mod tests {
             start_ts: 1_000,
             stop_ts,
             in_use,
+        }
+    }
+
+    #[test]
+    fn vypnuti_a_odmitnuta_prava_nejsou_pad() {
+        for kod in [0xC000_013A, 0xC000_026B, 0xC000_042C, 0, 1, 0xE06D_7363] {
+            assert!(!is_crash_exit(kod), "0x{kod:08X}");
+        }
+        for kod in [0xC000_0005, 0xC000_0409, 0xC000_0142] {
+            assert!(is_crash_exit(kod), "0x{kod:08X}");
         }
     }
 

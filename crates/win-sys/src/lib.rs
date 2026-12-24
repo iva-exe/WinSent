@@ -54,6 +54,7 @@ pub mod volumes;
 pub mod wic;
 pub mod wlan;
 pub mod wmi;
+pub mod zamek;
 
 /// Chyby win-sys vrstvy. Každé selhání Win32 volání nese kód, nic
 /// neselhává mlčky (SPEC kap. 22).

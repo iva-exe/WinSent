@@ -29,7 +29,12 @@ pub fn run() -> windows_service::Result<()> {
 
 /// Tělo služby — volá SCM po startu dispatcheru.
 fn service_main(_args: Vec<OsString>) {
+    // Zamknout dřív, než se do složky zapíše první řádek logu.
+    let zpravy = crate::uloziste::zamkni_data();
     init_file_logging();
+    for m in zpravy {
+        tracing::warn!("datová složka: {m}");
+    }
     if let Err(e) = run_service() {
         tracing::error!(error = %e, "služba spadla při startu/běhu");
     }
@@ -74,7 +79,7 @@ fn run_service() -> Result<(), Error> {
     };
     status_handle.set_service_status(running.clone())?;
 
-    let result = daemon::run(stop);
+    let result = daemon::run(stop, true);
 
     // I při chybě démona musí služba ohlásit Stopped — jinak v SCM visí.
     let exit_code = match &result {
@@ -121,14 +126,26 @@ impl RotatingLog {
 
     fn rotate(&mut self) -> std::io::Result<()> {
         let old = self.path.with_extension("log.1");
-        // Selhání přejmenování (soubor drží čtečka) rotaci jen odloží.
         let _ = std::fs::remove_file(&old);
-        let _ = std::fs::rename(&self.path, &old);
+        let mut zbylo = 0;
+        if std::fs::rename(&self.path, &old).is_err() {
+            // Soubor drží jiný program: obsah se zkopíruje a log se
+            // vyprázdní na místě. Dřív rostl přes strop, dokud ho držel.
+            let _ = std::fs::copy(&self.path, &old);
+            let prazdny = std::fs::OpenOptions::new()
+                .write(true)
+                .open(&self.path)
+                .and_then(|f| f.set_len(0));
+            if prazdny.is_err() {
+                // Nejde ani to — další pokus až po kousku zápisů.
+                zbylo = LOG_MAX_BYTES - 64 * 1024;
+            }
+        }
         self.file = std::fs::OpenOptions::new()
             .create(true)
             .append(true)
             .open(&self.path)?;
-        self.written = 0;
+        self.written = zbylo;
         Ok(())
     }
 }
@@ -168,4 +185,41 @@ fn init_file_logging() {
         .with_writer(Mutex::new(log))
         .with_ansi(false)
         .try_init();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
+
+    // Log, který drží jiný program (nejde přejmenovat), nesmí růst přes
+    // strop a starý obsah se neztratí.
+    #[test]
+    fn rotace_i_kdyz_soubor_nekdo_drzi() {
+        let d = std::env::temp_dir().join(format!("winsent-log-{}", std::process::id()));
+        std::fs::create_dir_all(&d).unwrap();
+        let p = d.join("svc.log");
+        let _ = std::fs::remove_file(&p);
+        let mut log = RotatingLog::open(p.clone()).unwrap();
+        log.write_all(b"stary radek\n").unwrap();
+        // Čtení a zápis sdílí, smazání a přejmenování ne.
+        let drzi = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0x1 | 0x2)
+            .open(&p)
+            .unwrap();
+        log.written = LOG_MAX_BYTES + 1;
+        log.write_all(b"novy radek\n").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"novy radek\n");
+        assert_eq!(std::fs::read(d.join("svc.log.1")).unwrap(), b"stary radek\n");
+        assert_eq!(log.written, 11);
+        drop(drzi);
+        log.written = LOG_MAX_BYTES + 1;
+        log.write_all(b"treti\n").unwrap();
+        assert_eq!(std::fs::read(&p).unwrap(), b"treti\n");
+        assert_eq!(std::fs::read(d.join("svc.log.1")).unwrap(), b"novy radek\n");
+        drop(log);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

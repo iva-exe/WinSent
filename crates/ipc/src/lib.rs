@@ -40,6 +40,11 @@ pub enum Error {
          (nainstalovanou službu zastav: .\\service.ps1 -Stop)"
     )]
     PipeAlreadyExists,
+    #[error(
+        "na pipe služby naslouchá cizí program — nic mu neposílám; \
+         restartuj službu Winsent, a když to nepomůže, počítač"
+    )]
+    CiziServer,
     #[error("služba vrátila chybu: {message}")]
     Remote { message: String },
 }

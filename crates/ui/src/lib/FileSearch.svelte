@@ -31,6 +31,7 @@
 	import SouborIkona from '$lib/SouborIkona.svelte';
 	import { nacti as nactiPosledni, zapamatuj, zapomen, zapomenJednu } from '$lib/recent.js';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { fmtSoubor } from '$lib/barvy.js';
 
 	let {
 		/// Kompaktní podoba pro spotlight lištu.
@@ -52,6 +53,7 @@
 	let chipyEl = $state(null);
 	let svazky = $state([]);
 	let indexStav = $state([]);
+	let sluzbaMimo = $state(false);
 	let filtr = $state('vse');
 
 	/// FILE_ATTRIBUTE_DIRECTORY.
@@ -68,13 +70,24 @@
 	async function nacistSvazky() {
 		try {
 			const c = await invoke('query_cleanup');
+			sluzbaMimo = false;
 			indexStav = c?.indexing ?? [];
 			// Svazek, jehož index selhal, má taky hotovo=true — jen
 			// k tomu důvod. Prohledat se nedá, takže do seznamu ani
 			// mezi přepínače nepatří.
-			svazky = indexStav.filter(([, , hotovo, chyba]) => hotovo && !chyba).map(([l]) => l);
+			const nove = indexStav.filter(([, , hotovo, chyba]) => hotovo && !chyba).map(([l]) => l);
+			const pribyl = nove.some((l) => !svazky.includes(l));
+			svazky = nove;
 			zahrej();
+			// Dotaz napsaný dřív, než byl disk připravený, se zopakuje.
+			if (pribyl && dotaz.length >= 2) {
+				clearTimeout(timer);
+				busy = true;
+				hledat();
+			}
 		} catch {
+			sluzbaMimo = true;
+			indexStav = [];
 			svazky = [];
 		}
 	}
@@ -592,14 +605,6 @@
 	});
 
 	// ── Pomocné ──────────────────────────────────────────────────────
-	function fmtSize(b) {
-		if (b == null) return '';
-		if (b >= 1e9) return (b / 1e9).toFixed(1) + ' GB';
-		if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB';
-		if (b >= 1e3) return (b / 1e3).toFixed(0) + ' kB';
-		return b + ' B';
-	}
-
 	/// Cesta bez posledního dílu — ten je už v názvu.
 	function slozka(p) {
 		const i = Math.max(p.lastIndexOf('\\'), p.lastIndexOf('/'));
@@ -758,7 +763,7 @@
 				t?.pripona
 					? {
 							label: `Co je přípona .${t.pripona}?`,
-							icon: 'search',
+							icon: 'web',
 							hint: `.${t.pripona}`,
 							run: () => invoke('search_web', { query: `přípona souboru .${t.pripona}` })
 						}
@@ -833,6 +838,7 @@
 		// nešlo: svazek s trvalou chybou by se do seznamu nikdy nedostal
 		// a dotaz po pipe by pak běžel každé dvě sekundy až do zavření.
 		const t = setInterval(() => {
+			if (document.hidden) return;
 			if (!indexStav.length || indexStav.some(([, , hotovo, chyba]) => !hotovo && !chyba)) {
 				nacistSvazky();
 			}
@@ -849,6 +855,7 @@
 	});
 
 	let stavIndexu = $derived.by(() => {
+		if (sluzbaMimo) return 'Služba neběží, hledají se jen programy.';
 		if (!indexStav.length) return 'Hledání se připravuje — zatím se nemusí nic najít.';
 		const stavi = indexStav
 			.filter(([, , hotovo, chyba]) => !hotovo && !chyba)
@@ -913,7 +920,7 @@
 	</div>
 
 	{#if stavIndexu}
-		<p class="fs-note"><Loader size={13} class="fs-spin" />{stavIndexu}</p>
+		<p class="fs-note">{#if !sluzbaMimo}<Loader size={13} class="fs-spin" />{/if}{stavIndexu}</p>
 	{/if}
 	{#if chyba}
 		<p class="fs-err">{chyba}</p>
@@ -981,7 +988,7 @@
 							<span class="fs-run" title="běžící procesy: {bezi}">{bezi}</span>
 						{/if}
 						{#if it.size != null}
-							<span class="fs-size mono">{fmtSize(it.size)}</span>
+							<span class="fs-size mono">{fmtSoubor(it.size)}</span>
 						{/if}
 						{#if spousti === it.key}
 							<span class="fs-enter"><Loader size={14} class="fs-spin" /></span>

@@ -355,6 +355,13 @@ fn obnov_na_pozadi(
                     uloz_pokud_se_zmenil(&nova, letter);
                 }
                 Err(e) => {
+                    // Svazek, který index ještě neměl: říct proč. Kdo ho
+                    // má, hledá dál ve starém.
+                    if let Ok(mut c) = cleanup.lock() {
+                        if let Some(s) = c.indexing.iter_mut().find(|s| s.0 == letter && !s.2) {
+                            *s = (letter, 0, true, Some(index_error_human(&e)));
+                        }
+                    }
                     tracing::warn!(volume = %letter, error = %e, "obnova indexu selhala")
                 }
             }
@@ -362,9 +369,222 @@ fn obnov_na_pozadi(
         });
 }
 
+/// Které svazky přibyly a které zmizely.
+fn zmena_svazku(zname: &[char], ted: &[char]) -> (Vec<char>, Vec<char>) {
+    let chybi = |z: &[char], v: &[char]| z.iter().filter(|l| !v.contains(l)).copied().collect();
+    (chybi(ted, zname), chybi(zname, ted))
+}
+
+/// Doindexuje disk připojený (nebo odemčený) až za běhu a zmizelý pustí
+/// z paměti. Rozbor disků se kvůli tomu neopakuje.
+fn srovnej_svazky(fs_idx: &FsIndexes, cleanup: &CleanupShared, obnovovane: &Obnovovane) {
+    let ted: Vec<char> = win_sys::volumes::volumes()
+        .into_iter()
+        .filter(|v| v.fixed && v.fs == "NTFS")
+        .map(|v| v.letter)
+        .collect();
+    let nove = {
+        let mut c = cleanup.lock().expect("cleanup lock");
+        // Úvodní seznam ještě nevznikl.
+        if c.indexing.is_empty() {
+            return;
+        }
+        let zname: Vec<char> = c.indexing.iter().map(|s| s.0).collect();
+        let (nove, zmizele) = zmena_svazku(&zname, &ted);
+        c.indexing.retain(|s| !zmizele.contains(&s.0));
+        c.indexing.extend(nove.iter().map(|&l| (l, 0, false, None)));
+        drop(c);
+        for l in zmizele {
+            tracing::info!(volume = %l, "svazek zmizel, index uvolněn");
+            fs_idx.lock().expect("fs index lock").remove(&l);
+            NEOVERENE.lock().expect("neoverene lock").remove(&l);
+        }
+        nove
+    };
+    for l in nove {
+        tracing::info!(volume = %l, "nový svazek, stavím index");
+        obnov_na_pozadi(fs_idx, cleanup, obnovovane, l);
+    }
+}
+
+/// Přihlášené účty (SID), jejichž registr je načtený.
+fn prihlasene_ucty() -> std::collections::BTreeSet<String> {
+    win_sys::consent::user_hives().into_iter().collect()
+}
+
+/// Účty s profilem na tomhle počítači, které teď přihlášené nejsou.
+fn odhlasene_ucty() -> Vec<String> {
+    let prihlasene = prihlasene_ucty();
+    win_sys::registry::enum_subkeys(
+        win_sys::registry::HKEY_LOCAL_MACHINE,
+        r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList",
+    )
+    .into_iter()
+    .filter(|s| s.starts_with("S-1-5-21") && !prihlasene.contains(s))
+    .collect()
+}
+
+/// Najde až `limit` souborů, které klient smí vidět.
+fn hledej(
+    idx: &fs_index::VolumeIndex,
+    dotaz: &str,
+    limit: usize,
+    profily: &mut crate::profily::Profily,
+) -> Vec<fs_index::Hit> {
+    // Druhé kolo jen když první zaplnily cizí profily.
+    const NEJVIC: usize = 5000;
+    let mut pocet = limit;
+    loop {
+        let nalezy = idx.search(dotaz, pocet);
+        let vsechny = nalezy.len() < pocet;
+        let mut smi: Vec<_> = nalezy.into_iter().filter(|h| profily.smi(&h.path)).collect();
+        if smi.len() >= limit || vsechny || pocet >= NEJVIC {
+            smi.truncate(limit);
+            return smi;
+        }
+        pocet = NEJVIC;
+    }
+}
+
+/// Handler, který jde doplnit za běhu: než se otevře databáze, odpovídá
+/// jen nouzově.
+type PlnyHandler = Arc<std::sync::OnceLock<ipc::server::Handler>>;
+
+/// Spustí IPC server ve vlastním vlákně.
+///
+/// Služba obsazené jméno pipe zkouší pořád znovu — jinak by ji cizí
+/// program, který si ho zabral, nechal po startu ležet. Konzolový režim
+/// skončí hned: jméno drží nejspíš běžící služba.
+fn spust_ipc(
+    sluzba: bool,
+    handler: ipc::server::Handler,
+    stop: Arc<AtomicBool>,
+) -> Result<std::thread::JoinHandle<()>, Error> {
+    let mut bound = if sluzba { None } else { Some(ipc::server::bind()?) };
+    Ok(std::thread::Builder::new()
+        .name("ipc-server".into())
+        .spawn(move || {
+            // Záchranná síť: přechodné chyby si akceptační smyčka
+            // řeší sama, ale kdyby přesto skončila chybou, server se
+            // naváže znovu. Dřív se jen zalogovalo „IPC server spadl"
+            // a služba dál sbírala data bez rozhraní až do ručního
+            // restartu — SCM recovery nezabere, proces přece běží.
+            let hlasky = ipc::server::Souhrn::new();
+            while !stop.load(Ordering::SeqCst) {
+                let b = match bound.take() {
+                    Some(b) => b,
+                    None => match ipc::server::bind() {
+                        Ok(b) => b,
+                        Err(e) => {
+                            // Jméno drží jiný program, nebo ještě dobíhají
+                            // spojení staré smyčky.
+                            if let Some(pokusu) = hlasky.dalsi() {
+                                tracing::warn!(
+                                    error = %e,
+                                    pid = ipc::server::drzitel(),
+                                    pokusu,
+                                    "IPC server se zatím nedá navázat"
+                                );
+                            }
+                            wait_or_stop(&stop, Duration::from_secs(2));
+                            continue;
+                        }
+                    },
+                };
+                match ipc::server::run(b, Arc::clone(&handler), Arc::clone(&stop)) {
+                    Ok(()) => break,
+                    Err(e) => {
+                        tracing::error!(error = %e, "IPC server spadl, navazuji znovu");
+                        wait_or_stop(&stop, Duration::from_secs(1));
+                    }
+                }
+            }
+        })?)
+}
+
+/// Pong; jiná verze se hlásí nejvýš jednou za minutu, ať smyčka z cizího
+/// programu nevytlačí z logu všechno ostatní.
+fn pong(verze: u32, started: Instant) -> Response {
+    static JINA_VERZE: ipc::server::Souhrn = ipc::server::Souhrn::new();
+    if verze != PROTOCOL_VERSION {
+        if let Some(krat) = JINA_VERZE.dalsi() {
+            tracing::warn!(
+                client = verze,
+                server = PROTOCOL_VERSION,
+                krat,
+                "klient s jinou verzí protokolu"
+            );
+        }
+    }
+    Response::Pong {
+        protocol_version: PROTOCOL_VERSION,
+        uptime_s: started.elapsed().as_secs(),
+    }
+}
+
+/// Složka, ve které databáze leží nebo naposledy ležela.
+fn slozka_db(db: &std::path::Path) -> &std::path::Path {
+    db.parent().unwrap_or(db)
+}
+
+/// Kde databáze je a kam se má přesunout (Nastavení).
+fn umisteni_db(db: &std::path::Path, cfg: &RwLock<Config>, chyba: &RwLock<String>) -> Response {
+    let wanted = cfg.read().expect("config lock poisoned").db_dir.trim().to_string();
+    let vychozi = store::data_dir().unwrap_or_default();
+    let ted = slozka_db(db);
+    // Přání, které nejde splnit, čeká dál; proč, říká `move_error`.
+    let pending = crate::uloziste::cilova_slozka(
+        &wanted,
+        ted,
+        &vychozi,
+        &crate::config::is_fixed_drive,
+    )
+    .map_or(true, |c| !crate::uloziste::stejna(&c, ted));
+    Response::DbLocation {
+        bytes: db_size_bytes(db),
+        free_bytes: win_sys::volumes::free_bytes(ted).unwrap_or(0),
+        pending,
+        move_error: chyba.read().expect("db error lock").clone(),
+        current_path: db.display().to_string(),
+        wanted_dir: wanted,
+        default_dir: vychozi.display().to_string(),
+    }
+}
+
+/// Uloží přání, kam s databází. Jen pro elevovaného správce: služba tu
+/// jako SYSTEM zakládá složku a zapisuje do cesty, kterou určil klient,
+/// a pipe smí otevřít každý přihlášený.
+fn uloz_umisteni(
+    cfg_path: &std::path::Path,
+    dir: &str,
+    db: &std::path::Path,
+    cfg: &RwLock<Config>,
+    klient: &ipc::server::ClientInfo,
+) -> Response {
+    if !klient.is_elevated_admin() {
+        return Response::Error {
+            message: "Přesun databáze smí jen správce — spusť Winsent jako správce \
+                      (pravým tlačítkem → Spustit jako správce)."
+                .into(),
+        };
+    }
+    match crate::config::set_db_dir(cfg_path, dir, slozka_db(db)) {
+        Ok(ulozeno) => {
+            // Propsat i do sdílené konfigurace hned: hot-reload změnu
+            // zachytí až za chvíli, ale UI se ptá okamžitě po uložení.
+            cfg.write().expect("config lock poisoned").db_dir = ulozeno;
+            Response::Ok
+        }
+        Err(e) => Response::Error {
+            message: e.to_string(),
+        },
+    }
+}
+
 /// Spustí démona a blokuje, dokud `stop` nenastaví okolí (SCM handler
-/// nebo Ctrl+C). Vrací se až po korektním úklidu.
-pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
+/// nebo Ctrl+C). Vrací se až po korektním úklidu. `sluzba` = běží pod
+/// SCM, ne v konzoli.
+pub fn run(stop: Arc<AtomicBool>, sluzba: bool) -> Result<(), Error> {
     let started = Instant::now();
     tracing::info!(
         version = env!("CARGO_PKG_VERSION"),
@@ -398,42 +618,92 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     // si o přesun řekl, ten se tiše neprovedl a v Nastavení by dál
     // svítilo „čeká na restart" donekonečna (SPEC 22: nic neselhává mlčky).
     let db_move_error: Arc<RwLock<String>> = Arc::new(RwLock::new(String::new()));
-    let db_path = {
-        let dir = cfg.read().expect("config lock poisoned").db_dir.clone();
+    // Handler IPC se doplní, až bude z čeho odpovídat. Server se spouští
+    // dřív jen tehdy, když se na databázi čeká: okno pak ukáže proč
+    // a jde zvolit jiné místo.
+    let plny: PlnyHandler = Arc::default();
+    let mut ipc_handle = None;
+    let opustit = Arc::new(AtomicBool::new(false));
+    let vychozi = store::data_dir()?;
+    let mut pauza = Duration::from_secs(5);
+    let mut posledni = String::new();
+    let (conn, db_path) = loop {
+        let prani = cfg.read().expect("config lock poisoned").db_dir.clone();
         // ODKUD se stěhuje, říká stopa, ne config. Config nese jen
         // přání „kam"; kdyby se vycházelo z výchozího místa, návrat
         // z jiného disku by nic nepřesunul a založila by se prázdná
         // databáze vedle té plné.
-        let ted = store::db_current_dir()?.join(store::DB_FILE);
-        let chtena = store::db_path_in(&dir).unwrap_or_else(|_| ted.clone());
-        let mut konecna = ted.clone();
-        if chtena != ted {
-            match store::move_db(&ted, &chtena) {
-                Ok(()) => {
-                    tracing::info!(z = %ted.display(), na = %chtena.display(), "databáze přesunuta");
-                    konecna = chtena;
+        let ted = store::db_current_dir()?;
+        let vysledek = crate::uloziste::otevri(&crate::uloziste::Zadani {
+            vychozi: &vychozi,
+            ted: &ted,
+            prani: &prani,
+            opustit: opustit.load(Ordering::SeqCst),
+            pevny: &crate::config::is_fixed_drive,
+            dostupny: &crate::uloziste::svazek_dostupny,
+            zamykat: true,
+        });
+        let proc_ne = match vysledek {
+            Ok(o) => {
+                store::set_db_current_dir(slozka_db(&o.cesta));
+                if !o.duvod.is_empty() {
+                    tracing::warn!("{}", o.duvod);
                 }
-                Err(e) => {
-                    // Zůstává se tam, kde data jsou. Přání je přání,
-                    // historie je historie.
-                    tracing::error!(error = %e, z = %ted.display(), na = %chtena.display(), "přesun databáze selhal");
-                    *db_move_error.write().expect("db error lock") = e.to_string();
-                }
+                *db_move_error.write().expect("db error lock") = o.duvod;
+                break (o.conn, o.cesta);
             }
-        } else {
-            konecna = chtena;
+            Err(e) => e,
+        };
+        // Do logu jen změna důvodu, ne každý pokus.
+        if proc_ne != posledni {
+            tracing::error!("databáze zatím nejde otevřít: {proc_ne}");
         }
-        // Když na původním místě nic není (první start, čerstvá
-        // instalace), založí se rovnou tam, kam se má.
-        if !konecna.exists() && !ted.exists() {
-            konecna = store::db_path_in(&dir).unwrap_or(konecna);
+        *db_move_error.write().expect("db error lock") = proc_ne.clone();
+        posledni = proc_ne;
+        if ipc_handle.is_none() {
+            let (cfg, cfg_path, chyba, opustit, plny) = (
+                Arc::clone(&cfg),
+                cfg_path.clone(),
+                Arc::clone(&db_move_error),
+                Arc::clone(&opustit),
+                Arc::clone(&plny),
+            );
+            let db = ted.join(store::DB_FILE);
+            let handler: ipc::server::Handler = Arc::new(move |req, klient: &_| {
+                if let Some(h) = plny.get() {
+                    return h(req, klient);
+                }
+                match req {
+                    Request::Ping { protocol_version } => pong(protocol_version, started),
+                    Request::QueryDbLocation => umisteni_db(&db, &cfg, &chyba),
+                    Request::SetDbDir { dir } => {
+                        let r = uloz_umisteni(&cfg_path, &dir, &db, &cfg, klient);
+                        if matches!(r, Response::Ok) {
+                            opustit.store(true, Ordering::SeqCst);
+                        }
+                        r
+                    }
+                    _ => Response::Error {
+                        message: chyba.read().expect("db error lock").clone(),
+                    },
+                }
+            });
+            ipc_handle = Some(spust_ipc(sluzba, handler, Arc::clone(&stop))?);
         }
-        if let Some(d) = konecna.parent() {
-            store::set_db_current_dir(d);
+        let do_kdy = Instant::now() + pauza;
+        let predtim = opustit.load(Ordering::SeqCst);
+        while Instant::now() < do_kdy && opustit.load(Ordering::SeqCst) == predtim {
+            wait_or_stop(&stop, Duration::from_secs(1));
+            if stop.load(Ordering::SeqCst) {
+                if let Some(h) = ipc_handle.take() {
+                    ipc::server::wake();
+                    let _ = h.join();
+                }
+                return Ok(());
+            }
         }
-        konecna
+        pauza = (pauza * 2).min(Duration::from_secs(60));
     };
-    let conn = store::open(&db_path)?;
     tracing::info!(db = %db_path.display(), "databáze otevřena, schéma zmigrováno");
 
     // Sampler se inicializuje před store vláknem — statické info
@@ -441,6 +711,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     // hlavním spojením, dokud ho máme.
     let sampler_state = collector_proc::init(&cfg.read().expect("config lock poisoned"))?;
     let statics = collector_proc::static_info(&sampler_state);
+    let mut zname_disky = statics.disks.clone();
     // Sdílená cache ikon aplikací — plní identity worker, čte IPC handler.
     let icon_store = collector_proc::icon_store(&sampler_state);
     // Klon pro inventární vlákno (ikony i pro neběžící aplikace).
@@ -448,6 +719,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     if let Err(e) = store::samples::upsert_disk_names(&conn, &statics.disks) {
         tracing::warn!(error = %e, "zápis názvů disků selhal");
     }
+    // Seznam disků se za běhu mění, zbytek ne.
+    let statics = Arc::new(RwLock::new(statics));
 
     // Nečisté vypnutí + BSOD sken (SPEC 16.2) — ještě hlavním spojením,
     // před startem zapisovacího vlákna.
@@ -516,6 +789,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
         let live = Arc::clone(&live);
         let net_rates = Arc::clone(&net_rates);
         let mut state = sampler_state;
+        let statics = Arc::clone(&statics);
         std::thread::Builder::new()
             .name("sampler".into())
             .spawn(move || {
@@ -540,6 +814,17 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     match collector_proc::tick(&mut state) {
                         Ok((procs, system)) => {
                             let ts = unix_now();
+                            let disky = collector_proc::disky(&state);
+                            if disky != zname_disky.as_slice() {
+                                // Připojený nebo odpojený disk: jméno pro
+                                // přehled i pro grafy z historie. Plný kanál
+                                // = zkusí se to příští sekundu znovu.
+                                let nove = disky.to_vec();
+                                statics.write().expect("statics lock").disks = nove.clone();
+                                if sample_tx.try_send(StoreMsg::JmenaDisku(nove.clone())).is_ok() {
+                                    zname_disky = nove;
+                                }
+                            }
                             if let Some(k) = sber.lock().expect("sber lock").posun(ts) {
                                 if sample_tx.try_send(StoreMsg::Prehled(vec![k])).is_err() {
                                     tracing::warn!("přehled zahozen — zápis nestíhá");
@@ -1216,6 +1501,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
     // a pak řídce (6 h); RescanApps ho vyžádá dřív. Nikdy v cyklu.
     let rescan = Arc::new(AtomicBool::new(false));
     let inv_handle = {
+        let cleanup = Arc::clone(&cleanup_ipc);
+        let obnovovane = Arc::clone(&fs_obnovovane);
         let stop = Arc::clone(&stop);
         let rescan = Arc::clone(&rescan);
         let tx = inv_tx;
@@ -1227,12 +1514,26 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 // COM pro WIC dekódování PNG log (MSIX ikony).
                 win_sys::wic::init_com_for_thread();
                 let mut last_scan: Option<Instant> = None;
+                // Služba startuje před přihlášením: programy „jen pro mě“
+                // jsou vidět, až když se majitel přihlásí.
+                let mut ucty = std::collections::BTreeSet::new();
+                let mut kontrola = Instant::now();
                 while !stop.load(Ordering::SeqCst) {
+                    if kontrola.elapsed() >= Duration::from_secs(60) {
+                        kontrola = Instant::now();
+                        let ted = prihlasene_ucty();
+                        if !ted.is_subset(&ucty) {
+                            last_scan = None;
+                        }
+                        ucty = ted;
+                        srovnej_svazky(&fs_indexes_janitor, &cleanup, &obnovovane);
+                    }
                     let due = last_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(6 * 3600))
                         || rescan.swap(false, Ordering::SeqCst);
                     if due {
                         let t0 = Instant::now();
                         INV_SCANNING.store(true, Ordering::SeqCst);
+                        ucty = prihlasene_ucty();
                         let apps = collector_inv::scan();
                         tracing::info!(
                             apps = apps.len(),
@@ -1321,12 +1622,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
         ))
     };
 
-    // IPC server: navázání na pipe je synchronní — kolize s jinou
-    // instancí démona (běžící služba vs. --console) shodí start hned,
-    // s jasnou chybou. Akceptační smyčka pak běží ve vlastním vlákně.
-    let ipc_bound = ipc::server::bind()?;
+    // IPC server (viz `spust_ipc`).
     let ipc_handle = {
-        let stop = Arc::clone(&stop);
         let live = Arc::clone(&live);
         let self_db_path = db_path.clone();
         let cfg_ipc = Arc::clone(&cfg);
@@ -1336,7 +1633,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
         // neblokuje zapisovací vlákno. Mutex: handler běží ve více
         // obslužných vláknech pipe.
         let read_conn = std::sync::Mutex::new(store::open_readonly(&db_path)?);
-        let statics = statics.clone();
+        let statics = Arc::clone(&statics);
         let icons = icon_store;
         let rescan_flag = Arc::clone(&rescan);
         let fs_idx = Arc::clone(&fs_indexes);
@@ -1358,8 +1655,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             std::sync::Mutex::new(None);
         // Reverzní DNS (v9, SPEC 12.3): PTR jména se cachují a překládá
         // je vlákno na pozadí — lookup umí blokovat sekundy a obslužné
-        // vlákno pipe na něj nesmí čekat. `None` v cache = „zkoušeno,
-        // jméno není" (běžné), ať se tatáž adresa nezkouší dokola.
+        // vlákno pipe na něj nesmí čekat. Pamatuje se i neúspěch, ať se
+        // tatáž adresa nezkouší dokola (viz `DnsJmeno`).
         use crate::prehled::DnsCache;
         let dns_cache: Arc<std::sync::Mutex<DnsCache>> =
             Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
@@ -1371,17 +1668,20 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 .spawn(move || {
                     let _ = win_sys::threading::set_current_thread_below_normal();
                     while let Ok(ip) = dns_rx.recv() {
-                        if cache.lock().expect("dns cache lock").contains_key(&ip) {
+                        let znam = |c: &DnsCache| {
+                            c.get(&ip).is_some_and(|j| j.plati(Instant::now()))
+                        };
+                        if znam(&cache.lock().expect("dns cache lock")) {
                             continue;
                         }
-                        let name = win_sys::rdns::resolve(ip);
+                        let name = win_sys::rdns::preloz(ip);
                         let mut c = cache.lock().expect("dns cache lock");
                         // Strop cache: adres je konečně mnoho, ale po
                         // týdnech běhu by i tak rostla donekonečna.
                         if c.len() >= 4096 {
                             c.clear();
                         }
-                        c.insert(ip, name);
+                        c.insert(ip, crate::prehled::DnsJmeno::new(name, Instant::now()));
                     }
                 })?;
         }
@@ -1521,7 +1821,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     Err(e) => historie_chyba(e),
                 }
             }
-            Request::QuerySysInfo => Response::SysInfo(statics.clone()),
+            Request::QuerySysInfo => Response::SysInfo(statics.read().expect("statics lock").clone()),
             Request::QueryIcon { identity_key } => {
                 // Ikona z cache identity workeru; když ještě není hotová,
                 // vrátí None a UI si zkusí znovu (worker ji doplní).
@@ -1578,19 +1878,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     },
                 }
             }
-            Request::Ping { protocol_version } => {
-                if protocol_version != PROTOCOL_VERSION {
-                    tracing::warn!(
-                        client = protocol_version,
-                        server = PROTOCOL_VERSION,
-                        "klient s jinou verzí protokolu"
-                    );
-                }
-                Response::Pong {
-                    protocol_version: PROTOCOL_VERSION,
-                    uptime_s: started.elapsed().as_secs(),
-                }
-            }
+            Request::Ping { protocol_version } => pong(protocol_version, started),
             Request::QueryProcs => {
                 Response::Procs(live.read().expect("live lock poisoned").procs.clone())
             }
@@ -1616,67 +1904,13 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
             }
             // Kde leží databáze a kam se dá přesunout.
-            Request::QueryDbLocation => {
-                let wanted = cfg_ipc
-                    .read()
-                    .expect("config lock poisoned")
-                    .db_dir
-                    .trim()
-                    .to_string();
-                let default_dir = store::data_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_default();
-                let current = self_db_path.display().to_string();
-                let chtena = store::db_path_in(&wanted)
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|_| current.clone());
-                Response::DbLocation {
-                    bytes: db_size_bytes(&self_db_path),
-                    free_bytes: self_db_path
-                        .parent()
-                        .and_then(win_sys::volumes::free_bytes)
-                        .unwrap_or(0),
-                    pending: chtena != current,
-                    move_error: db_move_error.read().expect("db error lock").clone(),
-                    current_path: current,
-                    wanted_dir: wanted,
-                    default_dir,
-                }
-            }
+            Request::QueryDbLocation => umisteni_db(&self_db_path, &cfg_ipc, &db_move_error),
             // Změna umístění databáze. Sama se tady nic nestěhuje —
             // databáze je otevřená a hýbat s ní pod rukama by znamenalo
             // přijít o rozepsaný WAL. Zapíše se přání a přesun udělá
             // start služby, kdy ji nikdo nedrží.
-            //
-            // Jen pro elevovaného správce. Služba tu jako SYSTEM zakládá
-            // adresář a zapisuje do cesty, kterou určil klient, a po
-            // restartu tam přestěhuje databázi — pipe přitom smí otevřít
-            // každý interaktivní uživatel. Bez téhle kontroly si běžný
-            // účet (nebo malware v jeho relaci) mohl nechat službou
-            // zapisovat tam, kam sám nesmí, a držet její databázi
-            // v adresáři, který ovládá.
-            Request::SetDbDir { .. } if !klient.is_elevated_admin() => Response::Error {
-                message: "Přesun databáze smí jen správce — spusť Winsent jako správce \
-                          (pravým tlačítkem → Spustit jako správce)."
-                    .into(),
-            },
             Request::SetDbDir { dir } => {
-                match crate::config::set_db_dir(&cfg_path_ipc, &dir) {
-                    Ok(()) => {
-                        // Propsat i do sdílené konfigurace hned.
-                        //
-                        // Hot-reload watcher změnu zachytí taky, ale až
-                        // za chvíli — a UI se ptá okamžitě po uložení.
-                        // Bez tohohle vrátil dotaz starou hodnotu a
-                        // vypadalo to, že se nastavení neuložilo.
-                        cfg_ipc.write().expect("config lock poisoned").db_dir =
-                            dir.trim().to_string();
-                        Response::Ok
-                    }
-                    Err(e) => Response::Error {
-                        message: e.to_string(),
-                    },
-                }
+                uloz_umisteni(&cfg_path_ipc, &dir, &self_db_path, &cfg_ipc, klient)
             }
             // Historie z SQLite (graf do minulosti, stav tasků v čase).
             Request::QuerySystemHistory { from, to } => {
@@ -1733,7 +1967,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         // + disk. Index se čte JEDNOU pro celý inventář —
                         // ptát se zvlášť za každou z pěti stovek aplikací
                         // by znamenalo projít registr pětsetkrát.
-                        let idx = validate::uninstall_index();
+                        let idx = validate::uninstall_index(klient.sid().as_deref());
                         // Antiviry ze Security Center (drží se minutu —
                         // WMI by jinak zdrželo každý výpis programů).
                         let bezpecnost = validate::security_dirs();
@@ -1759,7 +1993,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             r.uninstaller_missing = match info {
                                 // Záznam v registru je, ale binárka chybí.
                                 Some(validate::UninstallInfo { exe: Some(exe), .. }) => {
-                                    !std::path::Path::new(exe).exists()
+                                    !validate::odinstalator_na_disku(exe)
                                 }
                                 // Záznam bez odinstalačního příkazu.
                                 Some(_) => true,
@@ -1849,7 +2083,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                         disk_index: v.disk_index,
                     })
                     .collect();
-                let health = zdravi_disku(&statics);
+                let health = zdravi_disku(&statics.read().expect("statics lock"));
                 Response::Volumes { volumes, health }
             }
             // Hardwarový přehled (v9, SPEC kap. 15). Tepelná kaskáda
@@ -1875,8 +2109,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                             disk_index: v.disk_index,
                         })
                         .collect();
-                    let health = zdravi_disku(&statics);
-                    let n = statics.logical_cores.max(1) as usize;
+                    let health = zdravi_disku(&statics.read().expect("statics lock"));
+                    let n = statics.read().expect("statics lock").logical_cores.max(1) as usize;
                     let rep = collector_hw::report(n, health, volumes, unix_now());
                     *cache = Some((Instant::now(), rep));
                 }
@@ -1911,8 +2145,8 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 // Teď se index obstará na místě, přednostně z disku.
                 match zajisti_index(&fs_idx, &fs_build, &cleanup_state, &fs_obnov, letter) {
                     Ok(idx) => {
-                        let hits = idx.search(&query, limit.min(300) as usize);
-                        let rows = hits
+                        let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
+                        let rows = hledej(&idx, &query, limit.min(300) as usize, &mut profily)
                             .into_iter()
                             .map(|h| {
                                 // Velikost jen u souborů (metadata je levné
@@ -1935,8 +2169,21 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             // Duplicity (v4D, SPEC 11.3) — pomalé, on-demand, jen čte.
             Request::FindDuplicates { root, min_size } => {
-                let groups = fs_index::find_duplicates(&root, min_size.max(1), 200_000);
-                Response::Duplicates(groups.into_iter().map(|g| (g.size, g.paths)).collect())
+                let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
+                // Plná cesta: `C:\.\Users\…` by jinak filtr minula. Do cizího
+                // profilu se ani nechodí.
+                let groups = match win_sys::fspath::je_mistni_cesta(&root)
+                    .then(|| win_sys::fspath::full_long_path(&root))
+                    .flatten()
+                {
+                    Some(r) if profily.smi(&r) => {
+                        fs_index::find_duplicates(&r, min_size.max(1), 200_000)
+                    }
+                    _ => Vec::new(),
+                };
+                Response::Duplicates(
+                    profily.skupiny(groups.into_iter().map(|g| (g.size, g.paths)).collect()),
+                )
             }
             // Síť (v9, SPEC kap. 12): snapshot spojení + identita ze
             // sampleru. PTR jména jdou z cache; neznámé adresy se
@@ -1945,7 +2192,11 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             Request::QueryNetwork => {
                 let conns = win_sys::conns::snapshot();
                 for ip in collector_net::addrs_to_resolve(&conns) {
-                    let known = dns_cache.lock().expect("dns cache lock").contains_key(&ip);
+                    let known = dns_cache
+                        .lock()
+                        .expect("dns cache lock")
+                        .get(&ip)
+                        .is_some_and(|j| j.plati(Instant::now()));
                     if !known {
                         let _ = dns_tx.try_send(ip);
                     }
@@ -1964,7 +2215,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                                 publisher: p.publisher.clone(),
                             })
                         },
-                        |ip| cache.get(&ip).cloned().flatten(),
+                        |ip| cache.get(&ip).and_then(|j| j.jmeno.clone()),
                     )
                 };
                 // Trafik za poslední sekundu (ETW) — součet přes
@@ -2129,7 +2380,9 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 dump_path,
             } => {
                 let explicit = (!dump_path.is_empty()).then_some(dump_path.as_str());
-                Response::IncidentDumps(collector_crash::dump::dumps_for(&app, ts, explicit, 600))
+                let text = collector_crash::dump::dumps_for(&app, ts, explicit, 600);
+                let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
+                Response::IncidentDumps(profily.vypisy(&text))
             }
             Request::QueryCollectorHealth => {
                 let slot = live.read().expect("live lock poisoned");
@@ -2241,7 +2494,7 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             // Odinstalace krok 2: znovu zvalidovat a vydat příkaz —
             // spustí ho UI ve své relaci, ne služba (session 0).
-            Request::AuthorizeUninstall { plan_id } => match orch.authorize_uninstall(plan_id) {
+            Request::AuthorizeUninstall { plan_id } => match orch.authorize_uninstall(klient.sid().as_deref(), plan_id) {
                 Ok((command, audit_id)) => Response::UninstallAuthorized { command, audit_id },
                 Err(res) => Response::ActionResult(res),
             },
@@ -2251,10 +2504,15 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 audit_id,
                 identity_key,
                 detail,
-            } => Response::ActionResult(orch.report_uninstall(audit_id, &identity_key, &detail)),
+            } => Response::ActionResult(orch.report_uninstall(
+                klient.sid().as_deref(),
+                audit_id,
+                &identity_key,
+                &detail,
+            )),
             // Mazání krok 2 (v11): znovu zvalidovat a vydat ověřené
             // cesty — do koše je přesune UI pod účtem uživatele.
-            Request::AuthorizeDelete { plan_id } => match orch.authorize_delete(plan_id) {
+            Request::AuthorizeDelete { plan_id } => match orch.authorize_delete(klient.sid().as_deref(), plan_id) {
                 Ok((paths, audit_id)) => Response::DeleteAuthorized { paths, audit_id },
                 Err(res) => Response::ActionResult(res),
             },
@@ -2268,11 +2526,15 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             } => Response::ActionResult(orch.report_delete(audit_id, ok, recycled, &detail)),
             // Stav auto-úklidu (v4E) — progres indexace + výsledek.
             Request::QueryCleanup => {
-                let c = cleanup_state.lock().expect("cleanup lock");
+                let (indexing, running, report) = {
+                    let c = cleanup_state.lock().expect("cleanup lock");
+                    (c.indexing.clone(), c.running, c.report.clone())
+                };
+                let mut profily = crate::profily::Profily::new(|p| klient.smi_vypsat(p));
                 Response::Cleanup {
-                    indexing: c.indexing.clone(),
-                    running: c.running,
-                    report: c.report.clone(),
+                    indexing,
+                    running,
+                    report: report.map(|r| profily.rozbor(r)),
                 }
             }
             // Smazání VLASTNÍHO záznamu incidentu (žádná mutace OS).
@@ -2282,19 +2544,23 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
             }
             // ── Mutační cesta (v5, SPEC 17) — vše přes orchestrátor,
             // nic se nespustí bez Verdict::Allow z validate/.
-            Request::ToggleAction { action } => Response::ActionResult(orch.toggle(action)),
-            Request::PlanAction { action } => match orch.plan(action) {
+            Request::ToggleAction { action } => {
+                Response::ActionResult(orch.toggle(klient.sid().as_deref(), action))
+            }
+            Request::PlanAction { action } => match orch.plan(klient.sid().as_deref(), action) {
                 Ok(plan) => Response::PlanReady(plan),
                 Err(result) => Response::ActionResult(result),
             },
-            Request::ExecuteAction { plan_id } => Response::ActionResult(orch.execute(plan_id)),
+            Request::ExecuteAction { plan_id } => {
+                Response::ActionResult(orch.execute(klient.sid().as_deref(), plan_id))
+            }
             // Startup položky (v6): čtení 6 backendů + spárování
             // s aplikací z inventáře (přes .exe cestu).
             Request::QueryStartup => {
                 // Task Scheduler jde přes COM — obslužné vlákno pipe
                 // ho musí mít inicializované (idempotentní).
                 win_sys::wic::init_com_for_thread();
-                let items = collector_boot::scan();
+                let items = collector_boot::scan(klient.sid().as_deref());
                 let conn = read_conn.lock().expect("read conn lock poisoned");
                 let apps = store::apps::list_apps(&conn).unwrap_or_default();
                 // Instalační cesty aplikací pro párování. Obecné kořeny
@@ -2461,44 +2727,14 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                 }
             }
         });
-        std::thread::Builder::new()
-            .name("ipc-server".into())
-            .spawn(move || {
-                // Záchranná síť: přechodné chyby si akceptační smyčka
-                // řeší sama, ale kdyby přesto skončila chybou, server se
-                // naváže znovu. Dřív se jen zalogovalo „IPC server spadl"
-                // a služba dál sbírala data bez rozhraní až do ručního
-                // restartu — SCM recovery nezabere, proces přece běží.
-                // Ukončit proces s chybou by nepomohlo: služba nemá
-                // nastavené recovery i pro čisté zastavení s chybovým
-                // kódem, takže by zůstala stát úplně.
-                let mut bound = Some(ipc_bound);
-                while !stop.load(Ordering::SeqCst) {
-                    let b = match bound.take() {
-                        Some(b) => b,
-                        None => match ipc::server::bind() {
-                            Ok(b) => b,
-                            Err(e) => {
-                                // Typicky ještě dobíhají spojení staré
-                                // smyčky a drží jméno pipe.
-                                tracing::warn!(
-                                    error = %e,
-                                    "IPC server se zatím nedá znovu navázat"
-                                );
-                                wait_or_stop(&stop, Duration::from_secs(2));
-                                continue;
-                            }
-                        },
-                    };
-                    match ipc::server::run(b, Arc::clone(&handler), Arc::clone(&stop)) {
-                        Ok(()) => break,
-                        Err(e) => {
-                            tracing::error!(error = %e, "IPC server spadl, navazuji znovu");
-                            wait_or_stop(&stop, Duration::from_secs(1));
-                        }
-                    }
-                }
-            })?
+        match ipc_handle {
+            // Server už běží (čekalo se na databázi), stačí doplnit handler.
+            Some(h) => {
+                let _ = plny.set(handler);
+                h
+            }
+            None => spust_ipc(sluzba, handler, Arc::clone(&stop))?,
+        }
     };
 
     // Heartbeat — v0 jediná „práce“ démona. Interval čte z configu
@@ -2912,9 +3148,10 @@ fn store_msg(
             }
             tx.commit()
         }
+        StoreMsg::JmenaDisku(disky) => store::samples::upsert_disk_names(conn, &disky),
         StoreMsg::Inventory(apps) => {
             let n = apps.len();
-            let r = store::apps::replace_inventory(conn, &apps);
+            let r = store::apps::replace_inventory(conn, &apps, &odhlasene_ucty());
             if r.is_ok() {
                 // Razítko až TEĎ, po dopsání — UI podle něj pozná, že
                 // „Obnovit" doběhlo a v DB je opravdu nový stav.
@@ -3043,7 +3280,7 @@ fn startup_crash_scan(conn: &store::Connection) {
                     last_sample,
                     "bsod",
                     None,
-                    Some("nečekané vypnutí — bez minidumpu (výpadek napájení?)"),
+                    Some("nečekané vypnutí (výpadek napájení?)"),
                     Some("{\"no_dump\":true}"),
                     etl.as_deref(),
                     Some(last_sample - 300),
@@ -3183,6 +3420,11 @@ fn build_lnk_index() -> std::collections::HashMap<String, String> {
     map
 }
 
+/// Ikona souboru, ale jen z místního disku (viz `je_mistni_cesta`).
+fn mistni_ikona(cesta: &str) -> Option<win_sys::icon::IconRgba> {
+    win_sys::fspath::je_mistni_cesta(cesta).then(|| win_sys::icon::extract(cesta))?
+}
+
 /// Ikona aplikace z inventáře — řetěz zdrojů: DisplayIcon/UninstallString
 /// → zástupce ze Start Menu (shell vyřeší cíl) → .exe v instalaci
 /// (i o úroveň hlouběji) → PNG logo MSIX balíčku (WIC).
@@ -3215,13 +3457,15 @@ fn inventory_icon(
     });
     if let Some(lnk) = lnk {
         if let Some(target) = win_sys::shortcut::resolve_lnk(&lnk) {
-            if let Some(i) = win_sys::icon::extract(&target) {
+            if let Some(i) = mistni_ikona(&target) {
                 return Some(to_icon_data(i));
             }
         }
         if let Some((icon_path, idx)) = win_sys::shortcut::lnk_icon_location(&lnk) {
             let spec = format!("{icon_path},{idx}");
-            if let Some(i) = win_sys::icon::extract_spec(&spec) {
+            // Zástupce si píše uživatel, může mířit na síť.
+            let mistni = collector_inv::mistni_ikona(&spec);
+            if let Some(i) = mistni.then(|| win_sys::icon::extract_spec(&spec)).flatten() {
                 return Some(to_icon_data(i));
             }
         }
@@ -3433,6 +3677,7 @@ fn to_scan_app(a: collector_inv::AppEntry) -> store::apps::ScanApp {
         publisher: a.publisher,
         version: a.version,
         install_ts: a.install_ts,
+        ucet: a.ucet,
         paths: a
             .paths
             .into_iter()
@@ -3582,6 +3827,12 @@ mod tests {
 #[cfg(test)]
 mod snimek_tests {
     use super::*;
+
+    #[test]
+    fn nove_a_zmizele_svazky() {
+        assert_eq!(zmena_svazku(&['C', 'D'], &['C', 'E']), (vec!['E'], vec!['D']));
+        assert_eq!(zmena_svazku(&['C'], &['C']), (vec![], vec![]));
+    }
 
     #[test]
     fn rozbor_prezije_ulozeni_a_starne() {

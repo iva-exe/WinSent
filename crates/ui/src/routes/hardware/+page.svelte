@@ -23,7 +23,9 @@
 	import { describeProblem } from '$lib/devproblem.js';
 	import { CATEGORIES, categoryOf, hasVidPid } from '$lib/devcategory.js';
 	import { mergeSame } from '$lib/mergesame.js';
-	import { tempTrida, colorForLoad, opotrebeniTrida } from '$lib/barvy.js';
+	import { tempTrida, colorForLoad, opotrebeniTrida, cislo, fmtSoubor } from '$lib/barvy.js';
+	import { obnovuj } from '$lib/obnova.js';
+	import { doba, pocet } from '$lib/widgets/pomoc.js';
 	import { druhTeploty, stavDisku } from '$lib/smart.js';
 	import CategoryNav from '$lib/CategoryNav.svelte';
 	import {
@@ -63,6 +65,7 @@
 	// Obrazovky čte UI proces, ne služba — ta běží v session 0, kde
 	// žádná plocha není a seznam by byl prázdný.
 	let displays = $state([]);
+	let displaysNacteny = false;
 	let loadError = $state('');
 	// Předvyplněné hledání z jiné sekce (pravý klik → Zobrazit zařízení).
 	let filter = $state(page.url.searchParams.get('q') ?? '');
@@ -74,12 +77,28 @@
 	let flashId = $state('');
 	let problemIdx = $state(-1);
 
+	// Sestava a obrazovky se nemění, stačí jednou. Dokud se to nepovede,
+	// zkouší se s každou obnovou hardwaru.
+	async function loadStatics() {
+		if (!statics) statics = await invoke('query_sys_info').catch(() => null);
+		if (!displaysNacteny) {
+			try {
+				displays = await invoke('query_displays');
+				displaysNacteny = true;
+			} catch {
+				/* zkusí se příště */
+			}
+		}
+	}
+
 	async function loadHw() {
+		loadStatics();
 		try {
 			hw = await invoke('query_hardware');
 			loadError = '';
 		} catch (e) {
 			loadError = String(e);
+			return false;
 		}
 	}
 
@@ -92,39 +111,24 @@
 	}
 
 	onMount(() => {
-		invoke('query_sys_info')
-			.then((s) => (statics = s))
-			.catch((e) => (loadError = String(e)));
-		invoke('query_displays')
-			.then((d) => (displays = d))
-			.catch(() => (displays = []));
-		loadHw();
-		loadSys();
-		const t1 = setInterval(loadSys, 2000);
+		const zrusSys = obnovuj(loadSys, 2000);
 		// Tepelná kaskáda sahá na WMI a soupis zařízení na SetupAPI —
 		// po sekundách, ne v cyklu (SPEC 15.2). Služba to ještě cachuje.
-		const t2 = setInterval(loadHw, 8000);
+		const zrusHw = obnovuj(loadHw, 8000);
 		return () => {
-			clearInterval(t1);
-			clearInterval(t2);
+			zrusSys();
+			zrusHw();
 		};
 	});
 
 	// ── Formátování ──
 	function gb(mb) {
-		return mb == null ? '—' : (mb / 1024).toFixed(1) + ' GB';
-	}
-
-	function bytes(b) {
-		if (b == null) return '—';
-		if (b >= 1e12) return (b / 1e12).toFixed(2) + ' TB';
-		if (b >= 1e9) return (b / 1e9).toFixed(1) + ' GB';
-		return (b / 1e6).toFixed(0) + ' MB';
+		return mb == null ? '—' : cislo(mb / 1024, 1) + ' GB';
 	}
 
 	function hours(h) {
 		if (h == null) return null;
-		if (h >= 8760) return (h / 8760).toFixed(1) + ' roku';
+		if (h >= 8760) return cislo(h / 8760, 1) + ' roku';
 		if (h >= 24) return Math.round(h / 24) + ' dní';
 		return h + ' h';
 	}
@@ -251,7 +255,7 @@
 			return spolecne('Základní deska', [model || 'základní deska', b?.product], model, [
 				{
 					label: 'Hledat aktualizaci BIOSu',
-					icon: 'search',
+					icon: 'web',
 					hint: 'jen od výrobce',
 					disabled: !model,
 					run: () => invoke('search_web', { query: `${model} BIOS update` })
@@ -291,7 +295,7 @@
 				problem
 					? {
 							label: 'Co znamená ten problém?',
-							icon: 'search',
+							icon: 'web',
 							hint: `kód ${problem.problem_code}`,
 							run: () =>
 								invoke('search_web', {
@@ -484,7 +488,7 @@
 		});
 		(hw?.disks ?? []).forEach((d) => {
 			if (matches(`${d.model} disk`)) {
-				rows.push({ id: `cmp-disk-${d.index}`, kind: 'disk', disk: d, problem: !!d.critical });
+				rows.push({ id: `cmp-disk-${d.index}`, kind: 'disk', disk: d, problem: !!d.critical || d.stav > 2 });
 			}
 		});
 		if (hw?.board && matches(`deska ${hw.board.manufacturer} ${hw.board.product} bios`)) {
@@ -537,14 +541,13 @@
 			<h1>Hardware</h1>
 			<!-- Počítají se kusy hardwaru, ne řádky ze systému. Číslo
 			     v závorce říká, kolik zařízení z toho Windows udělaly. -->
-			<span class="total label-tech" title="Windows z nich dělají {hw?.devices?.length ?? 0} položek">
+			<span class="sub" title="Windows z nich dělají {hw?.devices?.length ?? 0} položek">
 				{deviceCount} zařízení
 			</span>
 			{#if problems.length}
 				<button class="alarm" onclick={jumpToProblem}>
 					<TriangleAlert size={16} />
-					{problems.length}
-					{problems.length === 1 ? 'problém' : problems.length < 5 ? 'problémy' : 'problémů'}
+					{pocet(problems.length, 'problém', 'problémy', 'problémů')}
 					<span class="alarm-go">
 						{problemIdx >= 0 ? `${problemIdx + 1}/${problems.length}` : 'ukázat'}
 						<ChevronRight size={15} />
@@ -565,7 +568,7 @@
 	<!-- ── Tělo: jediná scrollovaná oblast ── -->
 	<div class="body" bind:this={bodyEl} onscroll={() => catNav?.onScroll()}>
 		{#if loadError}
-			<p class="empty">Nelze načíst hardware: {loadError}</p>
+			<p class="stav-chyba">Nelze načíst hardware: {loadError}</p>
 		{/if}
 
 		{#if componentRows.length}
@@ -640,9 +643,6 @@
 									>{Math.round(sys.cpu_temp_c)} °C</span
 								>
 							{/if}
-							{#if hw?.cpu_thermal?.throttling}
-							{:else}
-							{/if}
 						</div>
 					{:else if r.kind === 'ram'}
 						<div class="ico"><MemoryStick size={20} /></div>
@@ -651,12 +651,12 @@
 							<p class="vendor">{statics?.ram_modules?.[0]?.manufacturer ?? '—'}</p>
 							<dl class="facts">
 								<div><dt>Celkem</dt><dd>{gb(sys?.mem_total_mb)}</dd></div>
-								<div>
-									<dt>Moduly</dt>
-									<dd>
-										{statics?.ram_modules?.length ?? 0} ze {statics?.ram_slots ?? '—'} slotů
-									</dd>
-								</div>
+								{#if statics}
+									<div>
+										<dt>Moduly</dt>
+										<dd>{statics.ram_modules?.length ?? 0} ze {statics.ram_slots ?? '—'} slotů</dd>
+									</div>
+								{/if}
 								<!-- Popiskem je slot — mono verzálky na „DIMM_A1"
 								     sedí doslova a moduly se pod sebou zarovnají. -->
 								{#each statics?.ram_modules ?? [] as m, i (i + ':' + m.slot)}
@@ -754,9 +754,9 @@
 									<div>
 										<dt>{v.letter}:</dt>
 										<dd>
-											{bytes(v.free_bytes)} volných
+											{fmtSoubor(v.free_bytes)} volných
 											<span class="note-v">
-												z {bytes(v.total_bytes)}{v.label ? ` · ${v.label}` : ''} ({v.fs})
+												z {fmtSoubor(v.total_bytes)}{v.label ? ` · ${v.label}` : ''} ({v.fs})
 											</span>
 										</dd>
 									</div>
@@ -823,7 +823,6 @@
 								{/if}
 							</dl>
 						</div>
-						<div class="side"></div>
 					{:else if r.kind === 'battery'}
 						<div class="ico"><BatteryCharging size={20} /></div>
 						<div class="info">
@@ -837,9 +836,9 @@
 									<div>
 										<dt>Kapacita</dt>
 										<dd>
-											{(hw.battery.full_mwh / 1000).toFixed(1)} Wh
+											{cislo(hw.battery.full_mwh / 1000, 1)} Wh
 											<span class="note-v">
-												z původních {(hw.battery.design_mwh / 1000).toFixed(1)} Wh
+												z původních {cislo(hw.battery.design_mwh / 1000, 1)} Wh
 											</span>
 										</dd>
 									</div>
@@ -852,10 +851,7 @@
 								{#if !hw.battery.ac_online && hw.battery.remaining_s}
 									<div>
 										<dt>Zbývá</dt>
-										<dd>
-											{Math.floor(hw.battery.remaining_s / 3600)} h
-											{Math.round((hw.battery.remaining_s % 3600) / 60)} min
-										</dd>
+										<dd>{doba(hw.battery.remaining_s)}</dd>
 									</div>
 								{/if}
 							</dl>
@@ -928,7 +924,7 @@
 							     „rozhraní" = jeden kus rozepsaný systémem. -->
 							{#if mg.count > 1}
 								<button class="parts many" onclick={() => toggleDevice(mg.key)}>
-									{mg.count} kusů
+									{pocet(mg.count, 'kus', 'kusy', 'kusů')}
 									<ChevronRight class="parts-caret" size={12} strokeWidth={2.25} />
 								</button>
 							{:else if d.members.length > 1}
@@ -992,7 +988,7 @@
 		{/each}
 
 			{#if !sections.length}
-			<p class="empty">
+			<p class="stav-prazdno">
 				{filter ? 'Nic neodpovídá hledání.' : 'Soupis hardwaru se načítá…'}
 			</p>
 		{/if}
@@ -1056,44 +1052,19 @@
 
 	/* ── Pevná hlavička ── */
 	.head {
-		display: flex;
-		flex-direction: column;
+		flex-flow: column;
+		align-items: stretch;
 		gap: 10px;
 		flex: none;
 	}
 	.head-top {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 12px;
-	}
-	/* h1 a filtr stejné jako v ostatních sekcích (Programs, On start) —
-	   jedna aplikace, jeden tvar hlavičky. */
-	.head-top h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-		margin: 0;
+		gap: 8px 12px;
 	}
 	.filter {
 		margin-left: auto;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 5px 9px;
-		color: var(--text-dim);
-		background: var(--surface);
-		width: 300px;
-	}
-	.filter input {
-		flex: 1;
-		min-width: 0;
-		background: none;
-		border: none;
-		outline: none;
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-lg);
 	}
 	.clear {
 		background: none;
@@ -1107,10 +1078,6 @@
 	.clear:hover {
 		color: var(--text);
 	}
-	.total {
-		font-variant-numeric: tabular-nums;
-	}
-
 	/* Skok na problém — opakovaným klikáním se mezi nimi cykluje. */
 	.alarm {
 		display: inline-flex;
@@ -1315,25 +1282,6 @@
 		font-size: var(--fs-2xs);
 		color: var(--danger);
 	}
-	.fact {
-		font-size: var(--fs-sm);
-		line-height: 1.4;
-		padding: 4px 11px;
-		border-radius: 7px;
-		background: var(--surface-hover);
-		color: var(--text);
-	}
-	.fact.muted {
-		background: none;
-		padding-left: 2px;
-		padding-right: 2px;
-		color: var(--text-dim);
-	}
-	.fact.mono {
-		font-family: var(--font-mono);
-		font-size: var(--fs-xs);
-	}
-
 	/* Vysvětlení poruchy — co se děje a co to znamená. */
 	.trouble {
 		margin: 9px 0 0;
@@ -1431,11 +1379,5 @@
 	}
 	.pill.hot {
 		background: color-mix(in srgb, var(--danger) 14%, transparent);
-	}
-
-	.empty {
-		color: var(--text-dim);
-		font-size: var(--fs-lg);
-		padding: 20px 0;
 	}
 </style>

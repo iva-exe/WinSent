@@ -45,7 +45,11 @@
 			nacti();
 		});
 		const t = setInterval(nacti, 10_000);
-		return () => clearInterval(t);
+		document.addEventListener('visibilitychange', nacti);
+		return () => {
+			clearInterval(t);
+			document.removeEventListener('visibilitychange', nacti);
+		};
 	});
 	$effect(() => {
 		const v = vybrano;
@@ -67,8 +71,17 @@
 	const aplikace = $derived((vybrano ? usekAplikace : data?.aplikace) ?? []);
 	const cas = (t) => new Date(t * 1000).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
 	const usek = (s) => `${cas(s.od)}–${cas(s.do)}`;
+
+	// Výběr úseku ruší druhý klik na tentýž sloupec i klik mimo graf.
+	let obal;
+	function klikMimo(e) {
+		if (vybrano && !obal?.contains(e.target)) vybrano = null;
+	}
 </script>
 
+<svelte:window onclick={klikMimo} />
+
+<div class="lan-graf" bind:this={obal}>
 {#if chyba}
 	<p class="dim">Historii nejde načíst: {chyba}</p>
 {:else if data && !ts.length}
@@ -94,7 +107,7 @@
 		pinned={vybrano ? (vybrano.od + vybrano.do) / 2 : null}
 		popisZamku={vybrano ? usek(vybrano) : null}
 		onhover={(h) => (hover = h)}
-		onpin={(_t, s) => (vybrano = s)}
+		onpin={(_t, s) => (vybrano = vybrano?.od === s?.od ? null : s)}
 	/>
 	<ul>
 		{#each aplikace.slice(0, 12) as a (a.identity_key)}
@@ -115,6 +128,7 @@
 		{/each}
 	</ul>
 {/if}
+</div>
 
 <style>
 	.hlava {

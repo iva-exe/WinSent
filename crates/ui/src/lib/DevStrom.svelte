@@ -90,7 +90,7 @@
 					akceKopirovat(plna(rel), 'Kopírovat cestu'),
 					akceKopirovat(rel, 'Kopírovat relativní cestu')
 				];
-		openMenu(e, { title: n.name, subtitle: rel, hledat: [n.name], items });
+		openMenu(e, { title: n.name, subtitle: rel, hledat: [], items });
 	}
 </script>
 

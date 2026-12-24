@@ -1,7 +1,7 @@
 // Zdraví disku ze služby: názvy atributů SMART, jejich význam a tvar
 // čísel. Stav a důvody počítá služba (win-sys/smart.rs), tady se jen
 // pojmenovávají — verdikt je tak na všech místech stejný.
-import { TEPLOTY } from './barvy.js';
+import { TEPLOTY, cislo as desetinne } from './barvy.js';
 
 /// Stav ze služby → schod, slovo.
 export const STAVY = [
@@ -23,11 +23,11 @@ export function typDisku(d) {
 	return [d.sbernice, druh].filter(Boolean).join(' ');
 }
 
-/// Objem disku desítkově, jako na krabici: „93.4 TB", „500 GB".
+/// Objem disku desítkově, jako na krabici: „93,4 TB", „500 GB".
 export function fmtDisk(b) {
 	if (b == null) return '—';
-	if (b >= 1e12) return `${(b / 1e12).toFixed(b >= 1e13 ? 1 : 2)} TB`;
-	if (b >= 1e9) return `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB`;
+	if (b >= 1e12) return `${desetinne(b / 1e12, b >= 1e13 ? 1 : 2)} TB`;
+	if (b >= 1e9) return `${desetinne(b / 1e9, b >= 1e10 ? 0 : 1)} GB`;
 	return `${(b / 1e6).toFixed(0)} MB`;
 }
 

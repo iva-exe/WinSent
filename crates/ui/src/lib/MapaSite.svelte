@@ -6,7 +6,7 @@
 	// něco teče). Překreslovat celé SVG kvůli tečkám by zbytečně topilo.
 	//
 	// Poloha je odhad: zem z přibalené tabulky, město jen u sítí, které
-	// ho mají v jménu serveru. Žádná adresa kvůli mapě neopouští počítač.
+	// ho mají v jménu serveru. Na jména se služba ptá nastaveného DNS.
 	import { onMount, untrack } from 'svelte';
 	import { rozbal } from '$lib/rozbal.js';
 	import { SvelteMap } from 'svelte/reactivity';
@@ -83,9 +83,15 @@
 		nacti();
 		const t = setInterval(nacti, 2000);
 		const t2 = setInterval(nactiNedavne, 30000);
+		const priNavratu = () => {
+			nacti();
+			nactiNedavne();
+		};
+		document.addEventListener('visibilitychange', priNavratu);
 		return () => {
 			clearInterval(t);
 			clearInterval(t2);
+			document.removeEventListener('visibilitychange', priNavratu);
 		};
 	});
 
@@ -631,7 +637,7 @@
 		opacity: 0.55;
 	}
 	.cara.drive {
-		stroke: #8a8a93;
+		stroke: var(--text-faint);
 		opacity: 0.3;
 	}
 	.cara.ztlum {
@@ -657,10 +663,10 @@
 		fill: #fff;
 	}
 	.uzel.drive .tecka {
-		fill: #6f6f78;
+		fill: var(--text-faint);
 	}
 	.uzel.drive text {
-		fill: #a0a0aa;
+		fill: var(--text-dim);
 	}
 	.uzel.vybrany text {
 		fill: var(--text);
@@ -686,7 +692,7 @@
 		height: 26px;
 		margin: -13px 0 0 -13px;
 		border-radius: 50%;
-		background: #1b1c22;
+		background: var(--raised);
 		border: 1px solid rgba(255, 255, 255, 0.55);
 		padding: 0;
 		color: #fff;
@@ -733,7 +739,7 @@
 			0 0 3px #0f1014;
 	}
 	.u-pc.drive {
-		color: #a0a0aa;
+		color: var(--text-dim);
 	}
 	.legenda {
 		position: absolute;
@@ -785,7 +791,7 @@
 		padding: 5px 10px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-sm);
-		background: #1b1c22;
+		background: var(--raised);
 		color: var(--text-dim);
 		font: inherit;
 		font-size: var(--fs-sm);
@@ -838,7 +844,7 @@
 		padding: 12px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
-		background: #1b1c22;
+		background: var(--raised);
 		user-select: text;
 	}
 	aside header {
@@ -937,7 +943,7 @@
 		flex-direction: column;
 	}
 	.servery .drive {
-		color: #85858e;
+		color: var(--text-faint);
 	}
 	.jm {
 		flex: 1;

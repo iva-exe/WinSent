@@ -27,6 +27,9 @@ pub const ATTR_DIR: u32 = 0x10;
 pub const ATTR_HIDDEN: u32 = 0x2;
 /// FILE_ATTRIBUTE_SYSTEM.
 pub const ATTR_SYSTEM: u32 = 0x4;
+/// Obsah neleží na disku, otevření nebo čtení ho stáhne z cloudu:
+/// FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS | RECALL_ON_OPEN | OFFLINE.
+const ATTR_JEN_ONLINE: u32 = 0x40_0000 | 0x4_0000 | 0x1000;
 
 /// Jeden záznam indexu.
 struct Node {
@@ -209,6 +212,13 @@ impl VolumeIndex {
     }
 }
 
+/// Je soubor uložený jen online (OneDrive a podobné)? Do hledání
+/// duplicit nesmí: hashování by ho celé stáhlo a na disku stejně
+/// žádné místo nezabírá. Atributy se čtou bez otevření obsahu.
+fn jen_online(attrs: u32) -> bool {
+    attrs & ATTR_JEN_ONLINE != 0
+}
+
 /// Skupina duplicitních souborů (stejná velikost + stejný obsah).
 #[derive(Debug, Clone)]
 pub struct DupGroup {
@@ -230,6 +240,7 @@ pub struct DupGroup {
 pub fn find_duplicates(root: &str, min_size: u64, max_files: usize) -> Vec<DupGroup> {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::Hasher;
+    use std::os::windows::fs::MetadataExt;
 
     if !mistni_koren(root) {
         return Vec::new();
@@ -250,7 +261,7 @@ pub fn find_duplicates(root: &str, min_size: u64, max_files: usize) -> Vec<DupGr
             }
             if meta.is_dir() {
                 stack.push(e.path());
-            } else if meta.len() >= min_size {
+            } else if meta.len() >= min_size && !jen_online(meta.file_attributes()) {
                 by_size.entry(meta.len()).or_default().push(e.path());
                 seen_files += 1;
                 if seen_files >= max_files {
@@ -365,6 +376,7 @@ const DUP_EXTS: &[&str] = &[
 pub fn cleanup_analysis(indexes: &[&VolumeIndex]) -> CleanupReport {
     use std::collections::hash_map::DefaultHasher;
     use std::hash::Hasher;
+    use std::os::windows::fs::MetadataExt;
 
     let mut report = CleanupReport::default();
 
@@ -434,7 +446,7 @@ pub fn cleanup_analysis(indexes: &[&VolumeIndex]) -> CleanupReport {
         for p in paths {
             stats += 1;
             if let Ok(m) = std::fs::metadata(&p) {
-                if m.len() >= 1_000_000 {
+                if m.len() >= 1_000_000 && !jen_online(m.file_attributes()) {
                     by_size.entry(m.len()).or_default().push(p);
                 }
             }
@@ -992,6 +1004,35 @@ mod tests {
         assert!(!je_predek(r"C:\Users\IVA", r"C:\Users\IVAN"));
         assert!(!je_predek(r"C:\Program Files", r"C:\Program Files (x86)\x"));
         assert!(!je_predek(r"C:\a", r"C:\a"));
+    }
+
+    // Atribut OFFLINE jde nastavit i obyčejnému souboru, takže se dá
+    // vyzkoušet celé hledání: soubor „jen online" se nesmí otevřít.
+    #[test]
+    fn duplicity_vynechaji_soubory_jen_online() {
+        assert!(jen_online(0x40_0020) && jen_online(0x4_0000) && jen_online(0x1000));
+        assert!(!jen_online(0x20) && !jen_online(ATTR_HIDDEN | ATTR_SYSTEM));
+
+        let dir = std::env::temp_dir().join("winsent-test-dup-online");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for j in ["a.bin", "b.bin", "c.bin"] {
+            std::fs::write(dir.join(j), vec![7u8; 4096]).unwrap();
+        }
+        let ok = std::process::Command::new("attrib")
+            .arg("+O")
+            .arg(dir.join("c.bin"))
+            .status()
+            .is_ok_and(|s| s.success());
+        let koren = dir.to_string_lossy().into_owned();
+        // Temp přes přesměrování nebo bez attrib: není co ověřit.
+        if ok && mistni_koren(&koren) {
+            let g = find_duplicates(&koren, 1, 100);
+            assert_eq!(g.len(), 1);
+            assert_eq!(g[0].paths.len(), 2, "{:?}", g[0].paths);
+            assert!(g[0].paths.iter().all(|p| !p.ends_with("c.bin")));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

@@ -82,6 +82,44 @@ pub fn open(db_path: &Path) -> Result<Connection, Error> {
     Ok(conn)
 }
 
+/// Je databáze poškozená? Zamčený, nedostupný nebo nečitelný soubor
+/// poškozený není — ten se zkouší znovu.
+pub fn je_poskozena(e: &Error) -> bool {
+    use rusqlite::ErrorCode::{DatabaseCorrupt, NotADatabase};
+    matches!(
+        e,
+        Error::Sqlite(SqlError::SqliteFailure(f, _))
+            if matches!(f.code, DatabaseCorrupt | NotADatabase)
+    )
+}
+
+/// Přejmenuje poškozenou databázi i s WAL vedle (nic se nemaže) a vrátí
+/// její nové jméno.
+pub fn odloz_poskozenou(db: &Path) -> std::io::Result<PathBuf> {
+    let cas = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let nova = side_file(db, &format!(".poskozena-{cas}"));
+    // WAL dřív než databáze: kdyby zůstal, SQLite by ho přehrál do nové.
+    let mut hotove: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for pripona in ["-wal", "-shm", ""] {
+        let (z, na) = (side_file(db, pripona), side_file(&nova, pripona));
+        if !pripona.is_empty() && !z.exists() {
+            continue;
+        }
+        if let Err(e) = std::fs::rename(&z, &na) {
+            // Patří k sobě — co se už přejmenovalo, vrátí se zpátky.
+            for (z, na) in hotove {
+                let _ = std::fs::rename(na, z);
+            }
+            return Err(e);
+        }
+        hotove.push((z, na));
+    }
+    Ok(nova)
+}
+
 /// Cesta k databázi uvnitř datového adresáře.
 pub fn db_path() -> Result<PathBuf, Error> {
     Ok(data_dir()?.join("syswatch.db"))
@@ -474,6 +512,30 @@ mod stehovani {
         naplnit(&na, 4096);
         assert!(move_db(&z, &na).is_err(), "malá databáze na cíli se přepsala");
         assert!(z.exists(), "zdroj zmizel, přestože se nepřesunul");
+    }
+
+    // Poškozená databáze jde stranou i s WAL a na jejím místě jde založit
+    // nová. Zamčená databáze poškozená není.
+    #[test]
+    fn poskozena_se_odlozi_a_zamcena_ne() {
+        let a = temp("poskozena");
+        let db = a.join(DB_FILE);
+        std::fs::write(&db, vec![0x5Au8; 8192]).unwrap();
+        naplnit(&side_file(&db, "-wal"), 64);
+        let e = open(&db).err().expect("nesmysl se nesmí otevřít");
+        assert!(je_poskozena(&e), "{e}");
+        let stranou = odloz_poskozenou(&db).expect("odložení");
+        assert_eq!(std::fs::metadata(&stranou).unwrap().len(), 8192);
+        assert!(!db.exists() && !side_file(&db, "-wal").exists());
+        drop(open(&db).expect("nová databáze"));
+
+        let drzi = Connection::open(&db).unwrap();
+        drzi.execute_batch("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE z (x);")
+            .unwrap();
+        let c = Connection::open(&db).unwrap();
+        c.busy_timeout(Duration::from_millis(10)).unwrap();
+        let e = Error::from(c.execute_batch("CREATE TABLE y (x)").unwrap_err());
+        assert!(!je_poskozena(&e), "{e}");
     }
 
     // Původní místo po přesunu zůstane prázdné, takže cesta zpátky je

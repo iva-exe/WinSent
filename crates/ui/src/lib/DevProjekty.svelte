@@ -206,7 +206,8 @@
 		openMenu(e, {
 			title: p.name,
 			subtitle: p.path,
-			hledat: [p.name],
+			// Jméno projektu ani adresa repozitáře na web nepatří.
+			hledat: [],
 			items: [
 				{
 					label: a?.ide ? `IDE (${a.ide.name})` : 'IDE',
@@ -290,7 +291,7 @@
 </script>
 
 {#if projekty.chyba}
-	<p class="empty">Projekty nejde najít: {projekty.chyba}</p>
+	<p class="stav-chyba">Projekty nejde najít: {projekty.chyba}</p>
 {:else}
 	<div class="cols">
 		<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
@@ -327,10 +328,10 @@
 				<li class="empty-row label-tech">
 					{#if !projekty.dto}
 						hledám projekty…
-					{:else if projekty.rezim !== 'vse' && projekty.dto.projects.length}
-						filtru „{REZIMY.find((r) => r.id === projekty.rezim)?.label}" nic neodpovídá
 					{:else if projekty.filter.trim() && projekty.dto.projects.length}
 						hledání „{projekty.filter.trim()}" nic nenašlo
+					{:else if projekty.rezim !== 'vse' && projekty.dto.projects.length}
+						filtru „{REZIMY.find((r) => r.id === projekty.rezim)?.label}" nic neodpovídá
 					{:else}
 						žádný projekt se nenašel
 					{/if}
@@ -598,7 +599,7 @@
 															openMenu(e, {
 																title: r.name,
 																subtitle: r.url,
-																hledat: [r.url],
+																hledat: [],
 																items: [akceKopirovat(r.url, 'Kopírovat adresu')]
 															})}
 													>

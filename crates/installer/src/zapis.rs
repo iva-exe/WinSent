@@ -123,6 +123,16 @@ pub fn uklid_odlozene(dir: &Path) {
     }
 }
 
+/// Smaže z profilu značky, které nesmí přežít do nové instalace: první
+/// spuštění a zapnuté čtení pro Clauda (`mcp-*`, viz mcp/prepinac.rs
+/// v UI) — jinak by po instalaci rovnou běželo, případně bez ochrany,
+/// a nikdo by to nepotvrdil. Data uživatele zůstávají.
+pub fn uklid_profil(dir: &Path) {
+    for znacka in ["autostart-init", "mcp-zapnuto", "mcp-bez-ochrany"] {
+        let _ = std::fs::remove_file(dir.join(znacka));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -244,5 +254,25 @@ mod tests {
         }
         assert_eq!(obsah(&d), dvojice(&[("a.exe", "nove")]));
         std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn uklid_profilu_maze_jen_znacky() {
+        let dir = std::env::temp_dir().join("winsent-test-uklid-profilu");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["autostart-init", "mcp-zapnuto", "mcp-bez-ochrany", "ui.json", "devtools-historie"] {
+            std::fs::write(dir.join(f), "x").unwrap();
+        }
+        uklid_profil(&dir);
+        let mut zbylo: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .collect();
+        zbylo.sort();
+        assert_eq!(zbylo, ["devtools-historie", "ui.json"]);
+        // Podruhé a bez složky: nic, co by spadlo.
+        uklid_profil(&dir.join("neni"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

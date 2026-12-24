@@ -17,10 +17,12 @@
 	} from 'lucide-svelte';
 	import DevZaznam from '$lib/DevZaznam.svelte';
 	import { rozbal } from '$lib/rozbal.js';
+	import { nazevZasahu } from '$lib/zasahy.js';
 	import { zapisKodu } from '$lib/devtools.svelte.js';
 
 	let audit = $state([]);
 	let loadError = $state('');
+	let nacteno = $state(false);
 	let filter = $state('all'); // all | done | denied | dev
 	// Příkazy z Dev tools. Ty si drží okno aplikace, ne služba (běží pod
 	// uživatelem), takže se tady jen zařadí podle času mezi audit.
@@ -58,16 +60,18 @@
 		}
 	}
 
-	const actionLabel = {
-		startup_toggle: 'přepnutí po spuštění',
-		delete: 'přesun do koše',
-		uninstall: 'odinstalace',
-		purge_ghost: 'odstranění zbytku po programu',
-		kill: 'ukončení procesu',
-		test_toggle: 'testovací přepínač',
-		test_op: 'testovací operace',
-		check_proc: 'kontrola procesu'
-	};
+	/// Bez předpony druhu: „task|\Microsoft\…" → „\Microsoft\…".
+	const bezDruhu = (t) => t.replace(/\b(task|service|folder_\w+|run_\w+)\|/g, '');
+
+	/// Cíl bez interních přípon: „pid 42 @133…" → „pid 42",
+	/// „Steam=false" → „Steam · vypnout".
+	function cil(a) {
+		const t = a.target ?? '';
+		if (a.action === 'startup_toggle') {
+			return bezDruhu(t).replace(/=(true|false)$/, (_, v) => (v === 'true' ? ' · zapnout' : ' · vypnout'));
+		}
+		return a.action === 'kill' ? t.replace(/ @\d+(?= |$)/, '') : t;
+	}
 
 	function fmtTs(ts) {
 		const d = new Date(ts * 1000);
@@ -88,6 +92,8 @@
 	}));
 
 	async function load() {
+		// Skryté okno se neptá; po zobrazení se načte hned.
+		if (document.hidden) return;
 		// Nezávisle na službě: když neběží, historie příkazů se ukáže i tak.
 		invoke('query_devtool_history').then(
 			(d) => (dev = d),
@@ -99,12 +105,17 @@
 		} catch (e) {
 			loadError = String(e);
 		}
+		nacteno = true;
 	}
 
 	onMount(() => {
 		load();
 		const t = setInterval(load, 10000);
-		return () => clearInterval(t);
+		document.addEventListener('visibilitychange', load);
+		return () => {
+			clearInterval(t);
+			document.removeEventListener('visibilitychange', load);
+		};
 	});
 </script>
 
@@ -129,9 +140,11 @@
 	</header>
 
 	{#if loadError}
-		<p class="empty">{loadError}</p>
+		<p class="stav-chyba">Nelze načíst historii: {loadError}</p>
 	{/if}
-	{#if audit.length === 0 && dev.length === 0}
+	{#if !nacteno && !dev.length}
+		<p class="stav-prazdno">Načítám historii…</p>
+	{:else if audit.length === 0 && dev.length === 0}
 		{#if !loadError}
 		<div class="empty explain">
 			<p><b>Zatím žádné zásahy.</b></p>
@@ -200,7 +213,7 @@
 					</span>
 					<span class="r-main">
 						<span class="r-top">
-							<span class="r-act">{actionLabel[a.action] ?? a.action}</span>
+							<span class="r-act">{nazevZasahu(a.action)}</span>
 							{#if a.verdict === 'deny'}
 								<span class="r-badge deny">zamítnuto</span>
 							{:else if a.outcome === 'ok'}
@@ -222,12 +235,12 @@
 								<span class="r-badge warn">{a.outcome ?? '—'}</span>
 							{/if}
 						</span>
-						<span class="r-target mono">{a.target}</span>
+						<span class="r-target mono">{cil(a)}</span>
 						{#if a.deny_reason}
 							<span class="r-reason">{a.deny_reason}</span>
 						{/if}
 						{#if a.reversible}
-							<span class="r-rev"><RotateCcw size={13} /> {a.reversible}</span>
+							<span class="r-rev"><RotateCcw size={13} /> {bezDruhu(String(a.reversible))}</span>
 						{/if}
 					</span>
 					<span class="r-ts mono">{fmtTs(a.ts)}</span>
@@ -249,52 +262,8 @@
 		height: 100%;
 		min-height: 0;
 	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		flex-wrap: wrap;
-	}
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-	}
-	.sub {
-		color: var(--text-faint);
-		font-size: var(--fs-lg);
-	}
 	.seg {
-		display: flex;
-		gap: 2px;
 		margin-left: auto;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 2px;
-		background: var(--surface);
-	}
-	.seg button {
-		background: none;
-		border: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
-		padding: 4px 10px;
-		border-radius: 3px;
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.seg button i {
-		font-style: normal;
-		font-family: var(--font-mono);
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-	}
-	.seg button.active {
-		background: var(--surface-hover);
-		color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--border-strong);
 	}
 	.refresh {
 		background: none;

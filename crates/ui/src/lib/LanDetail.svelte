@@ -19,7 +19,7 @@
 	import LanGraf from '$lib/LanGraf.svelte';
 	import LanCesta from '$lib/LanCesta.svelte';
 	import { posuvne } from '$lib/posuvne.js';
-	import { fmtObjem } from '$lib/barvy.js';
+	import { cislo, fmtLinka, fmtObjem } from '$lib/barvy.js';
 	import { naInternetu } from '$lib/mapa.js';
 	import { sluzbaZarizeni, NESIFROVANE } from '$lib/porty.js';
 	import { DRUHY, POZNANO, jmenoZarizeni, pred } from '$lib/lan.js';
@@ -82,7 +82,7 @@
 	});
 	const dobre = $derived(odezvy.filter((o) => o != null));
 	const nejvic = $derived(Math.max(5, ...dobre));
-	const ms = (v) => (v == null ? '—' : v < 10 ? v.toFixed(1).replace('.', ',') : Math.round(v)) + ' ms';
+	const ms = (v) => (v == null ? '—' : cislo(v, v < 10 ? 1 : 0)) + ' ms';
 
 	// ── otevřené služby ──
 	let zkousi = $state(false);
@@ -111,16 +111,20 @@
 
 	// ── směrovač ──
 	let smer = $state(null);
+	let smerSelhal = $state(false);
+	let smerPokus = $state(0);
 	let ukazIp = $state(false);
 	$effect(() => {
 		id;
+		smerPokus;
 		smer = null;
+		smerSelhal = false;
 		ukazIp = false;
 		if (!smerovac) return;
 		let zije = true;
 		invoke('lan_smerovac', { ip, vse: true })
 			.then((r) => zije && (smer = r))
-			.catch(() => {});
+			.catch(() => zije && (smerSelhal = true));
 		return () => (zije = false);
 	});
 	const doba = (s) => (s >= 86400 ? `${Math.floor(s / 86400)} d ${Math.floor((s % 86400) / 3600)} h` : `${Math.floor(s / 3600)} h ${Math.floor((s % 3600) / 60)} min`);
@@ -132,10 +136,18 @@
 	// ── vlastní jméno, druh a poznámka; jen v tomhle počítači ──
 	let pise = $state(false);
 	let nove = $state({ vlastni: '', druhVlastni: '', poznamka: '' });
+	// Zapomenutí smaže i to, co si uživatel napsal; pak se ptá podruhé.
+	const maPopis = $derived(!!(z.vlastni || z.druhVlastni || z.poznamka));
+	let opravdu = $state(false);
 	$effect(() => {
 		id;
 		pise = false;
+		opravdu = false;
 	});
+	function zapomen() {
+		if (maPopis && !opravdu) opravdu = true;
+		else onzapomen();
+	}
 	function uprav() {
 		nove = { vlastni: z.vlastni, druhVlastni: z.druhVlastni, poznamka: z.poznamka };
 		pise = true;
@@ -199,7 +211,7 @@
 		neco([
 			['připojení', { ethernet: 'kabel', wifi: 'Wi-Fi' }[sit.druh] ?? sit.adapter],
 			['adaptér', sit.popis],
-			['rychlost', sit.rychlost_mbps && `${sit.rychlost_mbps} Mb/s`],
+			['rychlost', sit.rychlost_mbps && fmtLinka(sit.rychlost_mbps)],
 			['signál', sit.signal_pct != null && `${sit.signal_pct} %`],
 			['brána', sit.brana, 1],
 			['DNS', sit.dns.join('\n'), 1],
@@ -250,8 +262,8 @@
 {#if zalozky.length && !pise}
 	<div class="seg" use:posuvne>
 		{#each zalozky as [klic, nazev, pocet] (klic)}
-			<button class:on={aktivni === klic} aria-pressed={aktivni === klic} onclick={() => (zalozka = klic)}>
-				{nazev}{#if pocet}<span class="pocet">{pocet}</span>{/if}
+			<button class:active={aktivni === klic} aria-pressed={aktivni === klic} onclick={() => (zalozka = klic)}>
+				{nazev}{#if pocet}<i>{pocet}</i>{/if}
 			</button>
 		{/each}
 	</div>
@@ -345,7 +357,10 @@
 				<button class="akce" onclick={otevri}><ExternalLink size={14} /> Otevřít stránku zařízení</button>
 			{/if}
 			{#if z.zPameti}
-				<button class="akce" onclick={onzapomen}><Trash2 size={14} /> Zapomenout zařízení</button>
+				<button class="akce" class:opravdu onclick={zapomen} onblur={() => (opravdu = false)}>
+					<Trash2 size={14} />
+					{opravdu ? 'Opravdu? Smaže se i jméno a poznámka' : 'Zapomenout zařízení'}
+				</button>
 			{/if}
 		{:else if aktivni === 'internet'}
 			{#if doma}
@@ -393,7 +408,12 @@
 					{/each}
 				{/if}
 			{:else}
-				<p class="dim">{online ? 'Ptám se směrovače…' : 'Směrovač neodpovídá.'}</p>
+				<p class="dim">
+					{!online ? 'Směrovač neodpovídá.' : smerSelhal ? 'Směrovač stav nehlásí.' : 'Ptám se směrovače…'}
+				</p>
+				{#if online && smerSelhal}
+					<button class="akce" onclick={() => smerPokus++}>Zkusit znovu</button>
+				{/if}
 			{/if}
 		{:else if aktivni === 'provoz'}
 			<h3 class="label-tech" title="Co si mezi sebou posílají ostatní zařízení, z tohohle počítače vidět není.">
@@ -465,34 +485,15 @@
 	.telo > h3:first-child {
 		margin-top: 2px;
 	}
+	/* Přes celou šířku panelu; pět záložek se musí vejít vedle sebe. */
 	.seg {
-		display: flex;
-		gap: 2px;
 		margin: 0 14px 12px 0;
-		padding: 2px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
 	}
 	.seg button {
 		flex: 1;
-		padding: 4px 6px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
+		justify-content: center;
+		padding-inline: 6px;
 		white-space: nowrap;
-		cursor: pointer;
-	}
-	.seg button:hover,
-	.seg button.on {
-		color: var(--text);
-	}
-	.pocet {
-		margin-left: 5px;
-		font-size: var(--fs-2xs);
-		color: var(--text-dim);
 	}
 	.cisla {
 		display: flex;
@@ -509,7 +510,7 @@
 		border-radius: var(--radius-sm);
 		white-space: nowrap;
 	}
-	.cisla + :global(.hlava) {
+	.cisla + :global(.lan-graf) {
 		margin-top: 12px;
 	}
 	.dlazdice {
@@ -593,6 +594,10 @@
 		color: var(--text);
 		font: inherit;
 		outline: none;
+	}
+	input:focus,
+	textarea:focus {
+		border-color: var(--text-dim);
 	}
 	.stav {
 		width: 7px;
@@ -736,6 +741,10 @@
 	}
 	.akce:hover:not(:disabled) {
 		background: var(--surface-hover);
+	}
+	.akce.opravdu {
+		border-color: var(--danger);
+		color: var(--danger);
 	}
 	.akce:disabled {
 		color: var(--text-dim);

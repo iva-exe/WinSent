@@ -12,10 +12,12 @@
 	import { mergeSame } from '$lib/mergesame.js';
 	import { invoke } from '@tauri-apps/api/core';
 	import { goto } from '$app/navigation';
-	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { page } from '$app/state';
 	import { Search, Package, PackageCheck, TriangleAlert, ChevronRight } from 'lucide-svelte';
 	import { byCategory } from '$lib/devcategory.js';
+	import { obnovuj } from '$lib/obnova.js';
+	import { pocet } from '$lib/widgets/pomoc.js';
 
 	let report = $state(null);
 	let loadError = $state('');
@@ -30,16 +32,13 @@
 			loadError = '';
 		} catch (e) {
 			loadError = String(e);
+			return false;
 		}
 	}
 
-	onMount(() => {
-		load();
-		// Ovladače se mění leda novým hardwarem; služba je navíc drží
-		// pět minut v cache.
-		const t = setInterval(load, 300000);
-		return () => clearInterval(t);
-	});
+	// Ovladače se mění leda novým hardwarem; služba je navíc drží
+	// pět minut v cache.
+	onMount(() => obnovuj(load, 300000));
 
 	// Kontextové menu ovladače.
 	//
@@ -71,7 +70,7 @@
 				d.problem_code
 					? {
 							label: 'Co znamená ten problém?',
-							icon: 'search',
+							icon: 'web',
 							hint: `kód ${d.problem_code}`,
 							run: () =>
 								invoke('search_web', {
@@ -210,8 +209,7 @@
 				     Stejné chování jako v Hardwaru. -->
 				<button class="alarm" onclick={jumpToProblem}>
 					<TriangleAlert size={16} />
-					{problems.length}
-					{problems.length === 1 ? "problém" : problems.length < 5 ? "problémy" : "problémů"}
+					{pocet(problems.length, 'problém', 'problémy', 'problémů')}
 					<span class="alarm-go">
 						{problemIdx >= 0 ? problemIdx + 1 + "/" + problems.length : "ukázat"}
 						<ChevronRight size={15} />
@@ -229,11 +227,11 @@
 	</header>
 
 	{#if loadError}
-		<p class="empty">Nelze načíst ovladače: {loadError}</p>
+		<p class="stav-chyba">Nelze načíst ovladače: {loadError}</p>
 	{:else if report}
 		<div class="body" bind:this={bodyEl} onscroll={() => catNav?.onScroll()}>
 			{#if !shown.length}
-				<p class="empty">
+				<p class="stav-prazdno">
 					{filter.trim() ? 'Nic neodpovídá hledání.' : 'V tomhle zobrazení nic není.'}
 				</p>
 			{/if}
@@ -313,7 +311,7 @@
 			</p>
 		</div>
 	{:else}
-		<p class="empty">Načítám ovladače…</p>
+		<p class="stav-prazdno">Načítám ovladače…</p>
 	{/if}
 </div>
 
@@ -352,71 +350,8 @@
 	.facts dd.warn {
 		color: var(--warn);
 	}
-	/* Pole pro hledání — bez tohohle mělo výchozí vzhled prohlížeče
-	   a trčelo z jinak sladěné hlavičky. */
 	.filter {
-		display: flex;
-		align-items: center;
-		gap: 6px;
 		margin-left: auto;
-		padding: 5px 10px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		background: var(--surface);
-		color: var(--text-dim);
-	}
-	.filter:focus-within {
-		border-color: var(--border-strong);
-		color: var(--text);
-	}
-	.filter input {
-		background: none;
-		border: none;
-		outline: none;
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-md);
-		width: 180px;
-	}
-	.filter input::placeholder {
-		color: var(--text-faint);
-	}
-	/* Segmentový přepínač — stejný jazyk jako Programs a On start.
-	   Bez tohohle to byla holá tlačítka prohlížeče. */
-	.seg {
-		display: flex;
-		gap: 2px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 2px;
-		background: var(--surface);
-	}
-	.seg button {
-		background: none;
-		border: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
-		padding: 4px 10px;
-		border-radius: 3px;
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.seg button i {
-		font-style: normal;
-		font-family: var(--font-mono);
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-	}
-	.seg button.active {
-		background: var(--surface-hover);
-		color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--border-strong);
-	}
-	.seg button:hover:not(.active) {
-		color: var(--text);
 	}
 	.page {
 		display: flex;
@@ -426,15 +361,16 @@
 		gap: 12px;
 	}
 	.head {
-		display: flex;
-		flex-direction: column;
+		flex-flow: column;
+		align-items: stretch;
 		gap: 10px;
 		flex: none;
 	}
 	.head-top {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 12px;
+		gap: 8px 12px;
 	}
 	.body {
 		flex: 1;
@@ -552,6 +488,14 @@
 		border-radius: 999px;
 		vertical-align: middle;
 	}
+	/* Stejný název položky jako v Hardware. */
+	.info h3 {
+		margin: 0;
+		font-size: 1.06rem;
+		font-weight: 600;
+		line-height: 1.3;
+		word-break: break-word;
+	}
 	.vendor {
 		margin: 3px 0 0;
 		font-size: var(--fs-md);
@@ -594,11 +538,6 @@
 		border-radius: 50%;
 		background: var(--ok);
 	}
-	.empty {
-		color: var(--text-dim);
-		font-size: var(--fs-lg);
-		padding: 20px 0;
-	}
 	@keyframes flash {
 		0%,
 		55% {
@@ -609,12 +548,6 @@
 			border-color: var(--border);
 			background: var(--surface);
 		}
-	}
-	/* Sekce kategorií — stejný jazyk jako Hardware a Security. */
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-		margin: 0;
 	}
 	.item.bad .ico {
 		color: var(--danger);
@@ -629,9 +562,5 @@
 		font-size: var(--fs-sm);
 		line-height: 1.55;
 		color: var(--text-faint);
-	}
-	.note code {
-		font-family: var(--font-mono);
-		font-size: var(--fs-xs);
 	}
 </style>

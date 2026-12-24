@@ -7,7 +7,7 @@
 	import SadaGrafu from '$lib/SadaGrafu.svelte';
 	import { Osa } from '$lib/osa.svelte.js';
 	import { zatezSystemu } from '$lib/sysload.js';
-	import { barvaBunky, fmtBps, fmtMem } from '$lib/barvy.js';
+	import { barvaBunky, cislo, fmtBps, fmtMem } from '$lib/barvy.js';
 
 	const props = $props();
 	// Rodič si vybranou aplikaci skládá s každým načtením znovu; odvozená
@@ -145,7 +145,12 @@
 
 	onMount(() => {
 		const t = setInterval(vzorek, 1000);
-		const t2 = setInterval(() => !document.hidden && nactiSit(nyni() - 60), 5000);
+		const t2 = setInterval(() => {
+			if (document.hidden) return;
+			// Historie se předtím nenačetla: zkusit ji znovu.
+			if (chyba) nactiHistorii();
+			else nactiSit(nyni() - 60);
+		}, 5000);
 		// Po probuzení okna se zmeškaný úsek dotáhne ze služby.
 		const vid = () => !document.hidden && nactiHistorii();
 		document.addEventListener('visibilitychange', vid);
@@ -167,7 +172,7 @@
 	const radky = $derived(
 		[...(pinned == null ? zive : (tehdy ?? []))].sort((a, b) => b.cpu_pct - a.cpu_pct || b.ws_bytes - a.ws_bytes)
 	);
-	const pct = (v) => (v == null ? '—' : `${v.toFixed(1)} %`);
+	const pct = (v) => (v == null ? '—' : `${cislo(v, 1)} %`);
 
 	function klikMimo(e) {
 		if (pinned != null && !obal?.contains(e.target)) pinned = null;
@@ -177,7 +182,7 @@
 <svelte:window onclick={klikMimo} />
 
 <div bind:this={obal}>
-	{#if chyba}<p class="dim">Historii programu nejde načíst: {chyba}</p>{/if}
+	{#if chyba}<p class="stav-chyba">Historii programu nejde načíst: {chyba}</p>{/if}
 	<SadaGrafu {grafy} {osa} {ted} {pinned} vyska={96} onpin={(t) => (pinned = t)} />
 
 	<h3 class="label-tech">

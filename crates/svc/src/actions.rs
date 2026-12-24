@@ -20,9 +20,27 @@ const PLAN_TTL_S: i64 = 60;
 /// cesty zapomenou — záznam v auditu zůstane „probíhá".
 const DELETE_REPORT_TTL_S: i64 = 3600;
 
+/// Kolik nepotvrzených plánů se drží. Člověk jich má rozdělaný jeden;
+/// strop je proti klientovi, který jen plánuje a nic nepotvrdí.
+const MAX_PLANU: usize = 64;
+
+/// Nejdelší text (znaků), který se do auditu zapíše jedním sloupcem.
+/// Audit se nemaže nikdy, takže bez stropu by ho klient nafoukl.
+const AUDIT_TEXT: usize = 1000;
+
+/// Zkrátí text pro audit; běžné cíle a důvody se vejdou celé.
+fn zkrat(s: &str) -> std::borrow::Cow<'_, str> {
+    match s.char_indices().nth(AUDIT_TEXT) {
+        None => s.into(),
+        Some((i, _)) => format!("{}… (zkráceno)", &s[..i]).into(),
+    }
+}
+
 /// Plán, jak ho uživatel viděl, a co k němu služba drží stranou.
 struct UlozenyPlan {
     plan: ActionPlan,
+    /// Účet, který si plán vyžádal. Jiný ho provést nesmí.
+    sid: Option<String>,
     /// Zmrazený strom ukončení (v11): přesně ty procesy (pid + čas
     /// vzniku), které uživatel v plánu potvrdil. Při provedení se znovu
     /// NEpočítá — jinak by padlo i to, co v plánu nebylo.
@@ -98,13 +116,13 @@ impl Orchestrator {
             &conn,
             unix_now(),
             action.name(),
-            &action.target(),
+            &zkrat(&action.target()),
             action.class().as_str(),
             verdict,
-            deny_reason,
+            deny_reason.map(zkrat).as_deref(),
             outcome,
-            reversible.as_deref(),
-            detail,
+            reversible.as_deref().map(zkrat).as_deref(),
+            detail.map(zkrat).as_deref(),
         )
         .unwrap_or_else(|e| {
             // Audit selhal → akce se stejně hlásí, ale hlasitě do logu.
@@ -114,8 +132,8 @@ impl Orchestrator {
     }
 
     /// T0: validace + provedení + ověření v jednom volání (< 50 ms).
-    /// Bez potvrzení — akce je vratná z definice.
-    pub fn toggle(&self, action: Action) -> ActionResult {
+    /// Bez potvrzení — akce je vratná z definice. `sid` = účet klienta.
+    pub fn toggle(&self, sid: Option<&str>, action: Action) -> ActionResult {
         let t0 = Instant::now();
         if action.class() != ActionClass::T0 {
             let reason = "akce není třídy T0 — vyžaduje plán a potvrzení".to_string();
@@ -125,13 +143,13 @@ impl Orchestrator {
         // Startup položky sahají na Task Scheduler přes COM — obslužné
         // vlákno pipe ho potřebuje inicializované (idempotentní).
         win_sys::wic::init_com_for_thread();
-        let mut ctx = validate::LiveContext::new();
+        let mut ctx = validate::LiveContext::pro_klienta(sid.map(str::to_string));
         if let validate::Verdict::Deny { reason } = validate::validate(&action, &mut ctx) {
             let id = self.audit(&action, "deny", Some(&reason), None, None);
             return deny_result(reason, t0, id);
         }
         // Fáze 3 + 4: ověření proti stavu — nikdy mlčky (SPEC 17.4).
-        let (verified, rolled_back, detail) = execute_for(&action);
+        let (verified, rolled_back, detail) = execute_for(&action, sid);
         let outcome = if verified {
             "ok"
         } else if rolled_back {
@@ -151,9 +169,9 @@ impl Orchestrator {
 
     /// T1 fáze 1 — PLÁN (+ časná validace pro UX; rozhodná validace
     /// běží znovu ČERSTVĚ při Execute).
-    pub fn plan(&self, action: Action) -> Result<ActionPlan, ActionResult> {
+    pub fn plan(&self, sid: Option<&str>, action: Action) -> Result<ActionPlan, ActionResult> {
         let t0 = Instant::now();
-        let mut ctx = validate::LiveContext::new();
+        let mut ctx = validate::LiveContext::pro_klienta(sid.map(str::to_string));
         if let validate::Verdict::Deny { reason } = validate::validate(&action, &mut ctx) {
             let id = self.audit(&action, "deny", Some(&reason), None, None);
             return Err(deny_result(reason, t0, id));
@@ -165,7 +183,7 @@ impl Orchestrator {
                 let (tree, steps) = actor_proc::plan(&action);
                 (steps, tree.victims)
             }
-            _ => (plan_for(&action), Vec::new()),
+            _ => (plan_for(&action, sid), Vec::new()),
         };
         let plan = ActionPlan {
             plan_id: self.next_id.fetch_add(1, Ordering::SeqCst),
@@ -180,10 +198,16 @@ impl Orchestrator {
         // nástroje strop mít musí (SPEC 2.3).
         let now = unix_now();
         plans.retain(|_, p| p.plan.expires_ts >= now);
+        while plans.len() >= MAX_PLANU {
+            // Čísla plánů rostou, nejmenší je nejstarší.
+            let Some(nejstarsi) = plans.keys().min().copied() else { break };
+            plans.remove(&nejstarsi);
+        }
         plans.insert(
             plan.plan_id,
             UlozenyPlan {
                 plan: plan.clone(),
+                sid: sid.map(str::to_string),
                 obeti,
             },
         );
@@ -192,7 +216,7 @@ impl Orchestrator {
     }
 
     /// T1 fáze 2–4 — po potvrzení uživatelem. Plán je jednorázový.
-    pub fn execute(&self, plan_id: u64) -> ActionResult {
+    pub fn execute(&self, sid: Option<&str>, plan_id: u64) -> ActionResult {
         let t0 = Instant::now();
         let ulozeny = {
             let mut plans = self.plans.lock().expect("plans lock");
@@ -210,9 +234,9 @@ impl Orchestrator {
                     -1,
                 );
             }
-            plans.remove(&plan_id)
+            vezmi_plan(&mut plans, plan_id, sid)
         };
-        let Some(UlozenyPlan { plan, obeti }) = ulozeny else {
+        let Some(UlozenyPlan { plan, obeti, .. }) = ulozeny else {
             return deny_result("plán neexistuje (už proveden, nebo nikdy nevznikl)", t0, -1);
         };
         let action = plan.action;
@@ -222,7 +246,7 @@ impl Orchestrator {
             return deny_result(reason, t0, id);
         }
         // Fáze 2: validace proti ŽIVÉMU stavu teď, ne při plánu (17.3).
-        let mut ctx = validate::LiveContext::new();
+        let mut ctx = validate::LiveContext::pro_klienta(sid.map(str::to_string));
         if let validate::Verdict::Deny { reason } = validate::validate(&action, &mut ctx) {
             let id = self.audit(&action, "deny", Some(&reason), None, None);
             return deny_result(reason, t0, id);
@@ -241,7 +265,7 @@ impl Orchestrator {
                 let out = actor_proc::execute_frozen(&obeti);
                 (out.ok && actor_proc::verify(&action), false, out.detail)
             }
-            _ => execute_for(&action),
+            _ => execute_for(&action, sid),
         };
         let outcome = if verified {
             "ok"
@@ -268,9 +292,13 @@ impl Orchestrator {
     /// validuje živý stav, cesty se převedou na kanonický tvar a zapíše
     /// se audit; přesun do koše udělá UI pod tokenem uživatele. Vrací
     /// přesně ty cesty, které vrstva ověřila — jiné UI mazat nemá.
-    pub fn authorize_delete(&self, plan_id: u64) -> Result<(Vec<String>, i64), ActionResult> {
+    pub fn authorize_delete(
+        &self,
+        sid: Option<&str>,
+        plan_id: u64,
+    ) -> Result<(Vec<String>, i64), ActionResult> {
         let t0 = Instant::now();
-        let ulozeny = self.plans.lock().expect("plans lock").remove(&plan_id);
+        let ulozeny = vezmi_plan(&mut self.plans.lock().expect("plans lock"), plan_id, sid);
         let Some(UlozenyPlan { plan, .. }) = ulozeny else {
             return Err(deny_result(
                 "plán neexistuje (už použit, nebo nikdy nevznikl)",
@@ -288,7 +316,7 @@ impl Orchestrator {
             return Err(deny_result(reason, t0, id));
         }
         // Validace proti ŽIVÉMU stavu teď, ne při plánu (SPEC 17.3).
-        let mut ctx = validate::LiveContext::new();
+        let mut ctx = validate::LiveContext::pro_klienta(sid.map(str::to_string));
         if let validate::Verdict::Deny { reason } = validate::validate(&action, &mut ctx) {
             let id = self.audit(&action, "deny", Some(&reason), None, None);
             return Err(deny_result(reason, t0, id));
@@ -370,7 +398,7 @@ impl Orchestrator {
                 recycled,
             ),
         };
-        if let Err(e) = store::audit::set_outcome(&conn, audit_id, outcome, &detail) {
+        if let Err(e) = store::audit::set_outcome(&conn, audit_id, outcome, &zkrat(&detail)) {
             tracing::error!(error = %e, "doplnění výsledku mazání do auditu selhalo");
         }
         let zpet = actor_file::undo_hint(v_kosi);
@@ -394,9 +422,13 @@ impl Orchestrator {
     /// pozorovaný následek byl zásek systému a rozbité audio. Proto se
     /// tady jen znovu validuje živý stav, přečte se ČERSTVÝ příkaz
     /// z registru a zapíše audit; spuštění dělá UI ve své relaci.
-    pub fn authorize_uninstall(&self, plan_id: u64) -> Result<(String, i64), ActionResult> {
+    pub fn authorize_uninstall(
+        &self,
+        sid: Option<&str>,
+        plan_id: u64,
+    ) -> Result<(String, i64), ActionResult> {
         let t0 = Instant::now();
-        let ulozeny = self.plans.lock().expect("plans lock").remove(&plan_id);
+        let ulozeny = vezmi_plan(&mut self.plans.lock().expect("plans lock"), plan_id, sid);
         let Some(UlozenyPlan { plan, .. }) = ulozeny else {
             return Err(deny_result(
                 "plán neexistuje (už použit, nebo nikdy nevznikl)",
@@ -414,14 +446,14 @@ impl Orchestrator {
             return Err(deny_result(reason, t0, id));
         }
         // Validace proti ŽIVÉMU stavu teď, ne při plánu (SPEC 17.3).
-        let mut ctx = validate::LiveContext::new();
+        let mut ctx = validate::LiveContext::pro_klienta(sid.map(str::to_string));
         if let validate::Verdict::Deny { reason } = validate::validate(&action, &mut ctx) {
             let id = self.audit(&action, "deny", Some(&reason), None, None);
             return Err(deny_result(reason, t0, id));
         }
         // Příkaz čte vrstva sama z registru — UI ho nemůže podvrhnout.
         let name = identity_key.strip_prefix("app:").unwrap_or(identity_key);
-        let Some(command) = validate::uninstall_command(name) else {
+        let Some(command) = validate::uninstall_command(name, sid) else {
             let reason = "odinstalační příkaz se v registru nenašel";
             let id = self.audit(&action, "deny", Some(reason), None, None);
             return Err(deny_result(reason, t0, id));
@@ -446,6 +478,7 @@ impl Orchestrator {
     /// Rozhoduje registr, ne návratový kód odinstalátoru ani UI.
     pub fn report_uninstall(
         &self,
+        sid: Option<&str>,
         audit_id: i64,
         identity_key: &str,
         detail: &str,
@@ -482,7 +515,7 @@ impl Orchestrator {
         let action = Action::UninstallApp {
             identity_key: identity_key.to_string(),
         };
-        let verified = actor_app::verify(&action);
+        let verified = actor_app::verify(&action, sid);
         // Odinstalátor, který práci jen předal svému launcheru, se vrací
         // hned a v registru je aplikace pořád — to není selhání, to je
         // stav „čeká se na tebe v okně Steamu". Hlásit `failed` znamenalo
@@ -490,7 +523,7 @@ impl Orchestrator {
         // nikdy nepokazilo.
         let name = identity_key.strip_prefix("app:").unwrap_or(identity_key);
         let handoff = (!verified && !start_selhal)
-            .then(|| validate::uninstall_command(name))
+            .then(|| validate::uninstall_command(name, sid))
             .flatten()
             .and_then(|c| actor_app::hands_off(&c));
         let outcome = match (verified, handoff) {
@@ -513,7 +546,7 @@ impl Orchestrator {
                     audit_id,
                 );
             }
-            if let Err(e) = store::audit::set_outcome(&conn, audit_id, outcome, &detail) {
+            if let Err(e) = store::audit::set_outcome(&conn, audit_id, outcome, &zkrat(&detail)) {
                 tracing::error!(error = %e, "doplnění výsledku do auditu selhalo");
             }
         }
@@ -527,21 +560,34 @@ impl Orchestrator {
     }
 }
 
+/// Vyzvedne plán (je jednorázový). Cizí plán zůstane, kde je: čísla jdou
+/// po sobě, takže by je druhý přihlášený účet uhodl.
+fn vezmi_plan(
+    plans: &mut HashMap<u64, UlozenyPlan>,
+    id: u64,
+    sid: Option<&str>,
+) -> Option<UlozenyPlan> {
+    if plans.get(&id)?.sid.as_deref() != sid {
+        return None;
+    }
+    plans.remove(&id)
+}
+
 /// Plán podle typu akce — exekutor si vybírá orchestrátor, ne UI.
-fn plan_for(action: &Action) -> Vec<core_types::action::PlanStep> {
+fn plan_for(action: &Action, sid: Option<&str>) -> Vec<core_types::action::PlanStep> {
     match action {
         Action::KillProc { .. } => actor_proc::plan(action).1,
         Action::DeleteFiles { .. } => actor_file::plan(action),
 
-        Action::UninstallApp { .. } => actor_app::plan(action),
-        Action::PurgeGhost { .. } => actor_app::purge_plan(action),
+        Action::UninstallApp { .. } => actor_app::plan(action, sid),
+        Action::PurgeGhost { .. } => actor_app::purge_plan(action, sid),
         _ => actor_toggle::plan(action),
     }
 }
 
 /// Provedení + ověření podle typu akce (fáze 3 a 4).
 /// Vrací (ok, rolled_back, detail).
-fn execute_for(action: &Action) -> (bool, bool, String) {
+fn execute_for(action: &Action, sid: Option<&str>) -> (bool, bool, String) {
     match action {
         // Pojistka: ukončuje se jen zmrazený strom z potvrzeného plánu
         // (`Orchestrator::execute`). Sem by se kill dostal jen novou
@@ -563,8 +609,8 @@ fn execute_for(action: &Action) -> (bool, bool, String) {
         // a prázdné složky, žádné okno se neotvírá, takže session 0
         // nevadí — a naopak jsou tu práva, která uživatel mít nemusí.
         Action::PurgeGhost { .. } => {
-            let (ok, detail) = actor_app::purge_execute(action);
-            (ok && actor_app::purge_verify(action), false, detail)
+            let (ok, detail) = actor_app::purge_execute(action, sid);
+            (ok && actor_app::purge_verify(action, sid), false, detail)
         }
         // Pojistka: odinstalátor se ze služby NIKDY nespouští. Kdyby
         // sem akce přesto dorazila (nová cesta v kódu), skončí tady —
@@ -575,8 +621,8 @@ fn execute_for(action: &Action) -> (bool, bool, String) {
             "odinstalátor spouští UI v relaci uživatele — služba ho nespouští".into(),
         ),
         _ => {
-            let out = actor_toggle::execute(action);
-            let verified = out.ok && actor_toggle::verify(action);
+            let out = actor_toggle::execute(action, sid);
+            let verified = out.ok && actor_toggle::verify(action, sid);
             (verified, out.rolled_back, out.detail)
         }
     }
@@ -649,7 +695,7 @@ mod tests {
     fn expired_plan_rejected() {
         let o = orch();
         let plan = o
-            .plan(Action::TestOp {
+            .plan(None, Action::TestOp {
                 target: "demo".into(),
                 fail_at: None,
             })
@@ -661,16 +707,68 @@ mod tests {
             .unwrap()
             .plan
             .expires_ts = 1;
-        let r = o.execute(plan.plan_id);
+        let r = o.execute(None, plan.plan_id);
         assert_eq!(r.verdict, "deny");
         assert!(r.deny_reason.unwrap().contains("vypršel"));
+    }
+
+    // Kdo jen plánuje a nepotvrzuje, nesmí plnit paměť služby.
+    #[test]
+    fn planu_je_nejvys_strop() {
+        let o = orch();
+        let plan = |o: &Orchestrator| {
+            o.plan(None, Action::TestOp {
+                target: "demo".into(),
+                fail_at: None,
+            })
+            .expect("plán projde")
+            .plan_id
+        };
+        let prvni = plan(&o);
+        let posledni = (0..MAX_PLANU).map(|_| plan(&o)).last().expect("plány");
+        assert_eq!(o.plans.lock().unwrap().len(), MAX_PLANU);
+        assert_eq!(o.execute(None, prvni).verdict, "deny", "nejstarší vypadl");
+        assert_eq!(o.execute(None, posledni).verdict, "allow");
+    }
+
+    // Plán jednoho účtu neprovede jiný — a o plán tím nepřijde.
+    #[test]
+    fn cizi_plan_neprojde() {
+        let o = orch();
+        let (a, b) = (Some("S-1-5-21-1-1-1-1001"), Some("S-1-5-21-1-1-1-1002"));
+        let id = o
+            .plan(a, Action::TestOp {
+                target: "demo".into(),
+                fail_at: None,
+            })
+            .expect("plán projde")
+            .plan_id;
+        assert_eq!(o.execute(b, id).verdict, "deny");
+        assert_eq!(o.execute(None, id).verdict, "deny");
+        assert_eq!(o.execute(a, id).verdict, "allow");
+    }
+
+    // Audit se nemaže, takže dlouhý text od klienta se do něj nedostane.
+    #[test]
+    fn audit_nenafoukne_dlouhy_cil() {
+        let o = orch();
+        let r = o.toggle(None, Action::StartupToggle {
+            id: format!("run_user|{}", "ž".repeat(100_000)),
+            on: true,
+        });
+        assert_eq!(r.verdict, "deny");
+        let conn = o.audit_conn.lock().unwrap();
+        let radek = store::audit::recent(&conn, 1).unwrap().remove(0);
+        assert!(radek.target.chars().count() < AUDIT_TEXT + 20);
+        assert!(radek.deny_reason.unwrap().len() < 200);
+        assert_eq!(zkrat("app:běžný program"), "app:běžný program");
     }
 
     // T1 akce nesmí projít T0 (toggle) cestou — vyžaduje plán+potvrzení.
     #[test]
     fn t1_via_toggle_denied() {
         let o = orch();
-        let r = o.toggle(Action::TestOp {
+        let r = o.toggle(None, Action::TestOp {
             target: "demo".into(),
             fail_at: None,
         });
@@ -681,7 +779,7 @@ mod tests {
     #[test]
     fn deny_leaves_audit_trail() {
         let o = orch();
-        let r = o.toggle(Action::TestToggle {
+        let r = o.toggle(None, Action::TestToggle {
             key: "spatny:klic".into(),
             on: true,
         });
@@ -725,7 +823,7 @@ mod tests {
             Some("ok"),
             None,
         );
-        let r = o.report_uninstall(kill, "app:cokoli", "podvrh");
+        let r = o.report_uninstall(None, kill, "app:cokoli", "podvrh");
         assert_eq!(r.verdict, "deny");
         assert_eq!(outcome_of(&o, kill).as_deref(), Some("ok"));
 
@@ -740,12 +838,12 @@ mod tests {
             None,
         );
         // Prázdný klíč od klienta (UI po zrušeném UAC) se ignoruje.
-        let r = o.report_uninstall(uninst, "", "spuštění selhalo");
+        let r = o.report_uninstall(None, uninst, "", "spuštění selhalo");
         assert_eq!(r.verdict, "allow");
         assert_eq!(outcome_of(&o, uninst).as_deref(), Some("ok"));
 
         // Podruhé už je záznam uzavřený.
-        let r = o.report_uninstall(uninst, "", "znovu");
+        let r = o.report_uninstall(None, uninst, "", "znovu");
         assert_eq!(r.verdict, "deny");
     }
 
@@ -758,17 +856,17 @@ mod tests {
         std::fs::write(&f, b"x").expect("zapsat");
         let p = f.to_string_lossy().into_owned();
         let plan = o
-            .plan(Action::DeleteFiles {
+            .plan(None, Action::DeleteFiles {
                 paths: vec![p.clone()],
             })
             .expect("temp soubor projde plánem");
 
         // ExecuteAction mazání odmítne a plán NEspotřebuje.
-        let r = o.execute(plan.plan_id);
+        let r = o.execute(None, plan.plan_id);
         assert_eq!(r.verdict, "deny");
         assert!(f.exists(), "služba nesmí mazat");
 
-        let (cesty, audit_id) = o.authorize_delete(plan.plan_id).expect("schváleno");
+        let (cesty, audit_id) = o.authorize_delete(None, plan.plan_id).expect("schváleno");
         assert_eq!(cesty.len(), 1);
         assert!(cesty[0].eq_ignore_ascii_case(&p));
         assert!(f.exists(), "schválení samo nic nemaže");
@@ -777,7 +875,7 @@ mod tests {
         // byl slib, který zrušení nebo smazání natrvalo nedodrží.
         assert_eq!(reversible_of(&o, audit_id), None);
         // Plán je jednorázový.
-        assert!(o.authorize_delete(plan.plan_id).is_err());
+        assert!(o.authorize_delete(None, plan.plan_id).is_err());
 
         // UI tvrdí úspěch, ale soubor tu pořád je → rozhodne disk;
         // a v koši nic není, ať UI hlásí cokoli.
@@ -816,11 +914,11 @@ mod tests {
             ));
             std::fs::write(&f, b"x").expect("zapsat");
             let plan = o
-                .plan(Action::DeleteFiles {
+                .plan(None, Action::DeleteFiles {
                     paths: vec![f.to_string_lossy().into_owned()],
                 })
                 .expect("plán");
-            let (_, audit_id) = o.authorize_delete(plan.plan_id).expect("schváleno");
+            let (_, audit_id) = o.authorize_delete(None, plan.plan_id).expect("schváleno");
             let _ = std::fs::remove_file(&f);
             let r = o.report_delete(audit_id, false, v_kosi, "ui nevěděl");
             assert_eq!(r.outcome.as_deref(), Some("ok"));
@@ -845,7 +943,7 @@ mod tests {
             .unwrap()
             .create_time;
         // Vlastní proces validace odmítne (Winsent sám sebe) — plán nevznikne.
-        let r = o.plan(Action::KillProc {
+        let r = o.plan(None, Action::KillProc {
             pid: std::process::id(),
             create_time: ct,
             tree: true,

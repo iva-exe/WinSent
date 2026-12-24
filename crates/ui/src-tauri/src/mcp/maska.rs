@@ -7,6 +7,7 @@
 //! Prochází přes ni KAŽDÝ text odpovědi (`hodnota`), ne jen ta pole,
 //! u kterých se citlivý obsah čeká. Bez seznamu účtů se neodpoví vůbec.
 
+use crate::devtools::tajne::*;
 use regex::{Captures, Regex};
 use serde_json::Value;
 use std::net::{IpAddr, Ipv6Addr};
@@ -105,47 +106,9 @@ vzor!(SLOVO, r"\S+");
 vzor!(LOMITKO_V_SLOVE, r"[\p{L}\p{N}_.]{2,}/[\p{L}\p{N}_.]{2,}");
 vzor!(POCITAC, r"(?i)(<Computer>)[^<]*(</Computer>)");
 
-// Celá jména voleb („pass“) a kusy slov („db_password“).
-const TAJNE: &str = r"(?:[\w-]*(?:token|passw(?:or)?d|passphrase|pwd|heslo|secret|api[-_]?key|access[-_]?key|auth[-_]?key|license[-_]?key|credential|connectionstring)[\w-]*|(?:[\w-]*[-_])?(?:pass|pw|pin|psk|key))";
-static TAJNE_ROVNA: LazyLock<Regex> = LazyLock::new(|| {
-    re(&format!(
-        r#"(?i)((?:^|[^\p{{L}}\p{{N}}]){TAJNE}(?:\\?["']|&quot;)?\s*[=:]\s*)(\\"[^"]*"|"(?:\\.|[^"\\])*"|'[^']*'|&quot;.*?&quot;|[^\s"'&,}}]+)"#
-    ))
-});
-static TAJNE_PREP: LazyLock<Regex> = LazyLock::new(|| {
-    re(&format!(
-        r#"(?i)((?:^|[\s"'])(?:--?|/){TAJNE}\s+)("[^"]*"|'[^']*'|[^\s"'-]\S*)"#
-    ))
-});
-// Přihlašovací jméno, případně i s heslem za dvojtečkou.
-vzor!(
-    PRIHLASENI,
-    r#"(?i)((?:^|\s)(?:--?(?:proxy-)?user(?:name)?(?:\s+|=)|/user(?:name)?:|-u\s+))("[^"]*"|'[^']*'|[^\s"'-]\S*)"#
-);
-// Krátké „-p heslo“ má u jiných programů jiný význam (svchost -p, -p 8080),
-// takže platí jen vedle „-u“ nebo u známých nástrojů.
-vzor!(
-    S_HESLEM,
-    r"(?i)(?:^|\s)-u\b|\b(?:mysql\w*|mariadb\w*|sqlcmd|bcp|osql|psexec\w*|7z\w*|rar|winrar|unrar|sshpass|plink|pscp)(?:\.exe)?\b"
-);
-vzor!(KRATKE_HESLO, r#"(\s-[pP])(\s+|[=:])?("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)"#);
-vzor!(ULOHA_HESLO, r#"(?i)(\s/r[up](?:\s+|:))("[^"]*"|[^\s"]+)"#);
-// Volba v příkazu: heslo sahá až k mezeře, i s čárkou nebo „&“.
-static TAJNE_VOLBA: LazyLock<Regex> = LazyLock::new(|| {
-    re(&format!(
-        r#"(?i)((?:^|[\s"'])(?:--?|/){TAJNE}[=:])("(?:\\.|[^"\\])*"|'[^']*'|[^\s"']+)"#
-    ))
-});
 vzor!(SOUBOR_URI, r"(?i)\bfile:/{2,}([a-z])(?::|%3A)");
 vzor!(SOUBOR_URI_SIT, r"(?i)\bfile://([^/\s])");
 vzor!(SKRIPT, r"(?i)\.(?:vbs|vbe|ps1|bat|cmd|pyw?|lnk|ahk|ovpn|rdp|conf|cfg|ini)(?:\W|$)");
-vzor!(NET_USE, r"(?i)(\bnet1?(?:\.exe)?\W{1,3}(?:use|user)\s)[^\n]*");
-vzor!(NOSIC, r"(?i)\b(bearer|basic)\s+[A-Za-z0-9+/._~=-]{8,}");
-vzor!(
-    KLICE,
-    r"\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|(?:sk|rk|pk)_(?:live|test)_\w{8,}|sk-[\w-]{16,}|A[KS]IA[0-9A-Z]{12,}|AIza[\w-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|pypi-[\w-]{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)"
-);
-vzor!(DLOUHY_KLIC, r"[A-Za-z0-9+/=_]{40,}");
 vzor!(CESTA, r#"([A-Za-z]:[\\/]+)((?:<uživatel>|[^"<>|*?\r\n])+)"#);
 
 vzor!(
@@ -528,39 +491,6 @@ fn maska_ipv6(s: &str) -> String {
 fn pripona(s: &str) -> Option<&str> {
     let jmeno = s.rsplit(['\\', '/']).next()?;
     PRIPONA.find_iter(jmeno).last().map(|m| m.as_str())
-}
-
-fn kratka_hesla(s: &str) -> String {
-    let s = ULOHA_HESLO.replace_all(s, "${1}<skryto>");
-    s.split_inclusive('\n')
-        .map(|radek| {
-            let Some(od) = S_HESLEM.find(radek).map(|m| m.start()) else { return radek.to_string() };
-            // „-u“ může stát i až za heslem; nástroj je vždycky před ním.
-            let od = if radek[od..].trim_start().starts_with('-') { 0 } else { od };
-            let nove = KRATKE_HESLO.replace_all(&radek[od..], |c: &Captures| {
-                // Samotné číslo je port. Zákryt už skrytého nic nemění.
-                let cislo = c.get(2).is_some_and(|m| m.as_str().trim().is_empty()) && c[3].bytes().all(|b| b.is_ascii_digit());
-                let kratke = c.get(2).is_none() && c[3].chars().count() < 3;
-                if cislo || kratke {
-                    c[0].to_string()
-                } else {
-                    format!("{}{}<skryto>", &c[1], c.get(2).map_or("", |m| m.as_str()))
-                }
-            });
-            format!("{}{nove}", &radek[..od])
-        })
-        .collect()
-}
-
-/// Dlouhý shluk velkých, malých písmen a číslic bývá klíč.
-fn nahodny_klic(c: &Captures) -> String {
-    let t = &c[0];
-    let ma = |f: fn(&u8) -> bool| t.bytes().filter(f).count() >= 3;
-    if ma(u8::is_ascii_uppercase) && ma(u8::is_ascii_lowercase) && ma(u8::is_ascii_digit) {
-        "<skryto>".into()
-    } else {
-        t.to_string()
-    }
 }
 
 fn bez_diakritiky(s: &str) -> String {

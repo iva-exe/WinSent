@@ -49,6 +49,7 @@ pub mod odinstalace;
 pub mod projekty;
 mod straz;
 pub mod system;
+pub(crate) mod tajne;
 mod vysledek;
 
 use beh::{posli_stdin, spust_plan, spust_text, zastav, Krok, Odesilatel, Plan, Udalost};

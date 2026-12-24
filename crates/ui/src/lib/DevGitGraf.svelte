@@ -13,7 +13,7 @@
 		openMenu(e, {
 			title: r.short,
 			subtitle: r.subject,
-			hledat: [r.subject],
+			hledat: [],
 			items: [akceKopirovat(r.hash, 'Kopírovat hash'), akceKopirovat(r.subject, 'Kopírovat zprávu')]
 		});
 

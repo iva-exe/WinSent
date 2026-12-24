@@ -18,6 +18,8 @@ pub enum Error {
     Connect(String),
     Http { status: u32 },
     Read(String),
+    /// Server posílá víc, než kolik smí odpověď mít.
+    PrilisVelke { max: usize },
 }
 
 impl std::fmt::Display for Error {
@@ -32,6 +34,9 @@ impl std::fmt::Display for Error {
             }
             Error::Http { status } => write!(f, "server odpověděl chybou {status}"),
             Error::Read(d) => write!(f, "přenos se přerušil ({d})"),
+            Error::PrilisVelke { max } => {
+                write!(f, "server poslal víc dat, než měl (nejvýš {max} B)")
+            }
         }
     }
 }
@@ -55,11 +60,26 @@ impl Drop for Handle {
     }
 }
 
-/// Stáhne `https://{host}{path}` do paměti.
+/// Vejde se dalších `pribude` bajtů do stropu?
+fn vejde_se(uz: usize, pribude: usize, max: usize) -> Result<(), Error> {
+    match uz.checked_add(pribude) {
+        Some(n) if n <= max => Ok(()),
+        _ => Err(Error::PrilisVelke { max }),
+    }
+}
+
+/// Stáhne `https://{host}{path}` do paměti, nejvýš `max` bajtů. Delší
+/// odpověď skončí chybou hned, ne až po stažení — vadný server by jinak
+/// zabral všechnu paměť.
 ///
 /// `progress` dostane počet přenesených bajtů — instalátor podle toho
 /// kreslí ukazatel, ať tester nekouká na zamrzlé okno.
-pub fn get(host: &str, path: &str, mut progress: impl FnMut(usize)) -> Result<Vec<u8>, Error> {
+pub fn get(
+    host: &str,
+    path: &str,
+    max: usize,
+    mut progress: impl FnMut(usize),
+) -> Result<Vec<u8>, Error> {
     let wagent = wide("WinsentSetup");
     let whost = wide(host);
     let wpath = wide(path);
@@ -130,6 +150,7 @@ pub fn get(host: &str, path: &str, mut progress: impl FnMut(usize)) -> Result<Ve
                 break;
             }
             let start = out.len();
+            vejde_se(start, avail as usize, max)?;
             out.resize(start + avail as usize, 0);
             let mut read: u32 = 0;
             if WinHttpReadData(req.0, out[start..].as_mut_ptr() as *mut _, avail, &mut read)
@@ -141,5 +162,18 @@ pub fn get(host: &str, path: &str, mut progress: impl FnMut(usize)) -> Result<Ve
             progress(out.len());
         }
         Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn strop_stahovani() {
+        assert!(vejde_se(0, 10, 10).is_ok());
+        assert!(vejde_se(9, 1, 10).is_ok());
+        assert!(matches!(vejde_se(9, 2, 10), Err(Error::PrilisVelke { max: 10 })));
+        assert!(vejde_se(usize::MAX, 1, usize::MAX).is_err());
     }
 }

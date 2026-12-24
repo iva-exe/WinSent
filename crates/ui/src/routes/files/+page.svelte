@@ -32,9 +32,10 @@
 		infoPrazdneho
 	} from '$lib/mandatory.js';
 	import { prefs } from '$lib/prefs.svelte.js';
+	import { dialog } from '$lib/dialog.js';
 	// Pruh svazku a životnost disku na téže stupnici jako dlaždice na Home,
 	// Hardware a odznak Files v postranním panelu.
-	import { tempTrida, barvaTeploty, barvaZaplneni, barvaOpotrebeni } from '$lib/barvy.js';
+	import { tempTrida, barvaTeploty, barvaZaplneni, barvaOpotrebeni, fmtSoubor } from '$lib/barvy.js';
 	import { druhTeploty, fmtDisk, stavDisku, typDisku } from '$lib/smart.js';
 
 	let volumes = $state([]);
@@ -46,13 +47,6 @@
 	const ATTR_HIDDEN = 0x2;
 	const ATTR_SYSTEM = 0x4;
 
-	function fmtSize(b) {
-		if (b == null) return '—';
-		if (b >= 1e9) return (b / 1e9).toFixed(1) + ' GB';
-		if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB';
-		if (b >= 1e3) return (b / 1e3).toFixed(0) + ' kB';
-		return b + ' B';
-	}
 	function usedPct(v) {
 		return v.total_bytes ? ((v.total_bytes - v.free_bytes) / v.total_bytes) * 100 : 0;
 	}
@@ -88,7 +82,9 @@
 		['misto', 'Co zabírá místo'],
 		['uklid', 'Úklid']
 	];
-	let zalozka = $state('zdravi');
+	// Dlaždice na Home odkazují rovnou na svou záložku.
+	const chtena = page.url.searchParams.get('zalozka');
+	let zalozka = $state(ZALOZKY.some(([id]) => id === chtena) ? chtena : 'zdravi');
 	let zvoleny = $state(page.url.searchParams.has('disk') ? Number(page.url.searchParams.get('disk')) : null);
 	// Bez volby ten, který potřebuje pozornost, jinak systémový.
 	let vybrany = $derived.by(() => {
@@ -166,7 +162,8 @@
 		if (!r) return [];
 		return [...new Set([...r.big_dirs, ...r.big_files].map((x) => x[0]))].sort();
 	});
-	let bigShown = $derived(bigVolume ?? bigVolumes[0] ?? null);
+	// Vybraný disk mohl z nového výsledku zmizet.
+	let bigShown = $derived(bigVolumes.includes(bigVolume) ? bigVolume : (bigVolumes[0] ?? null));
 	let bigDirs = $derived.by(() =>
 		(cleanup?.report?.big_dirs ?? []).filter((x) => x[0] === bigShown && !gone.has(x[1]))
 	);
@@ -175,12 +172,28 @@
 	);
 
 	let indexingDone = $derived.by(() => (cleanup?.indexing ?? []).every((i) => i[2]));
+	let analyzaZ = $derived(
+		cleanup?.report?.finished_ts
+			? new Date(cleanup.report.finished_ts * 1000).toLocaleString('cs-CZ', {
+					day: 'numeric',
+					month: 'numeric',
+					hour: '2-digit',
+					minute: '2-digit'
+				})
+			: ''
+	);
 
 	// ── Mazání do koše (v8) — nabídka, ne výchozí cesta. Plán ukáže
 	// i to, kdo soubor drží; provedení jde přes validační vrstvu.
 	let delPlan = $state(null); // { plan | deny, paths, infos }
 	let delBusy = $state(false);
 	let delToast = $state(null);
+	let toastCasovac;
+	function ukazToast(t) {
+		clearTimeout(toastCasovac);
+		delToast = t;
+		toastCasovac = setTimeout(() => (delToast = null), 4000);
+	}
 
 	/// `zarad` = čím se cesta klasifikuje: duplicity a prázdné soubory
 	/// mají vlastní (kopie v datech programu, značky), jinak obecná.
@@ -198,10 +211,7 @@
 			const r = await invoke('plan_delete', { paths });
 			delPlan = r.plan_id != null ? { plan: r, paths, infos } : { deny: r, paths, infos };
 		} catch (e) {
-			// Bez časovače toast („služba neběží…") visel napořád, i když
-			// služba mezitím naběhla.
-			delToast = { kind: 'deny', text: String(e) };
-			setTimeout(() => (delToast = null), 4000);
+			ukazToast({ kind: 'deny', text: String(e) });
 		}
 		delBusy = false;
 	}
@@ -221,24 +231,25 @@
 			// `aborted` = Windows se zeptaly, jestli smazat natrvalo
 			// (soubor se do koše nevešel), a uživatel odmítl.
 			const r = await invoke('delete_to_recycle', { planId: plan.plan.plan_id });
-			delToast = r.aborted
-				? { kind: 'info', text: 'zrušeno — nic se nesmazalo' }
-				: r.ok
-					? // Hostitel ví, kolik skončilo v koši a kolik Windows
-						// smazalo natrvalo (soubor se do koše nevešel a smazání
-						// jsi potvrdil v jeho dotazu) — napevno „do koše" by lhalo.
-						{ kind: 'ok', text: r.detail || `přesunuto do koše (${plan.paths.length})` }
-					: { kind: 'deny', text: r.detail || 'do koše se to přesunout nepodařilo' };
+			ukazToast(
+				r.aborted
+					? { kind: 'info', text: 'zrušeno — nic se nesmazalo' }
+					: r.ok
+						? // Hostitel ví, kolik skončilo v koši a kolik Windows
+							// smazalo natrvalo (soubor se do koše nevešel a smazání
+							// jsi potvrdil v jeho dotazu) — napevno „do koše" by lhalo.
+							{ kind: 'ok', text: r.detail || `přesunuto do koše (${plan.paths.length})` }
+						: { kind: 'deny', text: r.detail || 'do koše se to přesunout nepodařilo' }
+			);
 			// Report ze služby se mazáním nemění — řádek zmizí až tím,
 			// že si sami ověříme, že soubor v koši opravdu skončil.
 			load().then(recheckGone);
 		} catch (e) {
-			delToast = { kind: 'deny', text: String(e) };
+			ukazToast({ kind: 'deny', text: String(e) });
 		}
 		delBusy = false;
 		// Jen když se mezitím neotevřel jiný plán — ten by se jinak zavřel.
 		if (delPlan === plan) delPlan = null;
-		setTimeout(() => (delToast = null), 4000);
 	}
 
 	/// Co to je, jednou krátkou větou — do hlavičky menu (vejde se tam
@@ -266,7 +277,7 @@
 		const windows = guard?.level === 'mandatory' || guard?.level === 'managed';
 		openMenu(e, {
 			title: jmeno,
-			subtitle: [size != null ? fmtSize(size) : '', hlavickaDuvodu(guard)]
+			subtitle: [size != null ? fmtSoubor(size) : '', hlavickaDuvodu(guard)]
 				.filter(Boolean)
 				.join(' · '),
 			hledat: [guard?.hledat ?? jmeno],
@@ -292,7 +303,7 @@
 				pripona
 					? {
 							label: `Co je přípona .${pripona}?`,
-							icon: 'search',
+							icon: 'web',
 							hint: `.${pripona}`,
 							run: () => invoke('search_web', { query: `přípona souboru .${pripona}` })
 						}
@@ -307,10 +318,11 @@
 	async function openPath(path) {
 		try {
 			await invoke('open_path', { path });
-		} catch {
-			/* cesta zmizela */
+		} catch (e) {
+			ukazToast({ kind: 'deny', text: String(e) });
 		}
 	}
+	const napoveda = (path) => `${path}\nOtevřít v Průzkumníku`;
 
 	async function load() {
 		// Skryté okno (oznamovací oblast) nic neukazuje.
@@ -376,7 +388,7 @@
 	</header>
 
 	{#if loadError}
-		<p class="empty">{loadError}</p>
+		<p class="stav-chyba">Nelze načíst disky: {loadError}</p>
 	{/if}
 
 	<!-- ── Karty disků: kapacity + zdraví v jednom; klik vybere disk ── -->
@@ -395,7 +407,7 @@
 					<span class="d-model" title={d.model}>{d.model}</span>
 				</span>
 				{#if d.health}
-					<span class="d-head">
+					<span class="d-head d-radek">
 						<span class="d-typ">{typDisku(d.health)}{d.health.velikost ? ` · ${fmtDisk(d.health.velikost)}` : ''}</span>
 						<span class="d-stav">
 							{#if d.health.temp_c != null}
@@ -416,14 +428,14 @@
 					<span class="vol-row">
 						<span class="vol-letter mono">{v.letter}:</span>
 						<span class="vol-label">{v.label || 'Místní disk'}</span>
-						<span class="vol-nums mono"><b>{fmtSize(v.free_bytes)} volných</b></span>
+						<span class="vol-nums mono"><b>{fmtSoubor(v.free_bytes)} volných</b></span>
 						<span class="bar"
 							><span class="bar-fill" style:width="{pct}%" style:background={barvaZaplneni(pct)}
 							></span></span
 						>
 						<span class="vol-pod mono">
 							<span>{v.fs}</span>
-							<span>{fmtSize(v.total_bytes - v.free_bytes)} / {fmtSize(v.total_bytes)}</span>
+							<span>{fmtSoubor(v.total_bytes - v.free_bytes)} / {fmtSoubor(v.total_bytes)}</span>
 						</span>
 					</span>
 				{/each}
@@ -439,7 +451,7 @@
 					{#if (cleanup?.indexing?.length && !indexingDone) || cleanup?.running}
 						<Loader size={13} class="ico-spin" />
 					{:else if dupWaste > 0}
-						<em>~{fmtSize(dupWaste)}</em>
+						<em>~{fmtSoubor(dupWaste)}</em>
 					{/if}
 				{/if}
 			</button>
@@ -450,13 +462,13 @@
 		{#if vybrany}
 			<DiskZdravi d={vybrany.health} {volumes} />
 		{:else if !loadError}
-			<p class="empty">Čekám na disky…</p>
+			<p class="stav-prazdno">Čekám na disky…</p>
 		{/if}
 	{/if}
 
 	<!-- ── Co zabírá nejvíc místa ── -->
 	{#if zalozka === 'misto' && !bigVolumes.length}
-		<p class="empty">
+		<p class="stav-prazdno">
 			{cleanup?.report ? 'Analýza nic velkého nenašla.' : 'Seznam přijde, až služba projde disky.'}
 		</p>
 	{/if}
@@ -464,7 +476,8 @@
 		<section class="card">
 			<div class="c-head">
 				<span class="label-tech">// co zabírá nejvíc místa</span>
-				<div class="vol-seg" use:posuvne={{ druh: 'plocha' }}>
+				{#if analyzaZ}<span class="c-status dim">analýza z {analyzaZ}</span>{/if}
+				<div class="seg vol-seg" use:posuvne>
 					{#each bigVolumes as l (l)}
 						<button class:active={bigShown === l} onclick={() => (bigVolume = l)}>{l}:</button>
 					{/each}
@@ -479,10 +492,10 @@
 					     v Průzkumníku, kde uživatel vidí obsah. -->
 					{#each bigDirs as [, path, size] (path)}
 						{@const guard = systemPathInfo(path)}
-						<button class="row" onclick={() => openPath(path)} oncontextmenu={(e) => menuCesta(e, path, size, true)} title="Otevřít v Průzkumníku">
+						<button class="row" onclick={() => openPath(path)} oncontextmenu={(e) => menuCesta(e, path, size, true)} title={napoveda(path)}>
 							<span class="r-path mono">{path}</span>
 							{#if guard}<SystemBadge compact level={guard.level} certainty={guard.certainty} title={titulek(guard)} />{/if}
-							<span class="r-size mono">{fmtSize(size)}</span>
+							<span class="r-size mono">{fmtSoubor(size)}</span>
 						</button>
 					{/each}
 				</div>
@@ -491,11 +504,11 @@
 					{#each bigFiles as [, path, size] (path)}
 						{@const guard = systemPathInfo(path)}
 						<div class="row-wrap">
-							<button class="row" onclick={() => openPath(path)} oncontextmenu={(e) => menuCesta(e, path, size, false)} title="Otevřít v Průzkumníku">
+							<button class="row" onclick={() => openPath(path)} oncontextmenu={(e) => menuCesta(e, path, size, false)} title={napoveda(path)}>
 								<SouborIkona cesta={path} size={14} />
 								<span class="r-path mono">{path}</span>
 								{#if guard}<SystemBadge compact level={guard.level} certainty={guard.certainty} title={titulek(guard)} />{/if}
-								<span class="r-size mono">{fmtSize(size)}</span>
+								<span class="r-size mono">{fmtSoubor(size)}</span>
 							</button>
 							<!-- Koš jen tam, kde smazání nic nerozbije; u ostatních
 							     značka říká, jak místo uvolnit správně. Prázdné
@@ -551,7 +564,7 @@
 				<span class="c-status"><Loader size={15} class="ico-spin" /> analyzuji obsah disků…</span>
 			{:else if cleanup?.report}
 				<span class="c-status dim">
-					analýza hotová
+					analýza z {analyzaZ}
 				</span>
 			{:else}
 				<span class="c-status dim">analýza za chvíli začne sama…</span>
@@ -572,7 +585,7 @@
 				<!-- Duplicity -->
 				<div class="c-block">
 					<h3>
-						<Copy size={15} /> Duplicity <em>{dupGroups.length}</em> — {fmtSize(dupWaste)} navíc
+						<Copy size={15} /> Duplicity <em>{dupGroups.length}</em> — {fmtSoubor(dupWaste)} navíc
 					</h3>
 					{#if dupGroups.length === 0}
 						<p class="note">žádné duplicitní soubory (média/archivy/dokumenty ≥ 1 MB)</p>
@@ -580,13 +593,13 @@
 						<ul class="dup-list">
 							{#each dupGroups.slice(0, 40) as [size, paths], gi (gi)}
 								<li>
-									<span class="dup-size mono">{fmtSize(size)} × {paths.length}</span>
+									<span class="dup-size mono">{fmtSoubor(size)} × {paths.length}</span>
 									<!-- Kopie v datech programu nejsou smetí: každou
 									     používá jiný profil nebo program (infoKopie). -->
 									{#each paths as p (p)}
 										{@const guard = infoKopie(p)}
 										<div class="row-wrap">
-											<button class="row" onclick={() => openPath(p)} oncontextmenu={(e) => menuCesta(e, p, size, false, infoKopie)}>
+											<button class="row" onclick={() => openPath(p)} oncontextmenu={(e) => menuCesta(e, p, size, false, infoKopie)} title={napoveda(p)}>
 												<SouborIkona cesta={p} size={14} />
 												<span class="r-path mono">{p}</span>
 												{#if guard}<SystemBadge compact level={guard.level} certainty={guard.certainty} title={titulek(guard)} />{/if}
@@ -627,7 +640,7 @@
 							{#each zeroFiles.slice(0, 60) as p (p)}
 								{@const guard = infoPrazdneho(p)}
 								<div class="row-wrap">
-									<button class="row" onclick={() => openPath(p)} oncontextmenu={(e) => menuCesta(e, p, null, false, infoPrazdneho)}>
+									<button class="row" onclick={() => openPath(p)} oncontextmenu={(e) => menuCesta(e, p, null, false, infoPrazdneho)} title={napoveda(p)}>
 										<SouborIkona cesta={p} size={14} />
 										<span class="r-path mono">{p}</span>
 										{#if guard}<SystemBadge compact level={guard.level} certainty={guard.certainty} title={titulek(guard)} />{/if}
@@ -668,7 +681,15 @@
 			}}
 			onkeydown={() => {}}
 		>
-			<div class="dlg" role="dialog" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+			<div
+				class="dlg"
+				role="dialog"
+				aria-label="Přesun do koše"
+				tabindex="-1"
+				onclick={(e) => e.stopPropagation()}
+				onkeydown={() => {}}
+				use:dialog={delBusy ? null : () => (delPlan = null)}
+			>
 				{#if delPlan.deny}
 					<h2>Nelze smazat</h2>
 					<p class="d-why">{delPlan.deny.deny_reason}</p>
@@ -730,15 +751,6 @@
 		min-height: 0;
 		overflow-y: auto;
 	}
-	.head {
-		display: flex;
-		align-items: baseline;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-	}
 	.card {
 		border: 1px dashed var(--border);
 		border-radius: var(--radius);
@@ -781,6 +793,15 @@
 		gap: 10px;
 		min-width: 0;
 	}
+	/* Na úzké kartě jde stav pod typ, hodnoty se nelámou. */
+	.d-radek {
+		flex-wrap: wrap;
+		gap: 2px 10px;
+	}
+	.d-radek .d-stav {
+		flex-grow: 1;
+		justify-content: flex-end;
+	}
 	.d-model {
 		white-space: nowrap;
 		overflow: hidden;
@@ -789,11 +810,16 @@
 		font-size: var(--fs-xl);
 	}
 	.d-typ {
+		white-space: nowrap;
+		overflow: hidden;
+		text-overflow: ellipsis;
 		font-size: var(--fs-sm);
 		color: var(--text-faint);
 	}
 	.d-stav {
 		display: flex;
+		flex: none;
+		white-space: nowrap;
 		align-items: center;
 		gap: 12px;
 		margin-left: auto;
@@ -904,27 +930,7 @@
 		color: var(--text-dim);
 	}
 	.vol-seg {
-		display: flex;
-		gap: 2px;
 		margin-left: auto;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 2px;
-	}
-	.vol-seg button {
-		background: none;
-		border: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-family: var(--font-mono);
-		font-size: var(--fs-sm);
-		padding: 3px 10px;
-		border-radius: 3px;
-		cursor: pointer;
-	}
-	.vol-seg button.active {
-		background: var(--surface-hover);
-		color: var(--text);
 	}
 	/* Scoped, ne :global(.spin): globální pravidlo téhle třídy točilo
 	   i tlačítko obnovení v Programs, které má tutéž třídu — a tam se
@@ -1086,14 +1092,14 @@
 	.dlg-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(8, 9, 11, 0.62);
+		background: var(--backdrop);
 		display: grid;
 		place-items: center;
 		z-index: 40;
 	}
 	.dlg {
 		width: min(560px, 90vw);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-lg);
 		padding: 20px 22px;
@@ -1151,7 +1157,7 @@
 	}
 	.d-note {
 		font-size: var(--fs-sm);
-		color: var(--text-faint);
+		color: var(--text-dim);
 		margin-bottom: 14px;
 	}
 	.d-actions {
@@ -1183,7 +1189,7 @@
 		transform: translateX(-50%);
 		padding: 9px 16px;
 		border-radius: var(--radius);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		font-size: var(--fs-lg);
 		z-index: 50;
@@ -1203,10 +1209,5 @@
 	}
 	.dim {
 		color: var(--text-faint);
-	}
-	.empty {
-		color: var(--text-faint);
-		font-size: var(--fs-xl);
-		padding: 12px;
 	}
 </style>

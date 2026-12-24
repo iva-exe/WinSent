@@ -67,16 +67,8 @@
 		min-height: 0;
 	}
 	.head {
-		display: flex;
-		align-items: center;
-		gap: 0.9rem;
 		padding-bottom: 0.7rem;
 		flex: none;
-	}
-	h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-		margin: 0;
 	}
 	.hint {
 		display: inline-flex;

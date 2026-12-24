@@ -8,7 +8,7 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import { data } from './data.svelte.js';
 	import { doba } from './pomoc.js';
-	import { barvaTeploty } from '$lib/barvy.js';
+	import { barvaTeploty, cislo } from '$lib/barvy.js';
 	import { druhTeploty } from '$lib/smart.js';
 
 	// Rozměry přicházejí v jednotkách mřížky: šířka ve sloupcích,
@@ -146,8 +146,8 @@
 {:else if typ === 'pagefile'}
 	{#if hw?.pagefile}
 		{@const p = hw.pagefile}
-		<span class="w-big">{(p.used_mb / 1024).toFixed(1)}<span class="w-sub"> GB</span></span>
-		<span class="w-sub">z {(p.size_mb / 1024).toFixed(0)} GB · vrchol {(p.peak_mb / 1024).toFixed(1)} GB</span>
+		<span class="w-big">{cislo(p.used_mb / 1024, 1)}<span class="w-sub"> GB</span></span>
+		<span class="w-sub">z {(p.size_mb / 1024).toFixed(0)} GB · vrchol {cislo(p.peak_mb / 1024, 1)} GB</span>
 		{#if siroka}<span class="w-sub">{p.path}</span>{/if}
 	{:else}
 		<span class="w-empty">Stránkovací soubor se nepodařilo přečíst.</span>

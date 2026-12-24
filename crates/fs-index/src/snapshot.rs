@@ -26,10 +26,9 @@
 //! souboru a udělaly kontrolní součet nereprodukovatelným.
 //!
 //! Čtení je záměrně celé v bezpečném Rustu s ručními mezemi. Adresář
-//! `%ProgramData%\syswatch` je zapisovatelný i pro běžného uživatele,
-//! takže soubor, který služba (běžící pod SYSTEM) čte, nemusí být od
-//! nás. Nejhorší, co se poškozeným nebo podvrženým souborem dá
-//! způsobit, jsou nesmyslné výsledky hledání — ne pád a ne cizí kód.
+//! je zamčený (viz `zabezpeceny_adresar`), ale poškozený soubor v něm
+//! být může: nejhorší, co smí způsobit, jsou nesmyslné výsledky
+//! hledání — ne pád služby.
 
 use std::collections::HashMap;
 use std::io::{BufWriter, Read, Write};
@@ -49,10 +48,9 @@ const SOUCET: usize = 8;
 
 /// Nejvyšší velikost souboru, kterou jsme ochotni vůbec přečíst.
 ///
-/// Adresář je zapisovatelný i pro běžného uživatele, takže velikost
-/// souboru je nedůvěryhodný údaj — a přitom z něj plyne, kolik se
-/// alokuje. Bez stropu stačí podstrčit dvougigabajtový soubor a služba
-/// se pokusí sáhnout po několika gigabajtech; selhání alokace v Rustu
+/// Z velikosti souboru plyne, kolik se alokuje. Bez stropu by u vadného
+/// dvougigabajtového souboru služba sáhla po několika gigabajtech;
+/// selhání alokace v Rustu
 /// není chyba k odchycení, ale ABORT procesu (profil release má
 /// panic = "abort"). Naměřeno: 512 MB vstupu → 1,4 GB v tabulce.
 /// Systémový svazek s 1,85 milionu záznamů má 116 MB, takže 320 MB je
@@ -394,144 +392,21 @@ pub fn uklid_rozpracovane() {
     }
 }
 
-/// Připraví adresář pro uložené indexy tak, aby do něj nikdo kromě
-/// služby a správců nemohl zasahovat, a vrátí jeho cestu.
+/// Připraví adresář pro uložené indexy tak, aby do něj viděl i zapisoval
+/// jen SYSTEM a správci, a vrátí jeho cestu.
 ///
-/// `%ProgramData%\syswatch` dědí ACL, ve kterém smí běžní uživatelé
-/// zakládat soubory i podadresáře. Dokud `index` neexistoval, mohl si
-/// ho kdokoli založit jako junction do cizího adresáře a služba (SYSTEM)
-/// by pak zapisovala, přejmenovávala a mazala tam. Proto:
-/// * žádná složka cesty nesmí být reparse point,
-/// * vlastníkem musí být SYSTEM nebo Administrators (adresář založený
-///   uživatelem by si ten uživatel mohl kdykoli vyměnit pod rukama),
-/// * `index` dostane chráněnou DACL bez dědění: plný přístup SYSTEM
-///   a správci, ostatní jen čtení — nic nového tam nezaloží.
-///
-/// Kontroly jdou přes otevřený handle (bez následování odkazů), takže
-/// mezi kontrolou a nastavením DACL nejde adresář podstrčit.
+/// Index nese jména souborů všech účtů na počítači, takže ho běžný
+/// uživatel nesmí ani číst; hledá se jen přes službu. Rodič
+/// (`%ProgramData%\syswatch`) se zamyká taky: v nezamčeném by šlo
+/// `index` vyměnit za junction. Podrobnosti ve `win_sys::zamek`.
 pub fn zabezpeceny_adresar() -> std::io::Result<PathBuf> {
     let dir = adresar().ok_or_else(|| std::io::Error::other("ProgramData není nastavené"))?;
     let rodic = dir
         .parent()
         .ok_or_else(|| std::io::Error::other("adresář indexu nemá rodiče"))?;
-    std::fs::create_dir_all(rodic)?;
-    acl::over_slozku(rodic, false)?;
-    match std::fs::create_dir(&dir) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
-    }
-    acl::over_slozku(&dir, true)?;
+    win_sys::zamek::zamkni_slozku(rodic)?;
+    win_sys::zamek::zamkni_slozku(&dir)?;
     Ok(dir)
-}
-
-/// Kontrola vlastníka a DACL adresáře přes Win32.
-mod acl {
-    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
-    use std::os::windows::io::AsRawHandle;
-    use std::path::Path;
-
-    use windows::core::w;
-    use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
-    use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo, SetSecurityInfo,
-        SDDL_REVISION_1, SE_FILE_OBJECT,
-    };
-    use windows::Win32::Security::{
-        GetSecurityDescriptorDacl, IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid,
-        ACL, DACL_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
-        PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
-    };
-
-    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
-    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
-    const FILE_READ_ATTRIBUTES: u32 = 0x80;
-    const READ_CONTROL: u32 = 0x0002_0000;
-    const WRITE_DAC: u32 = 0x0004_0000;
-
-    /// SYSTEM a správci vše, Users čtení a průchod; dědí se na soubory
-    /// i podadresáře, „P" vypíná dědění z `%ProgramData%\syswatch`.
-    const DACL: windows::core::PCWSTR = w!("D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FRFX;;;BU)");
-
-    fn chyba(co: &str) -> std::io::Error {
-        std::io::Error::other(format!("adresář indexu: {co}"))
-    }
-
-    /// Ověří, že `cesta` je skutečný adresář (ne odkaz) vlastněný
-    /// SYSTEM nebo správci; s `zamknout` mu navíc nastaví `DACL`.
-    pub(super) fn over_slozku(cesta: &Path, zamknout: bool) -> std::io::Result<()> {
-        let pristup = READ_CONTROL | FILE_READ_ATTRIBUTES | if zamknout { WRITE_DAC } else { 0 };
-        let f = std::fs::OpenOptions::new()
-            .access_mode(pristup)
-            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
-            .open(cesta)?;
-        let m = f.metadata()?;
-        if !m.is_dir() || m.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
-            return Err(chyba("není obyčejný adresář"));
-        }
-        let h = HANDLE(f.as_raw_handle());
-
-        // SAFETY: handle patří otevřenému `f`; deskriptor vrácený
-        // GetSecurityInfo i ConvertString… se uvolňuje LocalFree
-        // a ukazatele do něj (vlastník, DACL) se po uvolnění nepoužijí.
-        unsafe {
-            let mut vlastnik = PSID::default();
-            let mut sd = PSECURITY_DESCRIPTOR::default();
-            let e = GetSecurityInfo(
-                h,
-                SE_FILE_OBJECT,
-                OWNER_SECURITY_INFORMATION,
-                Some(&mut vlastnik),
-                None,
-                None,
-                None,
-                Some(&mut sd),
-            );
-            if e.is_err() {
-                return Err(chyba("vlastníka nejde přečíst"));
-            }
-            let duveryhodny = IsWellKnownSid(vlastnik, WinLocalSystemSid).as_bool()
-                || IsWellKnownSid(vlastnik, WinBuiltinAdministratorsSid).as_bool();
-            let _ = LocalFree(Some(HLOCAL(sd.0)));
-            if !duveryhodny {
-                return Err(chyba("vlastníkem není SYSTEM ani správci"));
-            }
-
-            if zamknout {
-                let mut sd = PSECURITY_DESCRIPTOR::default();
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    DACL,
-                    SDDL_REVISION_1,
-                    &mut sd,
-                    None,
-                )
-                .map_err(|_| chyba("DACL nejde sestavit"))?;
-                let mut je = windows::core::BOOL::default();
-                let mut vychozi = windows::core::BOOL::default();
-                let mut dacl: *mut ACL = std::ptr::null_mut();
-                let ok = GetSecurityDescriptorDacl(sd, &mut je, &mut dacl, &mut vychozi).is_ok();
-                let e = if ok {
-                    SetSecurityInfo(
-                        h,
-                        SE_FILE_OBJECT,
-                        DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION,
-                        None,
-                        None,
-                        Some(dacl),
-                        None,
-                    )
-                } else {
-                    windows::Win32::Foundation::ERROR_INVALID_SECURITY_DESCR
-                };
-                let _ = LocalFree(Some(HLOCAL(sd.0)));
-                if e.is_err() {
-                    return Err(chyba("DACL nejde nastavit"));
-                }
-            }
-        }
-        Ok(())
-    }
 }
 
 /// Smaže uložený index svazku (po nepovedeném načtení nemá co dělat).
@@ -665,7 +540,7 @@ mod tests {
             .output()
             .is_ok_and(|o| o.status.success());
         if ok {
-            assert!(acl::over_slozku(&odkaz, false).is_err());
+            assert!(win_sys::zamek::zamkni_slozku(&odkaz).is_err());
         }
         let _ = std::fs::remove_dir(&odkaz);
         let _ = std::fs::remove_dir_all(&zaklad);

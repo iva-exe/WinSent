@@ -11,8 +11,9 @@
 
 use windows::core::PCWSTR;
 use windows::Win32::Storage::FileSystem::{
-    FindClose, FindFirstFileW, GetFileAttributesW, GetFullPathNameW, GetLongPathNameW,
-    GetShortPathNameW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES, WIN32_FIND_DATAW,
+    FindClose, FindFirstFileW, GetDriveTypeW, GetFileAttributesW, GetFullPathNameW,
+    GetLongPathNameW, GetShortPathNameW, FILE_ATTRIBUTE_REPARSE_POINT, INVALID_FILE_ATTRIBUTES,
+    WIN32_FIND_DATAW,
 };
 
 fn wide(s: &str) -> Vec<u16> {
@@ -113,6 +114,74 @@ pub fn spolecna_slozka(path: &str) -> bool {
     )
 }
 
+/// Vede cesta jen po místních discích tohohle počítače?
+///
+/// Cesty z registru si píše každý účet sám (instalace „jen pro mě“) a čte
+/// je služba pod SYSTEM. Už pouhý dotaz na existenci síťové cesty ji
+/// přiměje přihlásit se účtem počítače k cizímu serveru. Proto se tohle
+/// volá PŘED prvním dotykem disku. Odkazy se rozbalí a jejich cíl
+/// projde stejnou kontrolou; ptá se shora, ať se přes odkaz nesahá dřív,
+/// než je ověřený. Neexistující místní cesta je pořád místní.
+pub fn je_mistni_cesta(path: &str) -> bool {
+    mistni(path, 0)
+}
+
+fn mistni(path: &str, zanoreni: u32) -> bool {
+    let p = path.trim().trim_matches('"').replace('/', "\\");
+    let p = p
+        .strip_prefix(r"\\?\")
+        .or_else(|| p.strip_prefix(r"\??\"))
+        .unwrap_or(&p);
+    let b = p.as_bytes();
+    if zanoreni > 8 || b.len() < 3 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' {
+        return false;
+    }
+    let koren = wide(&p[..3]);
+    // SAFETY: NUL-ukončený vstup.
+    // 2 = vyměnitelný, 3 = pevný; síťový (4) ani neznámý ne.
+    if !matches!(unsafe { GetDriveTypeW(PCWSTR(koren.as_ptr())) }, 2 | 3) {
+        return false;
+    }
+    let mut cur = p[..2].to_string();
+    let casti: Vec<&str> = p[3..].split('\\').filter(|c| !c.is_empty()).collect();
+    // `..` by po rozbalení odkazu vedlo jinam, než kam řetězec ukazuje.
+    if casti.contains(&"..") {
+        return false;
+    }
+    for (i, c) in casti.iter().enumerate() {
+        let rodic = cur.clone();
+        cur.push('\\');
+        cur.push_str(c);
+        match reparse(&cur) {
+            Odkaz::Zadny => continue,
+            // Dál už nic není (nebo to nejde přečíst) — disk je místní.
+            Odkaz::Necitelne => return true,
+            // Bez bitu „name surrogate“ tag nikam neodkazuje.
+            Odkaz::Tag(t) if t & 0x2000_0000 == 0 => continue,
+            Odkaz::Tag(_) => {}
+        }
+        let Ok(cil) = std::fs::read_link(&cur) else {
+            return false;
+        };
+        let cil = cil.to_string_lossy().into_owned();
+        // Přípojný bod svazku míří na `\\?\Volume{…}` — vždy místní.
+        if cil.to_ascii_lowercase().contains("volume{") && cil.starts_with(r"\\?\") {
+            continue;
+        }
+        let mut cil = if cil.starts_with('\\') || cil.as_bytes().get(1) == Some(&b':') {
+            cil
+        } else {
+            format!(r"{rodic}\{cil}")
+        };
+        for z in &casti[i + 1..] {
+            cil.push('\\');
+            cil.push_str(z);
+        }
+        return mistni(&cil, zanoreni + 1);
+    }
+    true
+}
+
 /// Co leží na jednom místě cesty.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Odkaz {
@@ -183,6 +252,42 @@ mod tests {
         ] {
             assert!(!spolecna_slozka(p), "{p} patří programu");
         }
+    }
+
+    // Na síťovou cestu se služba nesmí ani zeptat; test proto zkouší jen
+    // tvary, které skončí před dotykem disku.
+    #[test]
+    fn mistni_cesta_nikdy_nevede_na_sit() {
+        for p in [
+            r"\\server\data\app.exe", "//server/data", r"\\?\UNC\server\data", r"\\.\C:\x",
+            r"\??\UNC\server\data", r"\\?\GLOBALROOT\x", "app.exe", r"\app.exe", "C:app.exe", "",
+            r"C:\a\..\b", "\"\\\\server\\data\"",
+        ] {
+            assert!(!je_mistni_cesta(p), "{p}");
+        }
+        let tmp = std::env::temp_dir();
+        assert!(je_mistni_cesta(&tmp.to_string_lossy()));
+        assert!(je_mistni_cesta(&tmp.join("urcite").join("neni.exe").to_string_lossy()));
+    }
+
+    // Junction na místní složku je pořád místní (hry přesunuté na jiný disk).
+    #[test]
+    fn mistni_cesta_pres_junction() {
+        let z = std::env::temp_dir().join(format!("winsent-mistni-{}", std::process::id()));
+        let cil = z.join("cil");
+        std::fs::create_dir_all(cil.join("app")).expect("složka");
+        let odkaz = z.join("odkaz");
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&odkaz)
+            .arg(&cil)
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            assert!(je_mistni_cesta(&odkaz.join("app").to_string_lossy()));
+        }
+        let _ = std::fs::remove_dir(&odkaz);
+        let _ = std::fs::remove_dir_all(&z);
     }
 
     #[test]

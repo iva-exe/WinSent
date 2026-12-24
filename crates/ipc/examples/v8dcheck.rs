@@ -29,6 +29,8 @@ fn main() {
     }
 
     // 2) Per-user instalace (HKU\<SID>) — služba jako SYSTEM je vidí.
+    let sid = win_sys::consent::user_hives().into_iter().next();
+    let sid = sid.as_deref();
     let apps = ipc::client::query_apps().unwrap_or_default();
     let mut with_cmd = 0;
     let mut sample = Vec::new();
@@ -37,7 +39,7 @@ fn main() {
             .identity_key
             .strip_prefix("app:")
             .unwrap_or(&a.identity_key);
-        if validate::uninstall_command(key).is_some() {
+        if validate::uninstall_command(key, sid).is_some() {
             with_cmd += 1;
             if sample.len() < 3 {
                 sample.push(a.display_name.clone());
@@ -77,7 +79,7 @@ fn main() {
                 .identity_key
                 .strip_prefix("app:")
                 .unwrap_or(&a.identity_key);
-            validate::uninstall_command(k).is_some()
+            validate::uninstall_command(k, sid).is_some()
         })
         .map(|a| a.identity_key.clone());
     match target {

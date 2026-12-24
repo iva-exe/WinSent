@@ -3,7 +3,7 @@
 // Menu se vykresluje JEDNOU v layoutu, ne v každé sekci. Kdyby si ho
 // každá stránka kreslila sama, měli bychom deset skoro stejných menu,
 // deset různých zavíracích logik a deset míst, kde se dá zapomenout na
-// „Co to je?".
+// „Hledat na webu".
 //
 // Sekce jen řekne, na co uživatel klikl (`openMenu`), a dodá seznam
 // akcí. První položku doplňuje tenhle modul sám — viz `openMenu`.
@@ -101,7 +101,7 @@ function konkretni(s) {
 	return slov > 1 || /\d/.test(t) || t.length >= 6;
 }
 
-/// Poskládá dotaz pro „Co to je?".
+/// Poskládá dotaz pro „Hledat na webu".
 ///
 /// Bere kandidáty v pořadí, v jakém je sekce nabídla, a vezme první
 /// konkrétní. Když je název obecný („NVMe") a model konkrétní
@@ -130,7 +130,7 @@ export function dotazNaVyhledani(kandidati, kontext = '') {
 
 /// Otevře menu u kurzoru.
 ///
-/// `polozky` jsou akce sekce. Položku „Co to je?" přidává tenhle modul
+/// `polozky` jsou akce sekce. Položku „Hledat na webu" přidává tenhle modul
 /// vždycky a jako první — je to jediná věc, která má být na každém
 /// řádku aplikace stejně.
 export function openMenu(event, { title, subtitle = '', hledat, kontext = '', items = [] }) {
@@ -139,8 +139,8 @@ export function openMenu(event, { title, subtitle = '', hledat, kontext = '', it
 
 	const dotaz = dotazNaVyhledani(hledat ?? [title, subtitle], kontext);
 	const prvni = {
-		label: 'Co to je?',
-		icon: 'help',
+		label: 'Hledat na webu',
+		icon: 'web',
 		hint: dotaz,
 		disabled: !dotaz,
 		run: () => invoke('search_web', { query: dotaz })
@@ -148,7 +148,9 @@ export function openMenu(event, { title, subtitle = '', hledat, kontext = '', it
 
 	itemMenu.title = title ?? '';
 	itemMenu.subtitle = subtitle ?? '';
-	itemMenu.items = [prvni, ...items.filter(Boolean)];
+	// Prázdné `hledat: []` = sekce hledání nabízet nechce.
+	const bezHledani = Array.isArray(hledat) && !hledat.length;
+	itemMenu.items = [...(bezHledani ? [] : [prvni]), ...items.filter(Boolean)];
 	itemMenu.x = event.clientX;
 	itemMenu.y = event.clientY;
 	itemMenu.open = true;
@@ -184,12 +186,12 @@ export function akceOtevritUmisteni(path) {
 	};
 }
 
-/// Vyhledá vlastní dotaz (když „Co to je?" nestačí — třeba chybová
+/// Vyhledá vlastní dotaz (když „Hledat na webu" nestačí — třeba chybová
 /// hláška nebo kód pádu).
 export function akceHledat(dotaz, label = 'Vyhledat') {
 	return {
 		label,
-		icon: 'search',
+		icon: 'web',
 		hint: dotaz,
 		disabled: !dotaz,
 		run: () => invoke('search_web', { query: dotaz })

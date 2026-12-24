@@ -17,11 +17,12 @@ param(
 
 $ErrorActionPreference = 'Stop'
 $serviceName = 'syswatch'
-# Build artefakt (zdroj) vs. instalovaná kopie: služba běží z kopie v
-# ProgramData, aby nedržela zámek na target\ — jinak by každý cargo
-# build za běhu služby spadl na "Přístup byl odepřen".
+# Build artefakt (zdroj) vs. instalovaná kopie: služba běží z kopie, aby
+# nedržela zámek na target\ — jinak by každý cargo build za běhu služby
+# spadl na "Přístup byl odepřen". Kopie je v Program Files, protože do
+# ProgramData smí psát každý a vedle binárky by šlo podstrčit DLL.
 $buildExe = Join-Path $PSScriptRoot 'target\debug\syswatch.exe'
-$installDir = Join-Path $env:ProgramData 'syswatch\bin'
+$installDir = Join-Path $env:ProgramFiles 'syswatch-dev'
 $exePath = Join-Path $installDir 'syswatch.exe'
 
 # Status jen čte — nepotřebuje elevaci. Vše ostatní ano.

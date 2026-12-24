@@ -24,12 +24,31 @@ fn init_winsock() {
     });
 }
 
+/// Jak překlad dopadl. Rozdíl mezi „záznam není“ a „teď to nešlo“
+/// rozhoduje, kdy má smysl zkusit to znovu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Preklad {
+    Jmeno(String),
+    /// DNS odpovědělo, že adresa jméno nemá (běžné).
+    NeniZaznam,
+    /// DNS neodpovědělo — výpadek sítě, časový limit.
+    Docasne,
+}
+
 /// Přeloží IP na PTR jméno. `None` = záznam neexistuje (běžné) nebo
 /// selhal lookup — obojí znamená „ukaž IP".
 pub fn resolve(ip: IpAddr) -> Option<String> {
+    match preloz(ip) {
+        Preklad::Jmeno(j) => Some(j),
+        _ => None,
+    }
+}
+
+/// Totéž i s důvodem neúspěchu.
+pub fn preloz(ip: IpAddr) -> Preklad {
     // Loopback a nespecifikované adresy nemají smysl překládat.
     if ip.is_loopback() || ip.is_unspecified() {
-        return None;
+        return Preklad::NeniZaznam;
     }
     init_winsock();
     let sa = SocketAddr::new(ip, 0);
@@ -50,11 +69,24 @@ pub fn resolve(ip: IpAddr) -> Option<String> {
         )
     };
     if r != 0 {
-        return None;
+        return z_chyby(r);
     }
     let end = host.iter().position(|&c| c == 0).unwrap_or(host.len());
     let name = String::from_utf16_lossy(&host[..end]).trim().to_string();
-    (!name.is_empty()).then_some(name)
+    if name.is_empty() {
+        Preklad::NeniZaznam
+    } else {
+        Preklad::Jmeno(name)
+    }
+}
+
+fn z_chyby(kod: i32) -> Preklad {
+    // WSAHOST_NOT_FOUND a WSANO_DATA: DNS řeklo, že jméno není.
+    if matches!(kod, 11001 | 11004) {
+        Preklad::NeniZaznam
+    } else {
+        Preklad::Docasne
+    }
 }
 
 /// Vyplní SOCKADDR_STORAGE z Rust adresy; vrací délku struktury.
@@ -90,6 +122,16 @@ mod tests {
     fn loopback_is_not_resolved() {
         assert!(resolve("127.0.0.1".parse().unwrap()).is_none());
         assert!(resolve("::1".parse().unwrap()).is_none());
+    }
+
+    // Výpadek (WSATRY_AGAIN, WSANO_RECOVERY, WSAENETDOWN) není „bez jména“.
+    #[test]
+    fn vypadek_neni_chybejici_zaznam() {
+        assert_eq!(z_chyby(11001), Preklad::NeniZaznam);
+        assert_eq!(z_chyby(11004), Preklad::NeniZaznam);
+        for k in [11002, 11003, 10050, 10060] {
+            assert_eq!(z_chyby(k), Preklad::Docasne);
+        }
     }
 
     // Veřejný resolver Cloudflare má stabilní PTR záznam. Test síť

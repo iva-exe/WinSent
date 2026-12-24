@@ -70,9 +70,13 @@ pub fn set_reversible(
 }
 
 /// Poslední auditní záznamy (nejnovější první).
+///
+/// Texty se krátí už v dotazu: starší verze zapisovaly cíl, jak ho klient
+/// poslal, a jediný mnohamegabajtový řádek by se nevešel do odpovědi.
 pub fn recent(conn: &Connection, limit: u32) -> Result<Vec<AuditRow>, rusqlite::Error> {
     let mut stmt = conn.prepare_cached(
-        "SELECT id, ts, action, target, class, verdict, deny_reason, outcome, reversible
+        "SELECT id, ts, action, substr(target, 1, 4000), class, verdict,
+                substr(deny_reason, 1, 4000), outcome, substr(reversible, 1, 4000)
          FROM audit ORDER BY id DESC LIMIT ?1",
     )?;
     let rows = stmt.query_map(params![limit], |r| {

@@ -33,23 +33,73 @@ impl Verdict {
 }
 
 /// Živý stav OS pro validaci (SPEC 17.3). Drží jen znovupoužitelný
-/// buffer pro NtQuery — data se čtou ČERSTVÁ při každé validaci,
-/// nikdy se necachují mezi akcemi.
+/// buffer pro NtQuery a účet, který se ptá — data se čtou ČERSTVÁ při
+/// každé validaci, nikdy se necachují mezi akcemi.
 #[derive(Default)]
 pub struct LiveContext {
     buf: Vec<u8>,
+    sid: Option<String>,
 }
 
 impl LiveContext {
     pub fn new() -> LiveContext {
         LiveContext::default()
     }
+
+    /// Kontext pro účet klienta (SID z tokenu na pipe). Uživatelské
+    /// položky a programy se hledají jen v JEHO registru: přihlášených
+    /// může být víc lidí a jeden nesmí sahat na věci druhého.
+    pub fn pro_klienta(sid: Option<String>) -> LiveContext {
+        LiveContext {
+            buf: Vec::new(),
+            sid: sid.filter(|s| je_ucet(s)),
+        }
+    }
+
+    fn sid(&self) -> Option<&str> {
+        self.sid.as_deref()
+    }
+}
+
+/// SID účtu člověka (místní, doménový, Entra ID) — ne SYSTEM a spol.
+/// Skládá se z něj cesta do registru, proto nic jiného než číslice.
+fn je_ucet(sid: &str) -> bool {
+    (sid.starts_with("S-1-5-21-") || sid.starts_with("S-1-12-1-"))
+        && sid[4..].bytes().all(|b| b.is_ascii_digit() || b == b'-')
+}
+
+/// Nejdelší cesta, kterou Windows znají. Delší text není cíl akce.
+const NEJDELSI_CIL: usize = 32_767;
+
+/// Je některý text v akci delší, než smí být jakákoli cesta? Důvod
+/// zamítnutí ho neopakuje — šel by celý do auditu.
+fn prilis_dlouhy(action: &Action) -> bool {
+    let dl = |s: &str| s.len() > NEJDELSI_CIL && s.chars().count() > NEJDELSI_CIL;
+    match action {
+        Action::TestToggle { key, .. } => dl(key),
+        Action::TestOp { target, .. } => dl(target),
+        Action::StartupToggle { id, .. } => dl(id),
+        Action::UninstallApp { identity_key } | Action::PurgeGhost { identity_key } => {
+            dl(identity_key)
+        }
+        Action::DeleteFiles { paths } => paths.iter().any(|p| dl(p)),
+        Action::KillProc { .. } | Action::CheckProc { .. } => false,
+    }
 }
 
 /// Jediný vstupní bod vrstvy (SPEC kap. 17.1). Neexistuje druhá cesta,
 /// jak akci schválit.
 pub fn validate(action: &Action, ctx: &mut LiveContext) -> Verdict {
+    if prilis_dlouhy(action) {
+        return Verdict::deny("cíl akce je delší než nejdelší možná cesta");
+    }
     match action {
+        // Testovací akce prověřují vrstvu při vývoji. V ostrém sestavení
+        // by jen dovolily komukoli plnit paměť služby a audit.
+        Action::TestToggle { .. } | Action::TestOp { .. } if !cfg!(debug_assertions) => {
+            Verdict::deny("testovací akce v tomhle sestavení nejsou")
+        }
+
         // ── T0: testovací přepínač — odlehčená validace (17.2):
         // cíl známý? zápis vratný? (vratný z definice — in-memory)
         Action::TestToggle { key, .. } => {
@@ -100,14 +150,25 @@ pub fn validate(action: &Action, ctx: &mut LiveContext) -> Verdict {
                     "tohle je sám Winsent — bez automatického startu by po restartu počítače přestal sbírat historii i incidenty. Přestat měřit se dá odinstalací; přepínač v Nastavení řídí jen okno aplikace, ne službu.",
                 );
             }
+            // Položka z Run klíče se čte ČERSTVĚ tady — uživatelská
+            // z registru toho, kdo přepíná.
+            let run = source.starts_with("run_");
+            let cmd = if run { run_value(name, source, ctx.sid()) } else { None };
+            if source.ends_with("_user") && ctx.sid().is_none() {
+                return Verdict::deny("nejde zjistit, který účet položku přepíná");
+            }
+            if run && cmd.is_none() {
+                return Verdict::deny(format!("položka „{name}“ v Run klíči neexistuje"));
+            }
+            let cmd = cmd.as_deref();
             // Co patří Windows, se nepřepíná. NIKDY. Klasifikace běží
             // ZNOVU a nezávisle na tom, co ukázalo UI (SPEC 17.3):
-            // `command: None` znamená „přečti si příkaz sám čerstvě".
+            // `None` znamená „přečti si příkaz sám čerstvě".
             // UI ty položky ve výchozím stavu vůbec nezobrazí, ale
             // spolehnout se na to nesmíme — do pipe může poslat příkaz
             // kterýkoli přihlášený uživatel, takže vrstva je poslední
             // slovo, ne zdvořilost vůči UI.
-            if let Some(why) = system_startup_reason(id, None, None) {
+            if let Some(why) = system_startup_reason(id, cmd, None) {
                 return Verdict::deny(format!(
                     "„{name}“ patří Windows ({why}) — startovací položky systému Winsent nepřepíná"
                 ));
@@ -115,7 +176,7 @@ pub fn validate(action: &Action, ctx: &mut LiveContext) -> Verdict {
             // Antivir se vypíná ve svém nastavení. Zvenčí to buď zastaví
             // jeho sebeobrana, nebo se to povede a počítač po restartu
             // zůstane bez ochrany, o které uživatel myslí, že ji má.
-            if let Some(why) = security_startup_reason(id, None, &security_dirs()) {
+            if let Some(why) = security_startup_reason(id, cmd, &security_dirs()) {
                 return Verdict::deny(format!("„{name}“: {why}"));
             }
             match source {
@@ -123,15 +184,9 @@ pub fn validate(action: &Action, ctx: &mut LiveContext) -> Verdict {
                 "shell" => Verdict::deny(
                     "položky Winlogon (Userinit/Shell) se nepřepínají — jsou jen k náhledu",
                 ),
-                "run_user" | "run_machine" | "run_machine32" => {
-                    if startup_run_exists(name, source) {
-                        Verdict::Allow
-                    } else {
-                        Verdict::deny(format!("položka „{name}“ v Run klíči neexistuje"))
-                    }
-                }
+                "run_user" | "run_machine" | "run_machine32" => Verdict::Allow,
                 "folder_user" | "folder_common" => {
-                    if startup_folder_exists(name, source == "folder_common") {
+                    if startup_folder_exists(name, source == "folder_common", ctx.sid()) {
                         Verdict::Allow
                     } else {
                         Verdict::deny(format!("soubor „{name}“ ve složce po spuštění neexistuje"))
@@ -188,17 +243,20 @@ pub fn validate(action: &Action, ctx: &mut LiveContext) -> Verdict {
             // Co Windows samy odinstalovat nedovolí (NoRemove) a co je
             // jen aktualizace jiného programu, se odsud neodebírá — UI
             // tlačítko nenabídne a vrstva to stejně odmítne.
-            if let Some(why) = uninstall_lock_reason(name) {
+            if let Some(why) = uninstall_lock_reason(name, ctx.sid()) {
                 return Verdict::deny(why);
             }
-            match uninstall_command(name) {
+            match uninstall_command(name, ctx.sid()) {
+                None if ma_jiny_ucet(name, ctx.sid()) => Verdict::deny(format!(
+                    "„{name}“ je nainstalovaný jen pro jiný účet, odinstalovat ho musí jeho majitel"
+                )),
                 None => Verdict::deny(format!(
                     "„{name}“ nemá v registru odinstalační příkaz — odinstalovat ho odsud nelze"
                 )),
                 Some(cmd) => {
                     // Binárka odinstalátoru musí existovat teď.
                     match exe_of_command(&cmd) {
-                        Some(exe) if std::path::Path::new(&exe).exists() => Verdict::Allow,
+                        Some(exe) if odinstalator_na_disku(&exe) => Verdict::Allow,
                         Some(exe) => Verdict::deny(format!(
                             "odinstalátor na disku není: {exe} — zbyl jen záznam v registru"
                         )),
@@ -221,41 +279,22 @@ pub fn validate(action: &Action, ctx: &mut LiveContext) -> Verdict {
             if name.trim().is_empty() {
                 return Verdict::deny("prázdný identifikátor aplikace");
             }
-            let Some(g) = ghost_entry(name) else {
+            let Some(g) = ghost_entry(name, ctx.sid()) else {
                 return Verdict::deny(format!("„{name}“ v registru není — není co uklízet"));
             };
             // Odinstalátor na disku = program tam pořád je. Tohle není
             // náhradní cesta k odinstalaci.
             if let Some(exe) = g.uninstall_exe.as_deref() {
-                if std::path::Path::new(exe).exists() {
+                if odinstalator_na_disku(exe) {
                     return Verdict::deny(format!(
                         "odinstalátor na disku je ({exe}) — použij Odinstalovat, ne úklid registru"
                     ));
                 }
             }
-            for dir in &g.dirs {
-                if let Some(why) = purge_protected_path(dir) {
-                    return Verdict::deny(why);
-                }
-                match dir_state(dir) {
-                    DirState::Missing => {}
-                    DirState::Empty if win_sys::fspath::spolecna_slozka(dir) => {
-                        return Verdict::deny(format!(
-                            "„{dir}“ není složka jednoho programu — nemaže se, ani když je prázdná"
-                        ))
-                    }
-                    DirState::Empty => {}
-                    DirState::HasFiles => {
-                        return Verdict::deny(format!(
-                            "ve složce „{dir}“ pořád něco je — z registru se uklízí jen po programu, který na disku není"
-                        ))
-                    }
-                    DirState::Unreadable => {
-                        return Verdict::deny(format!("do složky „{dir}“ nevidíme — radši nic"))
-                    }
-                }
+            match uklid_slozek(&g) {
+                Ok(_) => Verdict::Allow,
+                Err(why) => Verdict::deny(why),
             }
-            Verdict::Allow
         }
 
         // ── T1: ukončení procesu (v7, v11). Živá identita (pid +
@@ -555,21 +594,14 @@ pub fn kill_deny_reason(pid: u32, name: &str, rules: &KillRules) -> Option<Strin
     None
 }
 
-/// Existuje hodnota v Run klíči? (čerstvě, obě architektury)
-/// Uživatelské položky se hledají v HKU\<SID>, ne v HKEY_CURRENT_USER —
-/// démon běží jako LocalSystem, takže by to byla hive SYSTEMu.
-fn startup_run_exists(name: &str, source: &str) -> bool {
-    run_value(name, source).is_some()
-}
-
 /// Existuje soubor ve Startup složce?
 ///
-/// Uživatelská složka se bere z profilu přihlášeného uživatele, stejně
+/// Uživatelská složka se bere z profilu toho, kdo se ptá (`sid`), stejně
 /// jako ji čte kolektor. Dřív tu bylo `%APPDATA%` — jenže služba běží
 /// jako SYSTEM a to se jí rozbalí do vlastního profilu (systemprofile).
 /// Soubor tam nikdy nebyl, takže validace přepnutí každé položky
 /// z uživatelské složky Po spuštění zamítla jako „neexistuje".
-fn startup_folder_exists(name: &str, common: bool) -> bool {
+fn startup_folder_exists(name: &str, common: bool, sid: Option<&str>) -> bool {
     // Jméno je jen jméno souboru — žádná cesta ven ze složky.
     if name.is_empty() || name.contains(['\\', '/']) || name.contains("..") {
         return false;
@@ -579,10 +611,7 @@ fn startup_folder_exists(name: &str, common: bool) -> bool {
             .ok()
             .map(|p| format!(r"{p}\Microsoft\Windows\Start Menu\Programs\Startup"))
     } else {
-        win_sys::consent::user_hives()
-            .into_iter()
-            .next()
-            .and_then(|sid| win_sys::consent::profile_path(&sid))
+        sid.and_then(win_sys::consent::profile_path)
             .map(|p| format!(r"{p}\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"))
     };
     base.map(|b| std::path::Path::new(&b).join(name).exists())
@@ -675,7 +704,7 @@ pub fn system_startup_reason(
         "run_user" | "run_machine" | "run_machine32" | "run_once_user" | "run_once_machine" => {
             let cmd = match command {
                 Some(c) => c.to_string(),
-                None => run_value(name, source)?,
+                None => run_value(name, source, None)?,
             };
             if per_user_command(&cmd) {
                 return None;
@@ -808,7 +837,7 @@ fn startup_payload(id: &str, command: Option<&str>) -> Option<String> {
         "run_user" | "run_machine" | "run_machine32" | "run_once_user" | "run_once_machine" => {
             let cmd = match command {
                 Some(c) => c.to_string(),
-                None => run_value(name, source)?,
+                None => run_value(name, source, None)?,
             };
             payload_of_command(&cmd)
         }
@@ -853,6 +882,11 @@ fn payload_verdict(payload: &str, memo: &mut Option<&mut OwnerMemo>, why: &str) 
 
 /// Vlastník payloadu, s memem na dobu skenu.
 fn owner_is_trusted_installer(path: &str, memo: &mut Option<&mut OwnerMemo>) -> Option<bool> {
+    // Příkaz z registru uživatele smí mířit i na síť — tam se služba
+    // neptá (viz `je_mistni_cesta`). Holé jméno na síť nevede.
+    if path.contains(['\\', '/']) && !win_sys::fspath::je_mistni_cesta(path) {
+        return None;
+    }
     let key = path.to_ascii_lowercase();
     if let Some(m) = memo.as_deref_mut() {
         if let Some(v) = m.get(&key) {
@@ -992,13 +1026,13 @@ fn payload_of_command(cmd: &str) -> Option<String> {
 
 /// Hodnota z Run/RunOnce klíče, ČERSTVĚ. HKCU se záměrně neptáme:
 /// démon běží jako LocalSystem, takže by to byla hive SYSTEMu, ne
-/// přihlášeného uživatele — uživatelské položky se hledají v HKU\<SID>,
-/// stejně jako v `uninstall_command`.
+/// přihlášeného uživatele — uživatelské položky se hledají v HKU\<SID>
+/// účtu `sid`; bez něj žádné nejsou.
 ///
 /// Hledá se jen v klíči, ze kterého položka podle zdroje pochází — dřív
 /// u `run_machine` prošly všechny čtyři klíče a validace tak schválila
 /// a posoudila i 32bitovou položku stejného jména.
-fn run_value(name: &str, source: &str) -> Option<String> {
+fn run_value(name: &str, source: &str, sid: Option<&str>) -> Option<String> {
     use win_sys::registry::{enum_values, RegKey, HKEY_LOCAL_MACHINE, HKEY_USERS};
     const RUN: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run";
     const RUN_ONCE: &str = r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce";
@@ -1017,7 +1051,7 @@ fn run_value(name: &str, source: &str) -> Option<String> {
             roots.push((HKEY_LOCAL_MACHINE, (*s).to_string()));
         }
     } else {
-        for sid in win_sys::consent::user_hives() {
+        if let Some(sid) = sid.filter(|s| je_ucet(s)) {
             for s in subs {
                 roots.push((HKEY_USERS, format!(r"{sid}\{s}")));
             }
@@ -1109,33 +1143,15 @@ fn service_display_is_mui(name: &str) -> bool {
 /// Odinstalační příkaz aplikace z registru (čerstvě, dle DisplayName).
 /// Preferuje tichou variantu. `pub` — používá ho i exekutor, aby obě
 /// strany viděly TÝŽ příkaz (žádná cesta okolo vrstvy).
-pub fn uninstall_command(display_name: &str) -> Option<String> {
-    use win_sys::registry::{enum_subkeys, read_string, read_u64, HKEY_LOCAL_MACHINE, HKEY_USERS};
+///
+/// Hledá se mezi programy pro celý počítač a programy účtu `sid`.
+/// Příkaz pak spouští UI pod tím, kdo klikl: kdyby pocházel z registru
+/// jiného účtu, spustil by si jeden uživatel cizí program jménem druhého.
+pub fn uninstall_command(display_name: &str, sid: Option<&str>) -> Option<String> {
+    use win_sys::registry::{enum_subkeys, read_string, read_u64};
     let want = display_name.trim().to_ascii_lowercase();
 
-    // POZOR: služba běží jako SYSTEM, takže HKEY_CURRENT_USER je hive
-    // SYSTEMu — ne přihlášeného uživatele. Aplikace instalované „jen
-    // pro mě" se proto hledají v HKU\<SID> reálných uživatelů.
-    let mut roots: Vec<(win_sys::registry::RegKey, String)> = vec![
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall".to_string(),
-        ),
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall".to_string(),
-        ),
-    ];
-    for sid in enum_subkeys(HKEY_USERS, "") {
-        if sid.starts_with("S-1-5-21") && !sid.ends_with("_Classes") {
-            roots.push((
-                HKEY_USERS,
-                format!(r"{sid}\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-            ));
-        }
-    }
-
-    for (root, base) in roots {
+    for (root, base) in uninstall_roots(sid) {
         let base = base.as_str();
         for sub in enum_subkeys(root, base) {
             let key = format!("{base}\\{sub}");
@@ -1164,11 +1180,11 @@ pub fn uninstall_command(display_name: &str) -> Option<String> {
     None
 }
 
-/// Kořeny Uninstall klíčů: HKLM (64 i 32 bitů) a hive každého
-/// přihlášeného uživatele přes HKEY_USERS. HKEY_CURRENT_USER by byla
-/// hive SYSTEMu — služba pod ním běží.
-fn uninstall_roots() -> Vec<(win_sys::registry::RegKey, String)> {
-    use win_sys::registry::{enum_subkeys, HKEY_LOCAL_MACHINE, HKEY_USERS};
+/// Kořeny Uninstall klíčů: HKLM (64 i 32 bitů) a hive účtu `sid` přes
+/// HKEY_USERS. HKEY_CURRENT_USER by byla hive SYSTEMu — služba pod ním
+/// běží.
+fn uninstall_roots(sid: Option<&str>) -> Vec<(win_sys::registry::RegKey, String)> {
+    use win_sys::registry::{HKEY_LOCAL_MACHINE, HKEY_USERS};
     let mut roots: Vec<(win_sys::registry::RegKey, String)> = vec![
         (
             HKEY_LOCAL_MACHINE,
@@ -1179,16 +1195,14 @@ fn uninstall_roots() -> Vec<(win_sys::registry::RegKey, String)> {
             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall".to_string(),
         ),
     ];
-    for sid in enum_subkeys(HKEY_USERS, "") {
-        if sid.starts_with("S-1-5-21") && !sid.ends_with("_Classes") {
-            // Stejné kořeny jako inventář (collector-inv), ať příznaky
-            // dostane každý program, který je v seznamu.
-            for w in ["", r"\WOW6432Node"] {
-                roots.push((
-                    HKEY_USERS,
-                    format!(r"{sid}\SOFTWARE{w}\Microsoft\Windows\CurrentVersion\Uninstall"),
-                ));
-            }
+    if let Some(sid) = sid.filter(|s| je_ucet(s)) {
+        // Stejné kořeny jako inventář (collector-inv), ať příznaky
+        // dostane každý program, který je v seznamu.
+        for w in ["", r"\WOW6432Node"] {
+            roots.push((
+                HKEY_USERS,
+                format!(r"{sid}\SOFTWARE{w}\Microsoft\Windows\CurrentVersion\Uninstall"),
+            ));
         }
     }
     roots
@@ -1232,16 +1246,23 @@ fn has_kb_tag(name: &str) -> bool {
     false
 }
 
+/// Má program nainstalovaný jen pro sebe jiný přihlášený účet?
+fn ma_jiny_ucet(display_name: &str, sid: Option<&str>) -> bool {
+    win_sys::consent::user_hives()
+        .iter()
+        .any(|s| Some(s.as_str()) != sid && uninstall_command(display_name, Some(s)).is_some())
+}
+
 /// Proč se program odsud odinstalovat NESMÍ, nebo `None`. Čte se
 /// čerstvě z registru, UI posílá jen jméno.
 ///
 /// - `NoRemove=1`: Windows samy odinstalaci v Nastavení nenabídnou
 ///   (ESET, doplňky Office) — program se odebírá jinou cestou;
 /// - aktualizace jiného programu (`is_update_entry`).
-fn uninstall_lock_reason(display_name: &str) -> Option<String> {
+fn uninstall_lock_reason(display_name: &str, sid: Option<&str>) -> Option<String> {
     use win_sys::registry::{enum_subkeys, read_string, read_u64};
     let want = display_name.trim().to_ascii_lowercase();
-    for (root, base) in uninstall_roots() {
+    for (root, base) in uninstall_roots(sid) {
         for sub in enum_subkeys(root, &base) {
             let key = format!("{base}{}{sub}", char::from(92u8));
             let Some(name) = read_string(root, &key, "DisplayName") else {
@@ -1280,38 +1301,97 @@ pub struct GhostEntry {
     /// Binárka odinstalátoru, pokud je v záznamu uvedená.
     pub uninstall_exe: Option<String>,
     /// Složky, které záznam uvádí jako svoje (InstallLocation a adresář
-    /// odinstalátoru). Smí se odstranit jen prázdné.
+    /// odinstalátoru). Jak je napsal program, neověřené — co se s nimi
+    /// smí udělat, říká `uklid_slozek`.
     pub dirs: Vec<String>,
+    /// Profil účtu, do jehož registru záznam patří; `None` = záznam pro
+    /// celý počítač.
+    pub profil: Option<String>,
+}
+
+/// Co s jednou složkou po programu.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Uklid {
+    /// Na disku není.
+    Neni(String),
+    /// Odstranit prázdnou složku (kanonická cesta).
+    Smazat(String),
+    /// Prázdná, ale nechá se být: záznam si napsal běžný účet a složka
+    /// leží mimo jeho profil.
+    Nechat(String),
+}
+
+/// Rozhodne o složkách ze záznamu; `Err` = úklid se zamítá. Volá ho
+/// validace i exekutor, takže se smaže přesně to, co prošlo.
+///
+/// Záznam „jen pro mě“ si píše uživatel sám a maže SYSTEM. Proto se
+/// pracuje jen s kanonickou cestou bez odkazů a u takového záznamu jen
+/// uvnitř jeho profilu.
+pub fn uklid_slozek(g: &GhostEntry) -> Result<Vec<Uklid>, String> {
+    g.dirs
+        .iter()
+        .map(|d| uklid_slozky(d, g.profil.as_deref()))
+        .collect()
+}
+
+fn uklid_slozky(dir: &str, profil: Option<&str>) -> Result<Uklid, String> {
+    if !win_sys::fspath::je_mistni_cesta(dir) {
+        return Err(format!(
+            "složka „{dir}“ neleží na místním disku — radši nic"
+        ));
+    }
+    match dir_state(dir) {
+        DirState::Missing => return Ok(Uklid::Neni(dir.to_string())),
+        DirState::Empty => {}
+        DirState::HasFiles => {
+            return Err(format!(
+                "ve složce „{dir}“ pořád něco je — z registru se uklízí jen po programu, který na disku není"
+            ))
+        }
+        DirState::Unreadable => return Err(format!("do složky „{dir}“ nevidíme — radši nic")),
+    }
+    let canon = win_sys::fspath::full_long_path(dir)
+        .filter(|c| c.as_bytes().get(1) == Some(&b':'))
+        .ok_or_else(|| format!("cestu nejde jednoznačně ověřit: {dir}"))?;
+    odkaz_v_ceste(&canon)?;
+    if let Some(why) = purge_protected_path(&canon) {
+        return Err(why);
+    }
+    if win_sys::fspath::spolecna_slozka(&canon) {
+        return Err(format!(
+            "„{canon}“ není složka jednoho programu — nemaže se, ani když je prázdná"
+        ));
+    }
+    let v_profilu = profil.is_none_or(|p| {
+        win_sys::fspath::full_long_path(p)
+            .is_some_and(|p| under(&canon.to_ascii_lowercase(), &p.to_ascii_lowercase()))
+    });
+    Ok(if v_profilu {
+        Uklid::Smazat(canon)
+    } else {
+        Uklid::Nechat(canon)
+    })
+}
+
+/// Leží odinstalátor na disku? Holé jméno (`MsiExec.exe`) patří Windows
+/// a hledá se v System32, na síťové cesty se služba neptá vůbec.
+pub fn odinstalator_na_disku(exe: &str) -> bool {
+    let exe = exe.trim();
+    if !exe.contains(['\\', '/', ':']) {
+        return !exe.is_empty()
+            && std::path::Path::new(&format!(r"{}\System32\{exe}", system_root())).exists();
+    }
+    win_sys::fspath::je_mistni_cesta(exe) && std::path::Path::new(exe).exists()
 }
 
 /// Najde záznam v Uninstall klíčích podle DisplayName. Čte se čerstvě —
-/// UI posílá jen jméno, nikdy cestu do registru.
-pub fn ghost_entry(display_name: &str) -> Option<GhostEntry> {
-    use win_sys::registry::{enum_subkeys, read_string, read_u64, HKEY_LOCAL_MACHINE, HKEY_USERS};
+/// UI posílá jen jméno, nikdy cestu do registru. Hledá se mezi programy
+/// pro celý počítač a programy účtu `sid`.
+pub fn ghost_entry(display_name: &str, sid: Option<&str>) -> Option<GhostEntry> {
+    use win_sys::registry::{enum_subkeys, read_string, read_u64, HKEY_USERS};
     let want = display_name.trim().to_ascii_lowercase();
 
-    // Služba běží jako SYSTEM, takže HKEY_CURRENT_USER je hive SYSTEMu.
-    // Instalace „jen pro mě" se hledají v HKU\<SID> reálných uživatelů.
-    let mut roots: Vec<(win_sys::registry::RegKey, String)> = vec![
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall".to_string(),
-        ),
-        (
-            HKEY_LOCAL_MACHINE,
-            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall".to_string(),
-        ),
-    ];
-    for sid in enum_subkeys(HKEY_USERS, "") {
-        if sid.starts_with("S-1-5-21") && !sid.ends_with("_Classes") {
-            roots.push((
-                HKEY_USERS,
-                format!(r"{sid}\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall"),
-            ));
-        }
-    }
-
-    for (root, base) in roots {
+    for (root, base) in uninstall_roots(sid) {
         for sub in enum_subkeys(root, &base) {
             let key = format!("{base}\\{sub}");
             let Some(name) = read_string(root, &key, "DisplayName") else {
@@ -1345,11 +1425,17 @@ pub fn ghost_entry(display_name: &str) -> Option<GhostEntry> {
                     }
                 }
             }
+            // Bez známého profilu se nemaže nic (prázdná cesta nikam nesedí).
+            let profil = (root == HKEY_USERS).then(|| {
+                sid.and_then(win_sys::consent::profile_path)
+                    .unwrap_or_default()
+            });
             return Some(GhostEntry {
                 root,
                 key,
                 uninstall_exe,
                 dirs,
+                profil,
             });
         }
     }
@@ -2365,6 +2451,126 @@ mod tests {
         assert!(r_primo.is_ok(), "přímá cesta má projít: {r_primo:?}");
     }
 
+    // ── Účet klienta a cizí registr ──
+
+    const UCET: &str = "S-1-5-21-1-2-3-1001";
+
+    // Program ani položka z registru jiného účtu se nenajde: prochází se
+    // jen HKLM a hive toho, kdo se ptá.
+    #[test]
+    fn programy_jen_pocitace_a_vlastni() {
+        use win_sys::registry::HKEY_USERS;
+        assert!(uninstall_roots(None).iter().all(|(r, _)| *r != HKEY_USERS));
+        let moje = uninstall_roots(Some(UCET));
+        assert_eq!(moje.len(), 4);
+        for (r, k) in &moje {
+            assert!(*r != HKEY_USERS || k.starts_with(&format!(r"{UCET}\")), "{k}");
+        }
+        // SYSTEM ani text s lomítkem není účet člověka.
+        for sid in ["S-1-5-18", r"S-1-5-21-1\SOFTWARE", ".DEFAULT", ""] {
+            assert_eq!(uninstall_roots(Some(sid)).len(), 2, "{sid}");
+            assert!(LiveContext::pro_klienta(Some(sid.into())).sid().is_none(), "{sid}");
+        }
+        assert!(je_ucet("S-1-12-1-1-2-3-4"), "účet Entra ID");
+    }
+
+    #[test]
+    fn uzivatelska_polozka_bez_uctu_zamitnuta() {
+        let mut ctx = LiveContext::new();
+        for id in ["run_user|Cokoli", "folder_user|cokoli.lnk"] {
+            let v = validate(
+                &Action::StartupToggle {
+                    id: id.into(),
+                    on: false,
+                },
+                &mut ctx,
+            );
+            let Verdict::Deny { reason } = v else {
+                panic!("{id} prošlo")
+            };
+            assert!(reason.contains("účet"), "{reason}");
+        }
+    }
+
+    // Megabajty textu místo cíle: zamítnout a neopisovat je do důvodu.
+    #[test]
+    fn prilis_dlouhy_cil_zamitnut_bez_opisu() {
+        let dlouhy = "x".repeat(NEJDELSI_CIL + 1);
+        for a in [
+            Action::StartupToggle {
+                id: format!("run_user|{dlouhy}"),
+                on: true,
+            },
+            Action::UninstallApp {
+                identity_key: format!("app:{dlouhy}"),
+            },
+            Action::PurgeGhost {
+                identity_key: format!("app:{dlouhy}"),
+            },
+            Action::DeleteFiles {
+                paths: vec![dlouhy.clone()],
+            },
+            Action::TestToggle {
+                key: format!("test:{dlouhy}"),
+                on: true,
+            },
+        ] {
+            let Verdict::Deny { reason } = validate(&a, &mut LiveContext::new()) else {
+                panic!("prošlo")
+            };
+            assert!(reason.len() < 200, "{}", reason.len());
+        }
+    }
+
+    #[test]
+    fn odinstalator_jen_na_mistnim_disku() {
+        assert!(odinstalator_na_disku("MsiExec.exe"));
+        assert!(!odinstalator_na_disku("urcite-neni-xyz.exe"));
+        assert!(!odinstalator_na_disku(r"\\server\data\uninst.exe"));
+        assert!(!odinstalator_na_disku(""));
+    }
+
+    // Úklid složek: jen místní, bez odkazů, prázdné — a záznam běžného
+    // účtu jen uvnitř jeho profilu.
+    #[test]
+    fn uklid_slozek_po_programu() {
+        let z = std::env::temp_dir().join(format!("winsent-uklid-{}", std::process::id()));
+        let profil = z.join("profil");
+        let uvnitr = profil.join("App");
+        let venku = z.join("jinde").join("App");
+        std::fs::create_dir_all(&uvnitr).expect("složka");
+        std::fs::create_dir_all(&venku).expect("složka");
+        let t = |p: &std::path::Path| p.to_string_lossy().into_owned();
+        let pr = t(&profil);
+
+        assert!(matches!(uklid_slozky(&t(&uvnitr), Some(&pr)), Ok(Uklid::Smazat(_))));
+        assert!(matches!(uklid_slozky(&t(&venku), Some(&pr)), Ok(Uklid::Nechat(_))));
+        // Záznam pro celý počítač píše jen správce.
+        assert!(matches!(uklid_slozky(&t(&venku), None), Ok(Uklid::Smazat(_))));
+        // Neznámý profil: nemaže se nic.
+        assert!(matches!(uklid_slozky(&t(&uvnitr), Some("")), Ok(Uklid::Nechat(_))));
+        // Oklika přes `..` ven z profilu.
+        let oklika = format!(r"{pr}\..\jinde\App");
+        assert!(uklid_slozky(&oklika, Some(&pr)).is_err());
+        assert!(uklid_slozky(r"\\server\data\App", None).is_err());
+        assert!(matches!(uklid_slozky(&t(&z.join("neni")), None), Ok(Uklid::Neni(_))));
+
+        let odkaz = profil.join("odkaz");
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&odkaz)
+            .arg(z.join("jinde"))
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if ok {
+            assert!(uklid_slozky(&t(&odkaz.join("App")), Some(&pr)).is_err(), "přes junction");
+        }
+        let _ = std::fs::remove_dir(&odkaz);
+        std::fs::write(venku.join("soubor.txt"), b"x").expect("zápis");
+        assert!(uklid_slozky(&t(&venku), None).is_err());
+        let _ = std::fs::remove_dir_all(&z);
+    }
+
     // ── Odinstalace a po spuštění (v11) ──
 
     #[test]
@@ -2697,11 +2903,14 @@ pub struct UninstallInfo {
 /// pro celý inventář (stovky aplikací) by to byla kvadratická práce.
 /// Tohle je tentýž zdroj, jen přečtený najednou. Víc záznamů téhož
 /// jména se slučuje: příznak platí, když ho má kterýkoli z nich.
-pub fn uninstall_index() -> std::collections::HashMap<String, UninstallInfo> {
+///
+/// Programy jiných účtů než `sid` v mapě nejsou — odinstalovat je smí
+/// jen jejich majitel.
+pub fn uninstall_index(sid: Option<&str>) -> std::collections::HashMap<String, UninstallInfo> {
     use win_sys::registry::{enum_subkeys, read_string, read_u64};
     let mut out: std::collections::HashMap<String, UninstallInfo> =
         std::collections::HashMap::new();
-    for (root, base) in uninstall_roots() {
+    for (root, base) in uninstall_roots(sid) {
         for sub in enum_subkeys(root, &base) {
             let key = format!("{base}{}{sub}", char::from(92u8));
             let Some(name) = read_string(root, &key, "DisplayName") else {

@@ -152,7 +152,7 @@
 </script>
 
 {#if knihovny.chyba}
-	<p class="empty">Knihovny nejde zjistit: {knihovny.chyba}</p>
+	<p class="stav-chyba">Knihovny nejde zjistit: {knihovny.chyba}</p>
 {:else}
 	<div class="cols">
 		<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
@@ -174,6 +174,10 @@
 						načítám…
 					{:else if f}
 						hledání „{knihovny.filter.trim()}" nic nenašlo mezi správci
+					{:else if knihovny.rezim === 'zastarale' && knihovny.dto.managers.length}
+						žádný balíček s novější verzí; nejdřív ji u správce zjisti
+					{:else if knihovny.rezim !== 'vse' && knihovny.dto.managers.length}
+						filtru „{REZIMY.find((r) => r.id === knihovny.rezim)?.label}" nic neodpovídá
 					{:else}
 						žádný správce balíčků se nenašel
 					{/if}

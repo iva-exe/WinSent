@@ -114,6 +114,12 @@ pub fn install(exe: &std::path::Path) -> Result<()> {
             "restart/5000/restart/10000/restart/30000",
         ])
         .output();
+    // Totéž, když služba skončí sama s chybou (třeba nedostupná
+    // databáze). Bez příznaku SCM restartuje jen po pádu procesu.
+    // Platí pro novou i aktualizovanou službu.
+    let _ = std::process::Command::new(crate::system32("sc.exe"))
+        .args(["failureflag", NAME, "1"])
+        .output();
     Ok(())
 }
 

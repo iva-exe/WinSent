@@ -15,6 +15,9 @@
 //! poslední, nekompletní bucket zapsal napůl a zbytek řádků by pak
 //! INSERT OR IGNORE zahodil. core_1s se neagreguje (per-jádro detail
 //! má smysl jen čerstvý), jen maže.
+//!
+//! Zátěž procesu se průměruje přes CELÝ kbelík, ne jen přes sekundy,
+//! kdy proces žil (viz [`zhusti_vzorky`]).
 
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
@@ -51,12 +54,47 @@ fn in_tx(conn: &Connection, sql: &str) -> Result<(), rusqlite::Error> {
     tx.commit()
 }
 
+/// SQL, které zhustí vzorky procesů z `z` do `kam` po `krok` sekundách.
+///
+/// Součet se dělí počtem systémových vzorků kbelíku (`sys`), ne počtem
+/// řádků procesu. AVG přes existující řádky dal procesu, který žil jednu
+/// sekundu, zátěž té sekundy za celou minutu — a historie aplikace je
+/// součet přes procesy, takže kompilace s šedesáti sekundovými procesy
+/// za sebou vyšla na šedesát jader místo jednoho. Maxima zůstávají.
+///
+/// Dělitel není nikdy menší než počet řádků procesu (systémový řádek
+/// může chybět). `gpu_pm` NULL = neměřilo se a NULL zůstane. Zaokrouhluje
+/// se: ořezávání by drobné podíly krátkých procesů systematicky mazalo.
+fn zhusti_vzorky(z: &str, kam: &str, sys: &str, krok: i64, cut: i64) -> String {
+    // V 1s tabulce maxima ještě nejsou, špičkou je vzorek sám.
+    let max = if z == "sample_1s" { "" } else { "_max" };
+    let prumer = |sl: &str| {
+        format!("CAST(ROUND(SUM(s.{sl}) * 1.0 / MAX(COALESCE(n.n, 0), COUNT(*))) AS INTEGER)")
+    };
+    format!(
+        "INSERT OR IGNORE INTO {kam}
+            (ts, proc_id, cpu_pm, cpu_pm_max, ws_kb, io_r, io_w, gpu_pm, gpu_pm_max)
+        SELECT (s.ts/{krok})*{krok}, s.proc_id, {}, MAX(s.cpu_pm{max}), {}, {}, {},
+               {}, MAX(s.gpu_pm{max})
+        FROM {z} s
+        LEFT JOIN (SELECT ts/{krok} AS k, COUNT(*) AS n FROM {sys}
+                   WHERE ts < {cut} GROUP BY ts/{krok}) n ON n.k = s.ts/{krok}
+        WHERE s.ts < {cut} GROUP BY s.ts/{krok}, s.proc_id;",
+        prumer("cpu_pm"),
+        prumer("ws_kb"),
+        prumer("io_r"),
+        prumer("io_w"),
+        prumer("gpu_pm"),
+    )
+}
+
 /// Jeden krok retenční kaskády.
 pub fn tick(conn: &Connection) -> Result<(), rusqlite::Error> {
     let now = chrono_now_unix();
 
     // ── 1s → 10s (zarovnáno na 10 s) ──
     let cut = (now - KEEP_1S_S) / 10 * 10;
+    let vzorky = zhusti_vzorky("sample_1s", "sample_10s", "system_1s", 10, cut);
     in_tx(
         conn,
         &format!(
@@ -69,13 +107,7 @@ pub fn tick(conn: &Connection) -> Result<(), rusqlite::Error> {
                AVG(gpu_pct), MAX(gpu_pct), AVG(gpu_temp_c), AVG(cpu_temp_c),
                CAST(AVG(cpu_clock_mhz) AS INTEGER)
         FROM system_1s WHERE ts < {cut} GROUP BY ts/10;
-        INSERT OR IGNORE INTO sample_10s
-            (ts, proc_id, cpu_pm, cpu_pm_max, ws_kb, io_r, io_w, gpu_pm, gpu_pm_max)
-        SELECT (ts/10)*10, proc_id, CAST(AVG(cpu_pm) AS INTEGER), MAX(cpu_pm),
-               CAST(AVG(ws_kb) AS INTEGER),
-               CAST(AVG(io_r) AS INTEGER), CAST(AVG(io_w) AS INTEGER),
-               CAST(AVG(gpu_pm) AS INTEGER), MAX(gpu_pm)
-        FROM sample_1s WHERE ts < {cut} GROUP BY ts/10, proc_id;
+        {vzorky}
         INSERT OR IGNORE INTO disk_10s (ts, disk, r_bps, w_bps)
         SELECT (ts/10)*10, disk, CAST(AVG(r_bps) AS INTEGER),
                CAST(AVG(w_bps) AS INTEGER)
@@ -90,6 +122,7 @@ pub fn tick(conn: &Connection) -> Result<(), rusqlite::Error> {
     // ── 10s → 1m (zarovnáno na 60 s); avg z avg je OK — buckety mají
     // stejnou váhu, max se přenáší jako max z max ──
     let cut = (now - KEEP_10S_S) / 60 * 60;
+    let vzorky = zhusti_vzorky("sample_10s", "sample_1m", "system_10s", 60, cut);
     in_tx(
         conn,
         &format!(
@@ -102,13 +135,7 @@ pub fn tick(conn: &Connection) -> Result<(), rusqlite::Error> {
                AVG(gpu_pct), MAX(gpu_pct_max), AVG(gpu_temp_c), AVG(cpu_temp_c),
                CAST(AVG(cpu_clock_mhz) AS INTEGER)
         FROM system_10s WHERE ts < {cut} GROUP BY ts/60;
-        INSERT OR IGNORE INTO sample_1m
-            (ts, proc_id, cpu_pm, cpu_pm_max, ws_kb, io_r, io_w, gpu_pm, gpu_pm_max)
-        SELECT (ts/60)*60, proc_id, CAST(AVG(cpu_pm) AS INTEGER), MAX(cpu_pm_max),
-               CAST(AVG(ws_kb) AS INTEGER),
-               CAST(AVG(io_r) AS INTEGER), CAST(AVG(io_w) AS INTEGER),
-               CAST(AVG(gpu_pm) AS INTEGER), MAX(gpu_pm_max)
-        FROM sample_10s WHERE ts < {cut} GROUP BY ts/60, proc_id;
+        {vzorky}
         INSERT OR IGNORE INTO disk_1m (ts, disk, r_bps, w_bps)
         SELECT (ts/60)*60, disk, CAST(AVG(r_bps) AS INTEGER),
                CAST(AVG(w_bps) AS INTEGER)
@@ -219,6 +246,93 @@ mod tests {
             .unwrap();
         assert_eq!(pm, 200);
         assert_eq!(pm_max, 300);
+    }
+
+    /// Systémové vzorky na `sekundy` od `od` a v každé `procs(i)`:
+    /// (pid, cpu ‰, ws kB, gpu ‰).
+    fn napln(
+        conn: &Connection,
+        od: i64,
+        sekundy: i64,
+        procs: impl Fn(i64) -> Vec<(i64, i64, i64, Option<i64>)>,
+    ) {
+        for i in 0..sekundy {
+            conn.execute(
+                "INSERT INTO system_1s (ts, cpu_pct, mem_used_mb) VALUES (?1, 1, 1)",
+                params![od + i],
+            )
+            .unwrap();
+            for (pid, cpu, ws, gpu) in procs(i) {
+                conn.execute(
+                    "INSERT INTO sample_1s (ts, proc_id, cpu_pm, ws_kb, io_r, io_w, gpu_pm)
+                     VALUES (?1, ?2, ?3, ?4, 1000, 0, ?5)",
+                    params![od + i, pid, cpu, ws, gpu],
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    // Šedesát procesů po sekundě za sebou = pořád jeden proces, ne
+    // šedesát najednou. Součet přes procesy musí sedět i v 1m bodě.
+    #[test]
+    fn kratke_procesy_se_nescitaji_jako_soubezne() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::migrations::run(&conn).unwrap();
+        let od = (chrono_now_unix() - KEEP_10S_S - 600) / 60 * 60;
+        napln(&conn, od, 60, |i| vec![(1000 + i, 100, 60_000, Some(300)), (7, 40, 500, None)]);
+        // Oba stupně proběhnou v jednom kroku, vzorky jsou starší než týden.
+        tick(&conn).unwrap();
+        let (cpu, max, ws, io, gpu): (i64, i64, i64, i64, i64) = conn
+            .query_row(
+                "SELECT SUM(cpu_pm), MAX(cpu_pm_max), SUM(ws_kb), SUM(io_r), SUM(gpu_pm)
+                 FROM sample_1m WHERE ts = ?1 AND proc_id >= 1000",
+                params![od],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )
+            .unwrap();
+        // Zaokrouhlení po procesech smí součet posunout, ne znásobit.
+        assert!((60..=130).contains(&cpu), "cpu {cpu} ‰, čekáno kolem 100");
+        assert_eq!(max, 100, "špička krátkého procesu zůstává");
+        assert_eq!(ws, 60_000);
+        assert!((950..=1050).contains(&io), "čtení {io}");
+        assert!((290..=310).contains(&gpu), "gpu {gpu}");
+        // Proces, který běžel celou dobu, má svůj průměr; GPU neznámé.
+        let stalice: (i64, i64, Option<i64>) = conn
+            .query_row(
+                "SELECT cpu_pm, ws_kb, gpu_pm FROM sample_1m WHERE ts = ?1 AND proc_id = 7",
+                params![od],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap();
+        assert_eq!(stalice, (40, 500, None));
+    }
+
+    // Kbelík, ve kterém služba naběhla, se dělí jen tím, co se opravdu
+    // měřilo; bez systémových řádků zůstane průměr přes řádky procesu.
+    #[test]
+    fn neuplny_kbelik_se_nezredi() {
+        let conn = Connection::open_in_memory().unwrap();
+        crate::migrations::run(&conn).unwrap();
+        let b = (chrono_now_unix() - KEEP_1S_S - 600) / 10 * 10;
+        napln(&conn, b + 7, 3, |_| vec![(7, 90, 900, None)]);
+        for i in 0..2 {
+            conn.execute(
+                "INSERT INTO sample_1s (ts, proc_id, cpu_pm, ws_kb) VALUES (?1, 7, 50, 100)",
+                params![b + 20 + i],
+            )
+            .unwrap();
+        }
+        tick(&conn).unwrap();
+        let cpu = |ts: i64| -> i64 {
+            conn.query_row(
+                "SELECT cpu_pm FROM sample_10s WHERE ts = ?1 AND proc_id = 7",
+                params![ts],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert_eq!((cpu(b), cpu(b + 20)), (90, 50));
     }
 
     // Krok, který selže uprostřed dávky, nesmí nechat spojení viset

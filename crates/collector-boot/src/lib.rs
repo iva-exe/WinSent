@@ -120,11 +120,13 @@ pub struct BootItem {
     pub exe_path: Option<String>,
 }
 
-/// Přečte všechny startup položky ze všech backendů.
-pub fn scan() -> Vec<BootItem> {
+/// Přečte všechny startup položky ze všech backendů. Uživatelské jen
+/// účtu `sid`; bez něj (nejde zjistit, kdo se ptá) žádné — cizí by šlo
+/// zaměnit za vlastní.
+pub fn scan(sid: Option<&str>) -> Vec<BootItem> {
     let mut out = Vec::new();
-    run_keys(&mut out);
-    startup_folders(&mut out);
+    run_keys(&mut out, sid);
+    startup_folders(&mut out, sid);
     tasks(&mut out);
     services(&mut out);
     shell_hooks(&mut out);
@@ -143,20 +145,13 @@ fn dedup_ids(items: &mut Vec<BootItem>) {
     let mut videno = std::collections::HashSet::new();
     items.retain(|i| videno.insert(i.id.clone()));
 }
-/// Hive přihlášeného uživatele pro čtení i zápis uživatelských položek.
-///
-/// Služba běží jako SYSTEM, takže její `HKEY_CURRENT_USER` je hive
-/// SYSTEMU — uživatelské Run položky ani jejich StartupApproved v něm
-/// nejsou. Bez tohohle kroku sekce Po spuštění neukázala ani jednu
-/// položku, kterou si člověk sám nainstaloval (Steam, Discord, Epic),
-/// a přepnutí by zapsalo do cizí hive, takže by se navenek „povedlo"
-/// a nezměnilo nic. Na běžném stroji je hive právě jeden.
-pub fn user_hive() -> Option<String> {
-    win_sys::consent::user_hives().into_iter().next()
-}
 
 /// Backend 1: Run klíče (HKLM + hive uživatele, Wow6432Node, Run i RunOnce).
-fn run_keys(out: &mut Vec<BootItem>) {
+///
+/// Hive uživatele je HKU\<SID> toho, kdo se ptá. `HKEY_CURRENT_USER` je
+/// ve službě hive SYSTEMU a „první přihlášený“ (jak se bral dřív) je při
+/// přepnutých účtech klidně někdo jiný.
+fn run_keys(out: &mut Vec<BootItem>, sid: Option<&str>) {
     use win_sys::registry::{enum_values, HKEY_LOCAL_MACHINE, HKEY_USERS};
     // Každý klíč má vlastní zdroj, a tedy i vlastní id `{zdroj}|{jméno}`.
     // Dřív měly HKLM Run, RunOnce i WOW6432Node\Run společné
@@ -177,7 +172,7 @@ fn run_keys(out: &mut Vec<BootItem>) {
         (HKEY_LOCAL_MACHINE, RUN_32.to_string(), Source::RunMachine32),
     ];
     // Wow6432Node existuje jen pod HKLM.
-    if let Some(sid) = user_hive() {
+    if let Some(sid) = sid {
         roots.push((HKEY_USERS, format!(r"{sid}\{RUN}"), Source::RunUser));
         roots.push((
             HKEY_USERS,
@@ -188,7 +183,7 @@ fn run_keys(out: &mut Vec<BootItem>) {
     for (root, sub, source) in roots {
         let once = matches!(source, Source::RunOnceUser | Source::RunOnceMachine);
         for (name, cmd) in enum_values(root, &sub) {
-            let enabled = approved_state(source, &name).unwrap_or(true);
+            let enabled = approved_state(source, &name, sid).unwrap_or(true);
             out.push(BootItem {
                 id: format!("{}|{name}", source.as_str()),
                 name: if once {
@@ -207,11 +202,11 @@ fn run_keys(out: &mut Vec<BootItem>) {
 }
 
 /// Backend 2: Startup složky (uživatelská + společná).
-fn startup_folders(out: &mut Vec<BootItem>) {
+fn startup_folders(out: &mut Vec<BootItem>, sid: Option<&str>) {
     // %APPDATA% by se SYSTEMU rozbalilo do jeho vlastního profilu —
     // složka po spuštění skutečného uživatele se bere z ProfileList.
-    let user = user_hive()
-        .and_then(|sid| win_sys::consent::profile_path(&sid))
+    let user = sid
+        .and_then(win_sys::consent::profile_path)
         .map(|p| {
             (
                 format!(r"{p}\AppData\Roaming\Microsoft\Windows\Start Menu\Programs\Startup"),
@@ -237,7 +232,7 @@ fn startup_folders(out: &mut Vec<BootItem>) {
             if name.eq_ignore_ascii_case("desktop.ini") {
                 continue;
             }
-            let enabled = approved_state(source, &name).unwrap_or(true);
+            let enabled = approved_state(source, &name, sid).unwrap_or(true);
             out.push(BootItem {
                 id: format!("{}|{name}", source.as_str()),
                 name: p
@@ -329,7 +324,7 @@ fn shell_hooks(out: &mut Vec<BootItem>) {
 
 /// Stav ze `StartupApproved` (SPEC kap. 7): byte[0] & 0x01 = zakázáno.
 /// Chybí-li hodnota, položka je povolená.
-pub fn approved_state(source: Source, name: &str) -> Option<bool> {
+pub fn approved_state(source: Source, name: &str, sid: Option<&str>) -> Option<bool> {
     use win_sys::registry::{read_binary, HKEY_LOCAL_MACHINE, HKEY_USERS};
     let (machine, sub) = approved_key(source)?;
     // Uživatelské položky mají StartupApproved ve své hive, ne v hive
@@ -337,7 +332,7 @@ pub fn approved_state(source: Source, name: &str) -> Option<bool> {
     let data = if machine {
         read_binary(HKEY_LOCAL_MACHINE, sub, name)?
     } else {
-        let sid = user_hive()?;
+        let sid = sid?;
         read_binary(HKEY_USERS, &format!(r"{sid}\{sub}"), name)?
     };
     Some(data.first().map(|b| b & 0x01 == 0).unwrap_or(true))

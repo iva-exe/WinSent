@@ -102,8 +102,12 @@ function nacti() {
 /// Dlaždice v pořadí, v jakém se kreslí.
 export const rozlozeni = $state({ dlazdice: nacti() });
 
+/// Rozložení před „Obnovit výchozí". Platí do další úpravy.
+export const predtim = $state({ dlazdice: null });
+
 let odlozeny = null;
 function uloz(hned = true) {
+	predtim.dlazdice = null;
 	// Text oddělovače se ukládá při psaní, takže se zápis do úložiště
 	// odkládá — jinak by se serializovalo celé rozložení na každou
 	// stisknutou klávesu.
@@ -204,6 +208,14 @@ export function ulozPoradi() {
 /// Vrátí výchozí sadu. Nabízí se v režimu úprav, když si to někdo
 /// rozháže a chce začít znovu.
 export function obnovVychozi() {
+	const puvodni = rozlozeni.dlazdice;
 	rozlozeni.dlazdice = ocisti(vychoziRozlozeni());
+	uloz();
+	predtim.dlazdice = puvodni;
+}
+
+export function vratPredchozi() {
+	if (!predtim.dlazdice) return;
+	rozlozeni.dlazdice = predtim.dlazdice;
 	uloz();
 }

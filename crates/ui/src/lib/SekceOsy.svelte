@@ -7,7 +7,7 @@
 	// polohu kreslicí plochy bere ze sdílené osy.
 	import AppIcon from '$lib/AppIcon.svelte';
 	import { hezkyKrok, sestavSekce } from '$lib/sekce.js';
-	import { fmtBps } from '$lib/barvy.js';
+	import { cislo, fmtBps } from '$lib/barvy.js';
 
 	// `co` = co program zatěžoval (do popisku), `bajty` = hodnota je B/s.
 	let { osa, body = [], ted = null, ikony = {}, co = 'systém', bajty = false } = $props();
@@ -44,7 +44,7 @@
 			class="kdo"
 			style:left="{s.x}px"
 			style:width="{s.w}px"
-			title={`${s.name} — nejvíc zatěžoval ${co} ${cas(s.od)}–${cas(s.do)} (průměr ${bajty ? fmtBps(s.sys) : s.sys.toFixed(1) + ' %'})`}
+			title={`${s.name} — nejvíc zatěžoval ${co} ${cas(s.od)}–${cas(s.do)} (průměr ${bajty ? fmtBps(s.sys) : cislo(s.sys, 1) + ' %'})`}
 		>
 			{#if s.w >= 20}<AppIcon src={ikony[s.key]} name={s.name} size={16} />{/if}
 			{#if s.w >= JMENO_PX}<b>{s.name}</b>{/if}

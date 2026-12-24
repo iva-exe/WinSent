@@ -1033,6 +1033,12 @@ fn zdravi_disku(m: &Maska, d: &core_types::proc::DiskHealthRow) -> Value {
     o
 }
 
+/// Nízký takt něco znamená jen při zátěži (stejná mez jako u měření
+/// procesů). V klidu procesor šetří a odpověď je „neví se“.
+fn zpomaluje(pod_maximem: bool, zatez_pct: Option<f32>) -> Option<bool> {
+    zatez_pct.filter(|z| *z > 50.0).map(|_| pod_maximem)
+}
+
 fn hardware(m: &Maska, a: &Arg) -> Vysledek {
     let mut chyby = Vec::new();
     let s = nebo(volej(sluzba::query_sys_info), &mut chyby, "sestava");
@@ -1041,6 +1047,7 @@ fn hardware(m: &Maska, a: &Arg) -> Vysledek {
     if s.is_none() && h.is_none() && v.is_none() {
         return Err(chyby.join("; "));
     }
+    let zatez = volej(sluzba::query_system).ok().map(|s| s.cpu_pct);
     let vse = a.ano("vsechna_zarizeni");
     let zarizeni = h.as_ref().map(|h| {
         let mut tridy: BTreeMap<&str, usize> = BTreeMap::new();
@@ -1075,7 +1082,7 @@ fn hardware(m: &Maska, a: &Arg) -> Vysledek {
             "zakladni_mhz": s.cpu_base_mhz, "l1_kb": s.l1_kb, "l2_kb": s.l2_kb, "l3_kb": s.l3_kb,
         })),
         "teplota_procesoru": h.as_ref().map(|h| json!({
-            "c": z1o(h.cpu_thermal.celsius), "zdroj": h.cpu_thermal.temp_source, "zpomaluje": h.cpu_thermal.throttling,
+            "c": z1o(h.cpu_thermal.celsius), "zdroj": h.cpu_thermal.temp_source, "zpomaluje": zpomaluje(h.cpu_thermal.throttling, zatez),
         })),
         "pamet": s.as_ref().map(|s| json!({
             "slotu": s.ram_slots,
@@ -1735,6 +1742,14 @@ mod tests {
         assert_eq!(v.first().unwrap().0, 0);
         assert_eq!(v.last().unwrap().1, 3 * DEN);
         assert!(v.windows(2).all(|w| w[0].1 + 1 == w[1].0));
+    }
+
+    #[test]
+    fn klid_procesoru_neni_zpomaleni() {
+        assert_eq!(zpomaluje(true, Some(3.0)), None);
+        assert_eq!(zpomaluje(true, None), None);
+        assert_eq!(zpomaluje(true, Some(80.0)), Some(true));
+        assert_eq!(zpomaluje(false, Some(80.0)), Some(false));
     }
 
     #[test]

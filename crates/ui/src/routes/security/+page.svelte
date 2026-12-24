@@ -17,6 +17,8 @@
 	import { invoke } from '@tauri-apps/api/core';
 	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { ochranaRadky } from '$lib/protection.js';
+	import { obnovuj } from '$lib/obnova.js';
+	import { doba, pocet } from '$lib/widgets/pomoc.js';
 	import {
 		Camera,
 		ChevronRight,
@@ -34,6 +36,7 @@
 	let loadError = $state('');
 
 	async function load() {
+		if (!totals) loadTotals();
 		try {
 			report = await invoke('query_security');
 			loadError = '';
@@ -42,14 +45,9 @@
 		}
 	}
 
-	onMount(() => {
-		load();
-		loadTotals();
-		// Oprávnění jsou levná (registr) a živá tečka má žít; stav
-		// ochrany si služba cachuje na 30 s sama.
-		const t = setInterval(load, 3000);
-		return () => clearInterval(t);
-	});
+	// Oprávnění jsou levná (registr) a živá tečka má žít; stav
+	// ochrany si služba cachuje na 30 s sama.
+	onMount(() => obnovuj(load, 3000));
 
 	// ── Stav ochrany jako řádky: (ikona, název, stav, detail, tón) ──
 	// Pravidla jsou v $lib/protection.js, protože z nich čte i dlaždice
@@ -85,10 +83,21 @@
 			'Záplaty zavírají díry, kterými se do systému dostávají útoky.'
 	};
 
-	// Vysvětlivka k antiviru je společná bez ohledu na jeho jméno.
-	function explainFor(name) {
-		if (explain[name]) return explain[name];
-		return 'Sleduje soubory a programy a zasáhne, když najde něco škodlivého.';
+	// Antivirus se jmenuje podle výrobce, věta je společná. Jen u toho,
+	// který opravdu běží — zbytek po odinstalaci nic nesleduje.
+	function explainFor(r) {
+		if (explain[r.name]) return explain[r.name];
+		return r.hlida ? 'Sleduje soubory a programy a zasáhne, když najde něco škodlivého.' : '';
+	}
+
+	let chybaStranky = $state('');
+	async function otevriVeWindows(page) {
+		chybaStranky = '';
+		try {
+			await invoke('open_settings_page', { page });
+		} catch (e) {
+			chybaStranky = String(e);
+		}
 	}
 
 	// ── Oprávnění seskupená podle schopnosti ──
@@ -252,9 +261,13 @@
 	// za tlačítkem „kolik času?", protože každý řádek stál vlastní dotaz.
 	// Jenže to znamenalo, že se uživatel musel proklikat k tomu
 	// nejzajímavějšímu údaji na celé stránce.
-	let totals = $state(new Map());
+	// null = ještě se nenačetlo; zkouší se s každou obnovou stránky.
+	let totals = $state(null);
+	let nacitamSoucty = false;
 
 	async function loadTotals() {
+		if (nacitamSoucty) return;
+		nacitamSoucty = true;
 		try {
 			const rows = await invoke('query_perm_use_totals', { days: 30 });
 			const m = new Map();
@@ -263,6 +276,7 @@
 		} catch {
 			/* historie je bonus — bez ní řádek pořád dává smysl */
 		}
+		nacitamSoucty = false;
 	}
 
 	// Součet za aplikaci. Čas se počítá každé verzi zvlášť, ale uživatele
@@ -271,7 +285,7 @@
 		let s = 0;
 		let known = false;
 		for (const v of group.versions ?? [group]) {
-			const t = totals.get(`${cap}|${v.app}`);
+			const t = totals?.get(`${cap}|${v.app}`);
 			if (t != null) {
 				s += t;
 				known = true;
@@ -294,15 +308,6 @@
 		return openCaps.has(cap);
 	}
 
-	// Doba trvání lidsky. Vteřiny se u „držel mikrofon" nikoho neptají.
-	function fmtDur(s) {
-		if (s == null) return null;
-		if (s < 60) return `${Math.max(0, Math.round(s))} s`;
-		const h = Math.floor(s / 3600);
-		const m = Math.round((s % 3600) / 60);
-		return h ? `${h} h ${m} min` : `${m} min`;
-	}
-
 	function fmtWhen(ts) {
 		if (!ts) return null;
 		const d = new Date(ts * 1000);
@@ -319,9 +324,7 @@
 <div class="page">
 	<header class="head">
 		<h1>Security</h1>
-		<span class="label-tech">
-			{permCount} oprávnění
-		</span>
+		<span class="sub">{permCount} oprávnění</span>
 		{#if osLine}
 			<span class="os-line label-tech">{osLine}</span>
 		{/if}
@@ -334,7 +337,7 @@
 	</header>
 
 	{#if loadError}
-		<p class="empty">Nelze načíst stav zabezpečení: {loadError}</p>
+		<p class="stav-chyba">Nelze načíst stav zabezpečení: {loadError}</p>
 	{:else if report}
 		<div class="body">
 			<!-- ── 1. Jsem chráněný? ── -->
@@ -355,14 +358,20 @@
 							{r.state}
 						</span>
 						{#if r.detail}<p class="t-detail">{r.detail}</p>{/if}
-						{#if explainFor(r.name)}
+						{#if explainFor(r)}
 							<!-- Vysvětlivka: co to je a proč na tom záleží. Bez ní
 							     je „TPM: zapnutý" údaj, kterému laik nerozumí. -->
-							<p class="t-explain">{explainFor(r.name)}</p>
+							<p class="t-explain">{explainFor(r)}</p>
+						{/if}
+						{#if r.tone === 'warn' && r.stranka}
+							<button class="w-akce" onclick={() => otevriVeWindows(r.stranka)}>Otevřít ve Windows</button>
+						{:else if r.tone === 'warn' && r.kde}
+							<p class="t-explain">{r.kde}</p>
 						{/if}
 					</article>
 				{/each}
 			</div>
+			{#if chybaStranky}<p class="stav-chyba">{chybaStranky}</p>{/if}
 
 			<!-- ── 2. Oprávnění aplikací ── -->
 			<div class="split">
@@ -376,7 +385,7 @@
 					<ChevronRight class="cap-caret" size={15} strokeWidth={2.25} />
 					<g.icon size={17} />
 					<span class="cap-label">{g.label}</span>
-					<span class="cap-n">{g.items.length} aplikací · {g.allowed} s přístupem</span>
+					<span class="cap-n">{pocet(g.items.length, 'aplikace', 'aplikace', 'aplikací')} · {g.allowed} s přístupem</span>
 					{#if g.inUse.length}
 						<span class="sect-live"><span class="live-dot"></span>používá se právě teď</span>
 					{/if}
@@ -449,7 +458,7 @@
 											? '—'
 											: totalFor(g.cap, p) === 0
 												? 'nepoužito'
-												: fmtDur(totalFor(g.cap, p))}
+												: doba(totalFor(g.cap, p))}
 									</dd>
 								</div>
 							</dl>
@@ -484,6 +493,8 @@
 				Oranžové „odepřeno": klasický program může zákaz obejít.
 			</p>
 		</div>
+	{:else}
+		<p class="stav-prazdno">Načítám stav zabezpečení…</p>
 	{/if}
 </div>
 
@@ -502,12 +513,6 @@
 		margin: 0;
 		font-size: 1.02rem;
 		font-weight: 600;
-	}
-	.split p {
-		margin: 5px 0 0;
-		font-size: var(--fs-md);
-		color: var(--text-faint);
-		line-height: 1.5;
 	}
 	/* Hlavička kategorie = rozbalovací pruh. */
 	/* Tělo kategorie. Odsazení z obou stran a linka vlevo říkají, že
@@ -668,16 +673,6 @@
 		gap: 10px;
 		height: 100%;
 		min-height: 0;
-	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-		margin: 0;
 	}
 	/* Verze systému vpravo — kontext, ne titulek. */
 	.os-line {
@@ -887,10 +882,5 @@
 		font-size: var(--fs-sm);
 		line-height: 1.5;
 		color: var(--text-dim);
-	}
-	.empty {
-		color: var(--text-dim);
-		font-size: var(--fs-lg);
-		padding: 14px 0;
 	}
 </style>

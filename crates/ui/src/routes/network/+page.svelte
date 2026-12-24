@@ -12,7 +12,7 @@
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { invoke } from '@tauri-apps/api/core';
-	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { page } from '$app/state';
 	import {
 		Search,
@@ -32,7 +32,8 @@
 	import LanSit from '$lib/LanSit.svelte';
 	import { hlidka } from '$lib/lanhlidka.svelte.js';
 	import { prefs, setPref } from '$lib/prefs.svelte.js';
-	import { fmtObjem } from '$lib/barvy.js';
+	import { fmtObjem, fmtBps } from '$lib/barvy.js';
+	import { pocet } from '$lib/widgets/pomoc.js';
 
 	const POHLEDY = [
 		['seznam', 'Seznam', List],
@@ -45,6 +46,15 @@
 	// Bez tohohle by odkaz jen přepnul stránku a uživatel by pak
 	// hledal ručně to, na co zrovna klikal.
 	let filter = $state(page.url.searchParams.get('q') ?? '');
+	// Lokální síť hledá zařízení, ne aplikace — má vlastní text.
+	let filterLan = $state('');
+	// Odkaz „Najít v Síti" hledá aplikaci, tu ukazuje jen seznam.
+	if (page.url.searchParams.get('q')) setPref('sitPohled', 'seznam');
+	function ukazAplikaci(key) {
+		filter = '';
+		selectedKey = key;
+		setPref('sitPohled', 'seznam');
+	}
 	let selectedKey = $state(null);
 	let loadError = $state('');
 
@@ -118,9 +128,15 @@
 		// jména se doplňují postupně, jak je resolver na pozadí stíhá.
 		const t = setInterval(load, 2000);
 		const t2 = setInterval(nactiDen, 10000);
+		const hned = () => {
+			load();
+			nactiDen();
+		};
+		document.addEventListener('visibilitychange', hned);
 		return () => {
 			clearInterval(t);
 			clearInterval(t2);
+			document.removeEventListener('visibilitychange', hned);
 		};
 	});
 
@@ -212,7 +228,7 @@
 
 	// Skloňování na jednom místě — text se používá v odkazu i v jeho
 	// neklikatelné variantě a nesmí se lišit ani o písmeno.
-	const procLabel = (n) => `${n} ${n === 1 ? 'proces' : n < 5 ? 'procesy' : 'procesů'}`;
+	const procLabel = (n) => pocet(n, 'proces', 'procesy', 'procesů');
 
 	let totals = $derived.by(() => {
 		let est = 0;
@@ -229,12 +245,7 @@
 	});
 
 	// B/s do čitelné podoby; pod 1 kB/s je to šum — pomlčka.
-	function bps(b) {
-		if (!b) return null;
-		if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB/s';
-		if (b >= 1e3) return (b / 1e3).toFixed(0) + ' kB/s';
-		return null;
-	}
+	const bps = (b) => (b >= 1024 ? fmtBps(b) : null);
 
 	// Spojení vybrané aplikace seskupená podle cíle — 40 spojení na
 	// tentýž server je jeden řádek s počtem, ne 40 řádků.
@@ -275,8 +286,8 @@
 <div class="page">
 	<header class="head">
 		<h1>Network</h1>
-		<span class="label-tech">
-			{totals.apps} aplikací · {totals.est} spojení · {totals.listen} naslouchá
+		<span class="sub">
+			{pocet(totals.apps, 'aplikace', 'aplikace', 'aplikací')} · {totals.est} spojení · {totals.listen} naslouchá
 		</span>
 		{#if bps(totals.rx) || bps(totals.tx)}
 			<span class="head-rates">
@@ -286,16 +297,17 @@
 		{/if}
 		<div class="filter">
 			<Search size={16} />
-			<input
-				placeholder={prefs.sitPohled === 'lan' ? 'hledat zařízení, adresu, výrobce…' : 'hledat aplikaci, adresu, doménu…'}
-				bind:value={filter}
-			/>
+			{#if prefs.sitPohled === 'lan'}
+				<input placeholder="hledat zařízení, adresu, výrobce…" bind:value={filterLan} />
+			{:else}
+				<input placeholder="hledat aplikaci, adresu, doménu…" bind:value={filter} />
+			{/if}
 		</div>
 	</header>
 
 	<div class="seg" use:posuvne>
 		{#each POHLEDY as [id, jmeno, Ikona] (id)}
-			<button class:on={prefs.sitPohled === id} onclick={() => setPref('sitPohled', id)}>
+			<button class:active={prefs.sitPohled === id} onclick={() => setPref('sitPohled', id)}>
 				<Ikona size={14} /> {jmeno}
 				{#if id === 'lan' && hlidka.nove}<span class="nove" title="nové zařízení v lokální síti">{hlidka.nove}</span>{/if}
 			</button>
@@ -304,18 +316,15 @@
 
 	{#if prefs.sitPohled === 'lan'}
 		<LanSit
-			{filter}
+			filter={filterLan}
 			ikony={iconUrls}
 			{bezIkony}
 			nacti={fetchIcon}
-			onaplikace={(key) => {
-				selectedKey = key;
-				setPref('sitPohled', 'seznam');
-			}}
+			onaplikace={ukazAplikaci}
 			onmapa={() => setPref('sitPohled', 'mapa')}
 		/>
 	{:else if loadError}
-		<p class="empty">Nelze načíst spojení: {loadError}</p>
+		<p class="stav-chyba">Nelze načíst spojení: {loadError}</p>
 	{:else if prefs.sitPohled === 'mapa'}
 		<MapaSite
 			rows={shown}
@@ -484,35 +493,8 @@
 		height: 100%;
 		min-height: 0;
 	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-		margin: 0;
-	}
 	.seg {
 		align-self: flex-start;
-		display: inline-flex;
-		padding: 2px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-	}
-	.seg button {
-		display: inline-flex;
-		align-items: center;
-		gap: 6px;
-		padding: 4px 11px;
-		border: 0;
-		border-radius: calc(var(--radius-sm) - 2px);
-		background: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
-		cursor: pointer;
 	}
 	.nove {
 		padding: 0 5px;
@@ -522,35 +504,12 @@
 		font-size: var(--fs-2xs);
 		line-height: 1.45;
 	}
-	.seg button:hover,
-	.seg button.on {
-		color: var(--text);
-	}
 	.filter {
 		margin-left: auto;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 5px 9px;
-		color: var(--text-dim);
-		background: var(--surface);
-		width: 300px;
-	}
-	.filter input {
-		flex: 1;
-		min-width: 0;
-		background: none;
-		border: none;
-		outline: none;
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-lg);
 	}
 	.cols {
 		display: grid;
-		grid-template-columns: minmax(360px, 460px) 1fr;
+		grid-template-columns: clamp(280px, 40%, 460px) minmax(0, 1fr);
 		gap: 14px;
 		min-height: 0;
 		flex: 1;

@@ -5,7 +5,7 @@
 	// tak si uživatel widget hledá: „něco ze Sítě", ne „něco na S".
 	import { Plus, Check } from 'lucide-svelte';
 	import { REGISTR } from './registr.js';
-	import { rozlozeni, pridej, obnovVychozi } from './rozlozeni.svelte.js';
+	import { rozlozeni, pridej, obnovVychozi, vratPredchozi, predtim } from './rozlozeni.svelte.js';
 	import { sekceViditelna } from '$lib/prefs.svelte.js';
 
 	let hledani = $state('');
@@ -42,7 +42,11 @@
 			spellcheck="false"
 			autocomplete="off"
 		/>
-		<button class="vychozi" onclick={obnovVychozi}>Výchozí sada</button>
+		{#if predtim.dlazdice}
+			<button class="vychozi" onclick={vratPredchozi}>Vrátit předchozí</button>
+		{:else}
+			<button class="vychozi" onclick={obnovVychozi}>Obnovit výchozí</button>
+		{/if}
 	</header>
 
 	{#each podleSekci as [sekce, widgety] (sekce)}
@@ -91,7 +95,7 @@
 		position: sticky;
 		top: -12px;
 		padding-top: 2px;
-		background: var(--bg);
+		background: var(--panel-solid);
 		z-index: 1;
 	}
 	header input {

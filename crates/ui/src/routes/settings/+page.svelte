@@ -8,7 +8,9 @@
 	import Num from '$lib/Num.svelte';
 	import { prefs, setPref, prepniSekci, zapnoutVse, jeVyvojarska } from '$lib/prefs.svelte.js';
 	import { SEKCE } from '$lib/sections.js';
-	import { ROZPOCET } from '$lib/barvy.js';
+	import { ROZPOCET, fmtMem, fmtSoubor } from '$lib/barvy.js';
+	import { dialog } from '$lib/dialog.js';
+	import { obnovuj } from '$lib/obnova.js';
 
 	// Spouštění po přihlášení. Stav se čte ZE SYSTÉMU, ne z uloženého
 	// nastavení: uživatel může položku vypnout ve Správci úloh a
@@ -174,19 +176,6 @@
 		vyvojarDotaz = null;
 	}
 
-	// Esc zavře varování stejně jako Zrušit. Posluchač jen po dobu
-	// otevřeného dialogu — jinak by visel na okně i v jiných sekcích.
-	$effect(() => {
-		if (!vyvojarDotaz && !mcpDotaz) return;
-		const esc = (e) => {
-			if (e.key !== 'Escape') return;
-			vyvojarDotaz = null;
-			mcpDotaz = false;
-		};
-		window.addEventListener('keydown', esc);
-		return () => window.removeEventListener('keydown', esc);
-	});
-
 	import { updater, checkUpdate, runUpdate } from '$lib/updater.svelte.js';
 	import { gatherAll, reportText } from '$lib/pcreport.js';
 	import { Download, ExternalLink, FolderOpen, RefreshCw, ShieldCheck } from 'lucide-svelte';
@@ -211,7 +200,12 @@
 				devtools: prefs.devtoolsPovoleno,
 				letiste
 			});
-			const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+			// Místní čas, ať název sedí s časy uvnitř souboru.
+			const d = new Date();
+			const stamp = new Date(d.getTime() - d.getTimezoneOffset() * 60000)
+				.toISOString()
+				.slice(0, 19)
+				.replace(/[:T]/g, '-');
 			pcStep = 'skládám soubor';
 			const name = `winsent-pocitac-${stamp}.txt`;
 			pcPath = await invoke('save_report', { name, text: reportText(data) });
@@ -453,13 +447,39 @@
 	// ručním zastavení, takže se nic nového nevymýšlí.
 	async function restartSluzby() {
 		dbBusy = true;
+		dbErr = '';
 		try {
 			await invoke('repair_service');
-			dbMsg = 'Služba se restartuje — po naběhnutí se databáze přesune.';
+			dbMsg = 'Služba se restartuje…';
+			await pockejNaPresun();
 		} catch (e) {
 			dbErr = String(e);
 		}
 		dbBusy = false;
+	}
+
+	// Čeká, až služba naběhne a databázi přesune (nejvýš dvě minuty).
+	let odesel = false;
+	async function pockejNaPresun() {
+		let vypadla = false;
+		for (let i = 0; i < 60 && !odesel; i++) {
+			await new Promise((r) => setTimeout(r, 2000));
+			let d;
+			try {
+				d = await invoke('query_db_location');
+			} catch {
+				vypadla = true;
+				continue;
+			}
+			db = d;
+			if (!d.pending) {
+				dbMsg = 'Databáze je přesunutá.';
+				return;
+			}
+			// Chyba až od nově spuštěné služby; stará by čekání ukončila hned.
+			if (vypadla && d.move_error) break;
+		}
+		dbMsg = '';
 	}
 
 	// ── Zdroje senzorů ──
@@ -537,21 +557,16 @@
 			usage = null;
 			error = String(e);
 		}
-	}
-
-	function fmtBytes(b) {
-		const mb = b / (1024 * 1024);
-		return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+		// Umístění databáze stačí jednou, ale musí se to povést.
+		if (!db && !dbBusy) await nacistDb();
 	}
 
 	onMount(() => {
-		refresh();
-		nacistDb();
 		invoke('get_spotlight_hotkey')
 			.then((h) => (zkratka = h))
 			.catch(() => (zkratka = ''));
 		nactiChybuZkratky();
-		const t = setInterval(refresh, 2000);
+		const zrusObnovu = obnovuj(refresh, 2000);
 		// Vlastní tikot pro 'naposledy zjištěno' — bez něj by text
 		// zamrzl na hodnotě z posledního překreslení.
 		const tik = setInterval(() => (ted = Date.now()), 1000);
@@ -561,7 +576,8 @@
 		const tz = setInterval(obnovZdroje, 10_000);
 		document.addEventListener('visibilitychange', priNavratu);
 		return () => {
-			clearInterval(t);
+			odesel = true;
+			zrusObnovu();
 			clearInterval(tik);
 			clearInterval(tz);
 			document.removeEventListener('visibilitychange', priNavratu);
@@ -575,6 +591,8 @@
 </script>
 
 <div class="settings">
+	<header class="head"><h1>Settings</h1></header>
+
 	<!-- Nastavení je seznam, ne sada esejí.
 	     Každý řádek má jméno, jednu větu proč a ovládání vpravo. Delší
 	     vysvětlení, která tu byla dřív, natáhla stránku tak, že se v ní
@@ -611,13 +629,13 @@
 					<span class="row-err">{zoomChyba}</span>
 				{/if}
 			</span>
-			<span class="row-act zoomy" use:posuvne>
+			<div class="seg zoomy" use:posuvne>
 				{#each ZVETSENI as z (z.v)}
-					<button class="zoom" class:on={Math.abs(zoom - z.v) < 0.01} onclick={() => nastavZoom(z.v)}>
+					<button class:active={Math.abs(zoom - z.v) < 0.01} onclick={() => nastavZoom(z.v)}>
 						{z.popis}
 					</button>
 				{/each}
-			</span>
+			</div>
 		</div>
 
 		<div class="row">
@@ -627,18 +645,16 @@
 					S pomlčkou vyniknou procesy, které něco dělají.
 				</span>
 			</span>
-			<span class="row-act zoomy" use:posuvne>
+			<div class="seg zoomy" use:posuvne>
 				<button
-					class="zoom"
-					class:on={!prefs.nulaJakoPomlcka}
-					onclick={() => setPref('nulaJakoPomlcka', false)}>0.0 %</button
+					class:active={!prefs.nulaJakoPomlcka}
+					onclick={() => setPref('nulaJakoPomlcka', false)}>0,0 %</button
 				>
 				<button
-					class="zoom"
-					class:on={prefs.nulaJakoPomlcka}
+					class:active={prefs.nulaJakoPomlcka}
 					onclick={() => setPref('nulaJakoPomlcka', true)}>—</button
 				>
-			</span>
+			</div>
 		</div>
 
 		<button
@@ -823,12 +839,12 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">Velikost</span>
-				<span class="row-why">Historie měření za posledních 30 dnů.</span>
+				<span class="row-why">Historie měření až za rok, incidenty se nemažou.</span>
 			</span>
 			<span class="row-act value-mono">
 				{#if db}
-					<Num value={db.bytes} format={fmtBytes} />
-					<span class="row-sub">volno <Num value={db.free_bytes} format={fmtBytes} /></span>
+					<Num value={db.bytes} format={fmtSoubor} />
+					<span class="row-sub">volno <Num value={db.free_bytes} format={fmtSoubor} /></span>
 				{:else}
 					—
 				{/if}
@@ -838,11 +854,11 @@
 		{#if dbErr}
 			<p class="row-err">{dbErr}</p>
 		{:else if db?.move_error}
-			<!-- Přesun se při startu služby nepovedl. Bez tohohle by v UI
-			     donekonečna svítilo „čeká na restart" a jediné, co by
-			     o problému vědělo, byl by log. -->
-			<p class="row-err">Přesun se nepovedl: {db.move_error}</p>
-		{:else if db?.pending}
+			<!-- Proč databáze není tam, kde má být (nepovedený přesun,
+			     odpojený disk, poškozený soubor). Větu píše služba. -->
+			<p class="row-err">{db.move_error}</p>
+		{/if}
+		{#if db?.pending}
 			<!-- Databáze je otevřená, takže se stěhuje až při startu služby.
 			     Říct to nahlas je důležitější než to schovat: jinak uživatel
 			     uvidí starou cestu a bude si myslet, že se nic neuložilo. -->
@@ -850,7 +866,11 @@
 				<span class="row-main">
 					<span class="row-name">Čeká na restart služby</span>
 					<span class="row-why">
-						Přesun do <span class="value-mono">{db.wanted_dir}</span> proběhne po restartu služby.
+						{#if dbBusy && dbMsg}
+							{dbMsg}
+						{:else}
+							Přesun do <span class="value-mono">{db.wanted_dir || 'výchozí složky'}</span> proběhne po restartu služby.
+						{/if}
 					</span>
 				</span>
 				<span class="row-act">
@@ -859,7 +879,7 @@
 					</button>
 				</span>
 			</div>
-		{:else if dbMsg}
+		{:else if dbMsg && !dbErr}
 			<p class="row-ok">{dbMsg}</p>
 		{/if}
 	</section>
@@ -912,7 +932,7 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">ip-location-db</span>
-				<span class="row-why">Země podle IP adresy pro mapu v Network (sapics); hledá se jen v počítači.</span>
+				<span class="row-why">Tabulka zemí podle IP adresy pro mapu v Network (sapics).</span>
 			</span>
 			<span class="row-act">
 				<span class="value-mono zdroj-stav">PDDL</span>
@@ -994,7 +1014,7 @@
 				<span class="row-why">
 					Jen čtení a jen když se Claude zeptá. Co přečte, zpracuje Anthropic. {mcpOtevreno
 						? 'Ochrana osobních údajů je vypnutá.'
-						: 'Jména účtů a počítače, vlastní IP adresa, soubory a hesla se skryjí.'}
+						: 'Jména účtů a počítače, vlastní IP adresa, soubory a hesla se skryjí. Síťové údaje včetně jmen Wi-Fi v dosahu Claude vidí.'}
 				</span>
 				{#if mcpChyba}<span class="row-err">{mcpChyba}</span>{/if}
 			</span>
@@ -1043,16 +1063,18 @@
 				<div class="tile">
 					<span class="label-tech">ram</span>
 					<span class="val value-mono" class:over={usage.ws_bytes > ROZPOCET.ws_bytes}>
-						<Num value={usage.ws_bytes} format={fmtBytes} />
+						<Num value={usage.ws_bytes} format={fmtMem} />
 					</span>
 				</div>
 				<div class="tile">
 					<span class="label-tech">databáze</span>
-					<span class="val value-mono"><Num value={usage.db_bytes} format={fmtBytes} /></span>
+					<span class="val value-mono"><Num value={usage.db_bytes} format={fmtSoubor} /></span>
 				</div>
 			</div>
 		{:else}
-			<p class="empty label-tech">{daemon.alive ? error || 'Načítám…' : 'služba neběží'}</p>
+			<p class="empty {daemon.alive && !error ? 'stav-prazdno' : 'stav-chyba'}">
+				{daemon.alive ? error || 'Načítám…' : 'Služba neběží.'}
+			</p>
 		{/if}
 	</section>
 
@@ -1063,9 +1085,9 @@
 			<div
 				class="dlg"
 				role="dialog"
-				aria-modal="true"
 				aria-labelledby="dlg-mcp"
 				tabindex="-1"
+				use:dialog={() => (mcpDotaz = false)}
 				onclick={(e) => e.stopPropagation()}
 				onkeydown={() => {}}
 			>
@@ -1089,9 +1111,9 @@
 			<div
 				class="dlg"
 				role="dialog"
-				aria-modal="true"
 				aria-labelledby="dlg-vyvojar"
 				tabindex="-1"
+				use:dialog={() => (vyvojarDotaz = null)}
 				onclick={(e) => e.stopPropagation()}
 				onkeydown={() => {}}
 			>
@@ -1211,33 +1233,10 @@
 	/* Devět kroků se na úzkém okně na řádek nevejde — ať se zalomí
 	   a drží se vpravo, jako ostatní ovládání v seznamu. */
 	.zoomy {
-		gap: 4px;
 		flex-wrap: wrap;
 		justify-content: flex-end;
 		max-width: 60%;
-	}
-	.zoom {
-		padding: 3px 8px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		background: var(--surface);
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
 		font-variant-numeric: tabular-nums;
-		cursor: pointer;
-		transition:
-			color 0.12s ease,
-			background 0.12s ease,
-			box-shadow 0.12s ease;
-	}
-	.zoom:hover {
-		color: var(--text);
-	}
-	.zoom.on {
-		color: var(--text);
-		background: var(--surface-hover);
-		box-shadow: inset 0 0 0 1px var(--border-strong);
 	}
 	/* Zkratka se dá pořád nastavit, ale když je lišta vypnutá, nemá co
 	   dělat — ztlumí se, aby bylo vidět, že na ní teď nezáleží. */
@@ -1337,14 +1336,14 @@
 	.dlg-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(8, 9, 11, 0.62);
+		background: var(--backdrop);
 		display: grid;
 		place-items: center;
 		z-index: 40;
 	}
 	.dlg {
 		width: min(560px, 92vw);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-lg);
 		padding: 20px 22px;

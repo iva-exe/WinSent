@@ -10,7 +10,7 @@
 // Testuje se přes reportText(), ne přes vnitřní funkci — zajímá nás
 // výsledný soubor, ne implementace.
 
-import { reportText } from '../src/lib/pcreport.js';
+import { jmenaZarizeni, nastavMasku, reportText, zamaskuj } from '../src/lib/pcreport.js';
 
 const now = 1787788000;
 
@@ -261,6 +261,103 @@ for (const [vstup, popis, ocekavano] of VOLNY_TEXT) {
 		console.log(`          čekáno: ${ocekavano}`);
 		console.log(`          je:     ${je}`);
 	}
+}
+
+// Hesla a klíče: tentýž seznam tvarů jako test masky můstku
+// (src-tauri/src/mcp/maska.rs, tajne_parametry_vsech_tvaru).
+nastavMasku(UCTY, { jmena: ['STROJ-X', 'IVA', 'Jan Novak'] });
+const TAJNE = [
+	'x.exe --pass Tajne123',
+	'x.exe --pass=Tajne123',
+	'x.exe /pass:Tajne123',
+	'x.exe /password Tajne123',
+	'plink.exe -pw Tajne123 -v',
+	'net use Z: \\\\192.168.1.5\\Rodina Tajne123 /user:sef',
+	'curl -u sef:Tajne123 x',
+	"-Password 'Moje Tajne123 heslo'",
+	'Password=ab;Tajne123;x',
+	'{\\"password\\":\\"Tajne123\\"}',
+	'{"password":"Tajne123"}',
+	'password&quot;:&quot;Tajne123&quot;',
+	'STRIPE_KEY=Tajne123',
+	'--private-key Tajne123',
+	'--key Tajne123',
+	'--pin Tajne123',
+	'sk_live_Tajne123abc',
+	'--user Tajne123',
+	'/user:Tajne123',
+	'x AbCdEfGh1234567890AbCdEfGh1234567890Tajne123xyz',
+	'DB_PASS=Tajne123',
+	'psql://sef:Tajne123@db.firma.cz/x',
+	'https://Tajne123@git.firma.cz/x',
+	'Authorization: Bearer Tajne123abcdef',
+	'sqlcmd.exe -S SQL01 -U sa -P Tajne123',
+	'psexec.exe \\\\SRV01 -u sef -p Tajne123 cmd',
+	'mysqldump.exe -u root -pTajne123 db',
+	'schtasks /create /ru sef /rp Tajne123',
+	'7z.exe a z.7z -pTajne123',
+	'x.exe -p Tajne123 -u sef',
+	'x.exe --password=Taj,Tajne123',
+	'x.exe --password=Taj&Tajne123',
+	'x.exe --password="Taj\\"Tajne123"'
+];
+for (const vstup of TAJNE) {
+	const je = zamaskuj(vstup);
+	if (je.includes('Tajne123') || je.includes("heslo'") || zamaskuj(je) !== je) {
+		console.log(`  CHYBA  tajný údaj: ${vstup} -> ${je} -> ${zamaskuj(je)}`);
+		chyb++;
+	}
+}
+const BEZE_ZMENY = [
+	'monkey: banana',
+	'svchost.exe -k LocalService',
+	'kopíruje se --keyboard cs',
+	'bypass: ano',
+	'svchost.exe -k netsvcs -p',
+	'x.exe -p 30000',
+	'ssh.exe -u -p 22',
+	'OsInfo[0].Key=vermaj',
+	'Sig[1].Name=Application Version\nSig[1].Value=2.1.0.12',
+	'<Data>hra.exe</Data><Data>2.1.0.12</Data>',
+	'  0x00007ff812340000    123456  2.1.0.12         core.dll'
+];
+for (const vstup of BEZE_ZMENY) {
+	const je = zamaskuj(vstup);
+	if (je !== vstup) {
+		console.log(`  CHYBA  nemělo se změnit: ${vstup} -> ${je}`);
+		chyb++;
+	}
+}
+console.log(`  hesla a klíče: ${TAJNE.length} tvarů, beze změny ${BEZE_ZMENY.length}`);
+
+// Jména zařízení od majitele a názvy svazků do záznamu nepatří.
+const zarizeni = [
+	{ name: 'Jana iPhone', class: 'WPD', class_desc: 'Přenosná zařízení', hardware_id: 'USB\\X', group_key: 'a', problem_code: 10 },
+	{ name: 'AirPods Jana', group_name: 'AirPods Jana', class: 'MEDIA', class_desc: 'Zvuk', hardware_id: 'BTHENUM\\DEV_AABBCC', group_key: 'b', manufacturer: 'X', driver_version: '1.0' },
+	{ name: 'Jana ve skupině', group_name: 'AirPods Jana', class: 'System', class_desc: 'Systém', hardware_id: 'ROOT\\X', group_key: 'b', manufacturer: 'X', driver_version: '1.0' },
+	{ name: 'Karta X1', group_name: 'Karta X1', class: 'Display', class_desc: 'Grafika', hardware_id: 'PCI\\X', group_key: 'c', manufacturer: 'X', driver_version: '1.0' }
+];
+const svazek = { letter: 'D', label: 'Zaloha Jana', fs: 'NTFS', free_bytes: 1e9, total_bytes: 2e9 };
+const sestava = reportText({
+	now,
+	from: now - 86400,
+	users: UCTY,
+	hw: { devices: zarizeni, volumes: [svazek] },
+	volumes: { volumes: [svazek], health: [] },
+	drivers: { drivers: zarizeni.map((x) => ({ ...x, device: x.name, hardware_id: undefined, group_key: x.group_key === 'b' ? 'BTH\\b' : x.group_key })) }
+});
+// reportText si masku nastavil po svém.
+nastavMasku(UCTY, { jmena: ['STROJ-X', 'IVA'] });
+for (const [ok, popis] of [
+	[!/Jana|AABBCC/.test(sestava), 'zařízení a svazky bez jmen od majitele'],
+	[sestava.includes('Karta X1'), 'jméno od výrobce zůstane'],
+	[sestava.includes('(Přenosná zařízení)'), 'místo jména je druh'],
+	[!/hlídač/i.test(sestava), 'text bez slova hlídač'],
+	[jmenaZarizeni([]).jmeno({ class: 'Net' }, 'Karta') === 'Karta', 'prázdný seznam'],
+	[zamaskuj('STROJ-X a IVA') === '<počítač> a <uživatel>', 'jména z report_ident']
+]) {
+	if (!ok) chyb++;
+	console.log(`  ${ok ? 'ok  ' : 'CHYBA'}  ${popis}`);
 }
 
 console.log(chyb === 0 ? '\nBRÁNA maskcheck: PASS' : `\nBRÁNA maskcheck: FAIL (${chyb})`);

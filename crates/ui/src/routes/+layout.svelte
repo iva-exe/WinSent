@@ -18,10 +18,11 @@
 	import { updater, startUpdateChecks, runUpdate } from '$lib/updater.svelte.js';
 	import { goto } from '$app/navigation';
 	import { SEKCE } from '$lib/sections.js';
-	import { prefs, prvniViditelnaSekce } from '$lib/prefs.svelte.js';
+	import { prefs, prvniViditelnaSekce, sekceViditelna } from '$lib/prefs.svelte.js';
 	import { jeSkryty, klicIncidentu } from '$lib/hidden.svelte.js';
 	import { ZAPLNENI, zaplneniTrida, opotrebeniTrida, horsiStav, barvaStavu } from '$lib/barvy.js';
 	import { zaplneno } from '$lib/widgets/pomoc.js';
+	import { klid } from '$lib/rozbal.js';
 	import { Settings, Download, Minus, Square, X } from 'lucide-svelte';
 
 	let { children } = $props();
@@ -32,13 +33,24 @@
 	let nav = $derived(SEKCE.filter((s) => !s.dole && !prefs.hiddenSections.includes(s.href)));
 	let navDole = $derived(SEKCE.filter((s) => s.dole && !prefs.hiddenSections.includes(s.href)));
 
-	// Kdo si vypne sekci, na které zrovna stojí (nebo ji otevře starým
-	// odkazem), by jinak zůstal na stránce, ke které už nevede cesta.
+	// Skrytí platí pro menu: odkaz z jiné sekce skrytou otevře. Jen při
+	// startu se jde na první viditelnou. Dev tools vypnuté v Nastavení
+	// neotevře ani odkaz, zapínají se přes varování.
+	let start = true;
+	// Nová sekce začíná nahoře. Posouvá se <main>, ne okno, takže o to
+	// SvelteKit nepečuje. Před vykreslením, ať to nepřebije skok na řádek.
+	let obsah = $state();
+	$effect.pre(() => {
+		page.url.pathname;
+		if (obsah) obsah.scrollTop = 0;
+	});
+
 	$effect(() => {
-		const cesta = page.url.pathname;
-		if (cesta === '/' || cesta.startsWith('/settings') || cesta.startsWith('/spotlight')) return;
-		if (!prefs.hiddenSections.some((h) => cesta.startsWith(h))) return;
-		goto(prvniViditelnaSekce(), { replaceState: true });
+		const prvni = start;
+		start = false;
+		const s = SEKCE.find((x) => page.url.pathname.startsWith(x.href));
+		if (!s || sekceViditelna(s.href)) return;
+		if (prvni || s.vyvojar) goto(prvniViditelnaSekce(), { replaceState: true });
 	});
 
 	// Lazy — mimo Tauri (preview v prohlížeči) getCurrentWindow neexistuje.
@@ -75,7 +87,7 @@
 		const d = Math.floor(s / 86400);
 		const h = Math.floor((s % 86400) / 3600);
 		const m = Math.floor((s % 3600) / 60);
-		return d > 0 ? `${d} d ${h} h` : h > 0 ? `${h} h ${m} m` : `${m} m`;
+		return d > 0 ? `${d} d ${h} h` : h > 0 ? `${h} h ${m} min` : `${m} min`;
 	}
 
 	// Badge zdraví na navigaci (SPEC 9.2): incidenty za 24 h → Incidents,
@@ -84,7 +96,33 @@
 	// OKAMŽITĚ, ne až s příštím dotazem po minutě. Proto se odznak
 	// odvozuje a skryté se odečítají až tady.
 	let incRaw = $state([]);
-	let volBadge = $state(null);
+
+	// Co je s disky: [{ klic, stav, uroven, popis }]. Co už uživatel
+	// v Disks & Files viděl, nesvítí, dokud se to nezhorší.
+	const VIDENE = 'winsent.disky.videno';
+	let disky = $state([]);
+	let videne = $state(nactiVidene());
+	function nactiVidene() {
+		try {
+			const v = JSON.parse(localStorage.getItem(VIDENE) ?? '{}');
+			return v && typeof v === 'object' && !Array.isArray(v) ? v : {};
+		} catch {
+			return {};
+		}
+	}
+	function ulozVidene(v) {
+		videne = v;
+		try {
+			localStorage.setItem(VIDENE, JSON.stringify(v));
+		} catch {
+			/* bez úložiště to platí do zavření okna */
+		}
+	}
+	let diskyNove = $derived(disky.filter((d) => d.uroven > (videne[d.klic] ?? 0)));
+	$effect(() => {
+		if (!page.url.pathname.startsWith('/files') || !diskyNove.length) return;
+		ulozVidene({ ...videne, ...Object.fromEntries(diskyNove.map((d) => [d.klic, d.uroven])) });
+	});
 
 	let badges = $derived.by(() => {
 		const b = {};
@@ -96,7 +134,13 @@
 				color: recent.some((i) => i.kind === 'bsod') ? 'var(--danger)' : 'var(--warn)'
 			};
 		}
-		if (volBadge) b['/files'] = volBadge;
+		if (diskyNove.length) {
+			b['/files'] = {
+				count: null,
+				color: barvaStavu(diskyNove.reduce((s, d) => horsiStav(s, d.stav), 'ok')),
+				popis: diskyNove.map((d) => d.popis).join('\n')
+			};
+		}
 		if (hlidka.nove) b['/network'] = { count: hlidka.nove, color: 'var(--warn)', popis: 'nové zařízení v lokální síti' };
 		return b;
 	});
@@ -115,19 +159,41 @@
 			const v = await invoke('query_volumes');
 			// Svítí od plného svazku (od hranice, kdy je jeho pruh v Files
 			// červený) nebo od opotřebeného či kriticky hlásícího disku.
-			// Barva je horší z obou a ze stejných funkcí jako pruh a údaj
-			// o životnosti — dřív svítil 90% svazek oranžově vedle
-			// červeného pruhu a disk na 80 % červeně vedle oranžového údaje.
-			const plny = Math.max(0, ...v.volumes.map(zaplneno));
-			let stav = 'ok';
-			if (plny >= ZAPLNENI[1]) stav = zaplneniTrida(plny);
-			for (const h of v.health) stav = horsiStav(stav, opotrebeniTrida(h));
-			volBadge = stav === 'ok' ? null : { count: null, color: barvaStavu(stav) };
+			// Barvy ze stejných funkcí jako pruh a údaj o životnosti.
+			const potize = [];
+			const vporadku = [];
+			for (const s of v.volumes) {
+				const p = Math.floor(zaplneno(s));
+				const klic = `svazek:${s.letter}`;
+				if (p < ZAPLNENI[1]) vporadku.push(klic);
+				else
+					potize.push({
+						klic,
+						stav: zaplneniTrida(p),
+						uroven: p >= 98 ? 3 : p >= 95 ? 2 : 1,
+						popis: `${s.letter}: zaplněno ${p} %`
+					});
+			}
+			for (const h of v.health) {
+				const stav = opotrebeniTrida(h);
+				const klic = `disk:${h.index}:${h.model}`;
+				if (stav === 'ok') vporadku.push(klic);
+				else
+					potize.push({
+						klic,
+						stav,
+						uroven: (stav === 'bad' ? 100 : 0) + Math.max(1, h.duvody?.length ?? 0),
+						popis: `${h.model}: ${h.duvody?.[0] ?? 'vyžaduje pozornost'}`
+					});
+			}
+			disky = potize;
+			// Co se spravilo, příště zase upozorní. Odpojený disk ne.
+			if (vporadku.some((k) => k in videne))
+				ulozVidene(Object.fromEntries(Object.entries(videne).filter(([k]) => !vporadku.includes(k))));
 		} catch {
-			volBadge = null;
+			disky = [];
 		}
 	}
-
 
 	onMount(() => {
 		startDaemonPolling();
@@ -255,10 +321,10 @@
 			</div>
 		</nav>
 
-		<main class="content">
+		<main class="content" bind:this={obsah}>
 			<!-- Jemný fade při přepnutí sekce — žádné vjezdy (DESIGN.md kap. 9). -->
 			{#key page.url.pathname}
-				<div class="route" in:fade={{ duration: 150 }}>
+				<div class="route" in:fade={{ duration: klid() ? 0 : 150 }}>
 					{@render children()}
 				</div>
 			{/key}
@@ -274,7 +340,7 @@
 	     platí, dokud se neaktualizuje. Zavírací křížek by z toho udělal
 	     oznámení, které si člověk odbaví a zapomene. -->
 	{#if updater.available}
-		<div class="upd" transition:fade={{ duration: 200 }}>
+		<div class="upd" transition:fade={{ duration: klid() ? 0 : 200 }}>
 			<Download size={17} />
 			<div class="upd-text">
 				<!-- Jen že je nová a tlačítko — čísla verzí jsou v Nastavení. -->
@@ -534,7 +600,7 @@
 		height: 8px;
 		border-radius: 999px;
 		font-family: var(--font-mono);
-		font-size: 0.58rem;
+		font-size: var(--fs-3xs);
 		line-height: 1;
 		color: #0e0f12;
 		padding: 0;
@@ -543,8 +609,8 @@
 		box-shadow: 0 0 6px color-mix(in srgb, currentColor 50%, transparent);
 	}
 	.nav-badge:not(:empty) {
-		min-width: 15px;
-		height: 15px;
-		padding: 0 3px;
+		min-width: 17px;
+		height: 17px;
+		padding: 0 4px;
 	}
 </style>

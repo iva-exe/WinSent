@@ -7,6 +7,8 @@
 	import { onMount } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
 	import { LoaderCircle } from 'lucide-svelte';
+	import { dialog } from '$lib/dialog.js';
+	import { fmtSoubor } from '$lib/barvy.js';
 	import { odinstalovat } from '$lib/devtools.svelte.js';
 	import { systemPathInfo, smiDoKose, titulek } from '$lib/mandatory.js';
 
@@ -46,12 +48,6 @@
 			!plan.projekty.length
 	);
 
-	function velikost(b) {
-		if (b >= 1 << 30) return `${(b / (1 << 30)).toFixed(1)} GB`;
-		if (b >= 1 << 20) return `${Math.round(b / (1 << 20))} MB`;
-		return `${Math.max(1, Math.round(b / 1024))} kB`;
-	}
-
 	function potvrdit() {
 		odinstalovat(tool, install, plan, {
 			uklidPath: uklidPath && moje(plan.path).length > 0,
@@ -60,8 +56,6 @@
 		onclose();
 	}
 </script>
-
-<svelte:window onkeydown={(e) => e.key === 'Escape' && onclose()} />
 
 {#snippet seznam(nadpis, polozky)}
 	{#if polozky.length}
@@ -78,9 +72,9 @@
 	<div
 		class="dlg"
 		role="dialog"
-		aria-modal="true"
 		aria-label="Odinstalace"
 		tabindex="-1"
+		use:dialog={onclose}
 		onclick={(e) => e.stopPropagation()}
 	>
 		<h2>Odinstalovat {tool.name} {install.version ?? ''}?</h2>
@@ -98,7 +92,7 @@
 			{#if plan.slozka}
 				<p class="d-note">
 					Zmizí složka <span class="mono">{plan.slozka}</span>{#if plan.velikost != null}
-						({plan.velikost_neuplna ? 'víc než ' : ''}{velikost(plan.velikost)}){/if}.
+						({plan.velikost_neuplna ? 'víc než ' : ''}{fmtSoubor(plan.velikost)}){/if}.
 				</p>
 			{/if}
 			{#each plan.varovani as v, n (n)}<p class="d-warn">{v}</p>{/each}
@@ -164,7 +158,7 @@
 	.dlg-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(8, 9, 11, 0.62);
+		background: var(--backdrop);
 		display: grid;
 		place-items: center;
 		z-index: 40;
@@ -174,11 +168,10 @@
 		max-height: 88vh;
 		display: flex;
 		flex-direction: column;
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-lg);
 		padding: 20px 22px;
-		outline: none;
 	}
 	h2 {
 		font-size: 1.05rem;
@@ -240,7 +233,7 @@
 	.d-note {
 		margin: 0 0 8px;
 		font-size: var(--fs-md);
-		color: var(--text-faint);
+		color: var(--text-dim);
 		line-height: 1.5;
 	}
 	.radek {

@@ -9,10 +9,11 @@
 	import { onMount } from 'svelte';
 	import { rozbal } from '$lib/rozbal.js';
 	import { invoke } from '@tauri-apps/api/core';
-	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import { Cable, Globe, Lock, LockOpen, Network, Wifi, WifiOff } from 'lucide-svelte';
 	// Hranice síly signálu (60 / 35 %) sdílí s dlaždicí na Home.
-	import { signalTrida } from '$lib/barvy.js';
+	import { signalTrida, fmtLinka } from '$lib/barvy.js';
+	import { obnovuj } from '$lib/obnova.js';
 
 	let report = $state(null);
 	let loadError = $state('');
@@ -23,15 +24,12 @@
 			loadError = '';
 		} catch (e) {
 			loadError = String(e);
+			return false;
 		}
 	}
 
-	onMount(() => {
-		load();
-		// Konfigurace se mění zřídka; signál WiFi za to stojí.
-		const t = setInterval(load, 5000);
-		return () => clearInterval(t);
-	});
+	// Konfigurace se mění zřídka; signál WiFi za to stojí.
+	onMount(() => obnovuj(load, 5000));
 
 	// Fyzické adaptéry nahoru už řadí služba; virtuální bez linky
 	// jsou šum — schované za počtem.
@@ -66,7 +64,7 @@
 				a.up && a.link_mbps && a.link_mbps <= 100
 					? {
 							label: 'Proč jede linka jen 100 Mb/s?',
-							icon: 'search',
+							icon: 'web',
 							hint: `${a.link_mbps} Mb/s`,
 							run: () =>
 								invoke('search_web', {
@@ -85,11 +83,6 @@
 		return k === 'ethernet' ? 'kabel' : k === 'wifi' ? 'Wi-Fi' : k === 'virtual' ? 'virtuální' : 'jiný';
 	}
 
-	function speed(mbps) {
-		if (!mbps) return null;
-		return mbps >= 1000 ? (mbps / 1000).toFixed(mbps % 1000 ? 1 : 0) + ' Gb/s' : mbps + ' Mb/s';
-	}
-
 	// IPv4 první — to hledá člověk nejčastěji.
 	function sortIps(ips) {
 		return [...ips].sort((a, b) => a.includes(':') - b.includes(':'));
@@ -99,13 +92,13 @@
 <div class="page">
 	<header class="head">
 		<h1>Connection</h1>
-		<span class="label-tech">
+		<span class="sub">
 			adaptéry: {report?.adapters?.length ?? 0} · připojené: {physical.filter((a) => a.up).length}
 		</span>
 	</header>
 
 	{#if loadError}
-		<p class="empty">Nelze načíst stav připojení: {loadError}</p>
+		<p class="stav-chyba">Nelze načíst stav připojení: {loadError}</p>
 	{:else if report}
 		<div class="body">
 			<!-- ── Fyzické adaptéry ── -->
@@ -134,8 +127,8 @@
 						</div>
 					</div>
 					<div class="side">
-						{#if speed(a.link_mbps) && a.up}
-							<span class="metric-sm">{speed(a.link_mbps)}</span>
+						{#if a.link_mbps && a.up}
+							<span class="metric-sm">{fmtLinka(a.link_mbps)}</span>
 						{/if}
 						{#if a.up}
 							<span class="pill quiet">připojeno</span>
@@ -237,6 +230,8 @@
 				{/if}
 			{/if}
 		</div>
+	{:else}
+		<p class="stav-prazdno">Načítám připojení…</p>
 	{/if}
 </div>
 
@@ -247,16 +242,6 @@
 		gap: 10px;
 		height: 100%;
 		min-height: 0;
-	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-		margin: 0;
 	}
 	.body {
 		flex: 1;
@@ -460,10 +445,5 @@
 	}
 	.other-toggle:hover {
 		color: var(--text);
-	}
-	.empty {
-		color: var(--text-dim);
-		font-size: var(--fs-lg);
-		padding: 14px 0;
 	}
 </style>

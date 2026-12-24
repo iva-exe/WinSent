@@ -86,11 +86,14 @@ pub struct State {
     /// bajty za celou tu dobu — dělit ji jedním tickem by dalo špičku.
     prev_net_at: Instant,
     prev_cores: Vec<win_sys::sysinfo::CoreTimes>,
-    /// NVML kontext; None = GPU metrika nedostupná (bez NVIDIA).
+    /// NVML kontext; None = GPU metrika nedostupná (bez NVIDIA), nebo
+    /// relace přestala platit a čeká se na další pokus.
     gpu: Option<win_sys::gpu::Nvml>,
-    /// Otevřené fyzické disky + minulé čítače (pro delty).
-    disks: Vec<win_sys::disk::Disk>,
-    prev_disks: Vec<win_sys::disk::DiskCounters>,
+    /// Kdy NVML zavřít a znovu otevřít; None = při startu nebylo.
+    nvml_obnova: Option<NvmlObnova>,
+    /// Fyzické disky s minulými čítači a kdy seznam zase projít.
+    disks: Vec<MerenyDisk>,
+    disky_dalsi: Instant,
     /// Per-proces GPU přes PDH (SPEC kap. 3.1); None = counter není.
     /// Vendor-neutrální — slouží i jako fallback celkového GPU % a VRAM
     /// na strojích bez NVML (AMD, Intel).
@@ -123,12 +126,182 @@ pub struct State {
     n_cpus: f64,
 }
 
-/// Statické informace o komponentách (pro QuerySysInfo).
+/// Jak často se hledají nově připojené disky.
+const DISKY_OBNOVA: Duration = Duration::from_secs(30);
+
+/// Fyzický disk a jeho čítače z minulého ticku.
+struct MerenyDisk {
+    disk: win_sys::disk::Disk,
+    /// `None` = ještě nečteno, nebo minulé čtení selhalo. První úspěšné
+    /// čtení je pak jen výchozí stav: čítače jsou od startu systému
+    /// a rozdíl proti nule by v grafu byl nesmyslná špička.
+    prev: Option<win_sys::disk::DiskCounters>,
+    /// Čtení selhalo, při příští obnově se disk otevře znovu.
+    chyba: bool,
+}
+
+impl MerenyDisk {
+    fn new(disk: win_sys::disk::Disk) -> MerenyDisk {
+        MerenyDisk { disk, prev: None, chyba: false }
+    }
+}
+
+/// Posune čítače o tick; `Some((minule, teď))`, jen když jsou oboje.
+fn posun_citace<T: Copy>(prev: &mut Option<T>, ted: Option<T>) -> Option<(T, T)> {
+    std::mem::replace(prev, ted).zip(ted)
+}
+
+fn popis_disku(disks: &[MerenyDisk]) -> Vec<DiskDesc> {
+    disks
+        .iter()
+        .map(|d| DiskDesc {
+            index: d.disk.index,
+            model: d.disk.model.clone(),
+        })
+        .collect()
+}
+
+/// Srovná seznam disků se skutečností: odpojené zahodí, nové přidá.
+/// Fungujících disků se nedotkne, takže stojí jen pár neúspěšných
+/// otevření neexistujících jmen.
+fn obnov_disky(state: &mut State, now: Instant) {
+    if now < state.disky_dalsi {
+        return;
+    }
+    state.disky_dalsi = now + DISKY_OBNOVA;
+    let pred = state.disks.len();
+    state.disks.retain(|d| !d.chyba);
+    let mut zmena = state.disks.len() != pred;
+    for index in 0..win_sys::disk::MAX_DISKU {
+        if state.disks.iter().any(|d| d.disk.index == index) {
+            continue;
+        }
+        if let Some(d) = win_sys::disk::open_disk(index) {
+            state.disks.push(MerenyDisk::new(d));
+            zmena = true;
+        }
+    }
+    if zmena {
+        state.disks.sort_by_key(|d| d.disk.index);
+        state.statics.disks = popis_disku(&state.disks);
+    }
+}
+
+/// Hlídá relaci NVML. Po výměně nebo pádu ovladače dotazy jen vracejí
+/// chyby a samy se nespraví; pomůže zavřít a otevřít znovu. Pauza mezi
+/// pokusy se zdvojuje od minuty po hodinu, stejně jako u D3DKMT.
+struct NvmlObnova {
+    chyb: u32,
+    dalsi: Instant,
+    pauza_s: u64,
+}
+
+impl NvmlObnova {
+    fn new(now: Instant) -> NvmlObnova {
+        NvmlObnova { chyb: 0, dalsi: now, pauza_s: KMT_PAUZA_MIN_S }
+    }
+
+    /// Výsledek čtení. `true` = relace neplatí, zavřít ji.
+    fn precteno(&mut self, ok: bool, now: Instant) -> bool {
+        if ok {
+            self.chyb = 0;
+            self.pauza_s = KMT_PAUZA_MIN_S;
+            return false;
+        }
+        self.chyb += 1;
+        if self.chyb < KMT_CHYB_V_RADE {
+            return false;
+        }
+        self.chyb = 0;
+        self.odloz(now);
+        true
+    }
+
+    /// Je čas zkusit NVML otevřít? Rovnou naplánuje další pokus.
+    fn zkusit(&mut self, now: Instant) -> bool {
+        if now < self.dalsi {
+            return false;
+        }
+        self.odloz(now);
+        true
+    }
+
+    fn odloz(&mut self, now: Instant) {
+        self.dalsi = now + Duration::from_secs(self.pauza_s);
+        self.pauza_s = (self.pauza_s * 2).min(KMT_PAUZA_MAX_S);
+    }
+}
+
+/// Údaje a vytížení z NVML; None = NVML není. Neplatnou relaci zavře
+/// a po pauze otevře znovu.
+fn nvml_vzorek(
+    state: &mut State,
+    now: Instant,
+) -> Option<(win_sys::gpu::GpuDetails, Option<f32>)> {
+    let obnova = state.nvml_obnova.as_mut()?;
+    if state.gpu.is_none() && obnova.zkusit(now) {
+        state.gpu = win_sys::gpu::Nvml::init();
+        // Senzory D3DKMT se při dalším otevření spárují s touhle kartou.
+        if let Some(bus) = state.gpu.as_ref().and_then(|g| g.pci_bus()) {
+            state.gpu_pci_bus = Some(bus);
+        }
+    }
+    let g = state.gpu.as_ref()?;
+    let (d, pct) = (g.details(), g.utilization_pct());
+    let ok = !d.is_empty() || pct.is_some();
+    if obnova.precteno(ok, now) {
+        state.gpu = None;
+        state
+            .degraded
+            .warn_once("nvml", &"relace přestala platit, zkouší se znovu");
+    } else if ok {
+        state.degraded.clear("nvml");
+    }
+    Some((d, pct))
+}
+
+/// Od téhle teploty může být za sníženým taktem přehřátí. Procesory
+/// brzdí až kolem 95 °C, ale po zabrzdění teplota o kus klesne.
+const HORKO_C: f32 = 80.0;
+
+/// Brzdí procesor teplo? Takt výrazně pod maximem PŘI zátěži; bez
+/// zátěže je nízký takt úspora. Známá nízká teplota a běh na baterii to
+/// vylučují — tam takt drží dole plán napájení.
+fn brzdi_teplo(
+    takt: u32,
+    max: u32,
+    cpu_pct: f32,
+    teplota: Option<f32>,
+    na_baterii: impl FnOnce() -> bool,
+) -> bool {
+    max > 0
+        && takt < max * 7 / 10
+        && cpu_pct > 50.0
+        && teplota.is_none_or(|t| t >= HORKO_C)
+        && !na_baterii()
+}
+
+/// Vyšší ze dvou měření celkového vytížení GPU. NVML zná jen první
+/// kartu NVIDIA, PDH všechny adaptéry — na notebooku s integrovanou
+/// grafikou by samo NVML ukazovalo nulu, i když druhá jede naplno.
+fn vytizeni_gpu(nvml: Option<f32>, pdh: Option<f32>) -> Option<f32> {
+    match (nvml, pdh) {
+        (Some(a), Some(b)) => Some(a.max(b)),
+        (a, b) => a.or(b),
+    }
+}
+
 /// Sdílená cache ikon aplikací (pro IPC handler ve službě).
 pub fn icon_store(state: &State) -> identity::IconStore {
     state.identity.icons()
 }
 
+/// Disky, které jsou teď připojené.
+pub fn disky(state: &State) -> &[DiskDesc] {
+    &state.statics.disks
+}
+
+/// Statické informace o komponentách (pro QuerySysInfo).
 pub fn static_info(state: &State) -> StaticInfo {
     state.statics.clone()
 }
@@ -158,12 +331,14 @@ pub fn init(_cfg: &Config) -> Result<State, Error> {
         g.set_main_luid(gpu_kmt.as_ref().map(|k| k.pdh_luid.clone()));
     }
 
-    // Disky: otevřít jednou, čítače se pak čtou 1×/s.
-    let disks = win_sys::disk::open_disks();
-    let prev_disks = disks
-        .iter()
-        .map(|d| win_sys::disk::counters(d).unwrap_or_default())
+    // Disky: čítače se čtou 1×/s, seznam se obnovuje (obnov_disky).
+    let mut disks: Vec<MerenyDisk> = win_sys::disk::open_disks()
+        .into_iter()
+        .map(MerenyDisk::new)
         .collect();
+    for d in &mut disks {
+        d.prev = win_sys::disk::counters(&d.disk).ok();
+    }
 
     // Statické info komponent — jednou při startu (SPEC kap. 15.1).
     let cpu = win_sys::cpuinfo::cpu_static();
@@ -195,13 +370,7 @@ pub fn init(_cfg: &Config) -> Result<State, Error> {
             .as_ref()
             .and_then(|g| g.name())
             .or_else(|| gpu_basic.name.clone()),
-        disks: disks
-            .iter()
-            .map(|d| DiskDesc {
-                index: d.index,
-                model: d.model.clone(),
-            })
-            .collect(),
+        disks: popis_disku(&disks),
     };
 
     Ok(State {
@@ -212,9 +381,10 @@ pub fn init(_cfg: &Config) -> Result<State, Error> {
         prev_net: win_sys::net::NetMeter::new()?,
         prev_net_at: Instant::now(),
         prev_cores: win_sys::sysinfo::core_times(n_cpus as usize)?,
+        nvml_obnova: gpu.is_some().then(|| NvmlObnova::new(Instant::now())),
         gpu,
         disks,
-        prev_disks,
+        disky_dalsi: Instant::now() + DISKY_OBNOVA,
         gpu_proc,
         gpu_vram_total_mb: gpu_basic.vram_total_mb,
         gpu_kmt,
@@ -360,7 +530,10 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
     state.prev_sys = sys;
 
     let (mem_used_mb, mem_total_mb) = match win_sys::sysinfo::memory_status_mb() {
-        Ok(v) => v,
+        Ok(v) => {
+            state.degraded.clear("memory_status_mb");
+            v
+        }
         Err(e) => {
             state.degraded.warn_once("memory_status_mb", &e);
             (0, 0)
@@ -373,6 +546,7 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
         Ok(d) => {
             let net_s = now.duration_since(state.prev_net_at).as_secs_f64().max(wall_s);
             state.prev_net_at = now;
+            state.degraded.clear("net_totals");
             (
                 (d.rx_bytes as f64 / net_s) as u64,
                 (d.tx_bytes as f64 / net_s) as u64,
@@ -386,7 +560,10 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
 
     // Per-core zátěž: busy = 1 − idle_d / (kernel_d + user_d).
     let cores_now = match win_sys::sysinfo::core_times(state.n_cpus as usize) {
-        Ok(c) => c,
+        Ok(c) => {
+            state.degraded.clear("core_times");
+            c
+        }
         Err(e) => {
             state.degraded.warn_once("core_times", &e);
             Vec::new()
@@ -411,32 +588,33 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
     // Disky: delty kumulativních bajtů → B/s per disk. Zároveň signály
     // pro klasifikaci záseku (SPEC 3.3): max hloubka fronty a průměrná
     // latence na operaci = Δ(busy čas) / Δ(počet operací).
+    obnov_disky(state, now);
     let mut disk_rates = Vec::with_capacity(state.disks.len());
     let mut disk_qlen = 0u32;
     let mut lat_time_100ns = 0u64;
     let mut lat_ops = 0u64;
-    for (i, d) in state.disks.iter().enumerate() {
-        match win_sys::disk::counters(d) {
-            Ok(now) => {
-                let prev = state.prev_disks.get(i).copied().unwrap_or_default();
-                disk_rates.push(DiskRate {
-                    index: d.index,
-                    r_bps: (now.read_bytes.saturating_sub(prev.read_bytes) as f64 / wall_s) as u64,
-                    w_bps: (now.write_bytes.saturating_sub(prev.write_bytes) as f64 / wall_s)
-                        as u64,
-                });
-                disk_qlen = disk_qlen.max(now.queue_depth);
-                lat_time_100ns += now
-                    .read_time_100ns
-                    .saturating_sub(prev.read_time_100ns)
-                    .saturating_add(now.write_time_100ns.saturating_sub(prev.write_time_100ns));
-                lat_ops += (now.read_count.saturating_sub(prev.read_count)
-                    + now.write_count.saturating_sub(prev.write_count))
-                    as u64;
-                state.prev_disks[i] = now;
-            }
-            Err(e) => tracing::debug!(disk = d.index, error = %e, "čtení čítačů disku selhalo"),
-        }
+    for d in &mut state.disks {
+        let ted = win_sys::disk::counters(&d.disk)
+            .map_err(|e| {
+                tracing::debug!(disk = d.disk.index, error = %e, "čtení čítačů disku selhalo")
+            })
+            .ok();
+        d.chyba = ted.is_none();
+        let Some((prev, now)) = posun_citace(&mut d.prev, ted) else {
+            continue;
+        };
+        disk_rates.push(DiskRate {
+            index: d.disk.index,
+            r_bps: (now.read_bytes.saturating_sub(prev.read_bytes) as f64 / wall_s) as u64,
+            w_bps: (now.write_bytes.saturating_sub(prev.write_bytes) as f64 / wall_s) as u64,
+        });
+        disk_qlen = disk_qlen.max(now.queue_depth);
+        lat_time_100ns += now
+            .read_time_100ns
+            .saturating_sub(prev.read_time_100ns)
+            .saturating_add(now.write_time_100ns.saturating_sub(prev.write_time_100ns));
+        lat_ops += (now.read_count.saturating_sub(prev.read_count)
+            + now.write_count.saturating_sub(prev.write_count)) as u64;
     }
     let disk_lat_ms = if lat_ops > 0 {
         (lat_time_100ns as f64 / lat_ops as f64 / 10_000.0) as f32
@@ -461,17 +639,20 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
     // (AMD/Intel) poctivý PDH+registry fallback — VRAM ano, watty a takt
     // „—“. Teplotu, ventilátor a příkon v % limitu doplní D3DKMT
     // u kteréhokoli vendora; enginy a sdílenou paměť PDH.
-    let nvml = state.gpu.as_ref().map(|g| g.details());
+    let nvml = nvml_vzorek(state, now);
+    let nvml_pct = nvml.and_then(|(_, pct)| pct);
     // Senzory D3DKMT čtené AŽ PO NVML: ovladač NVIDIA si naměřené
     // hodnoty chvíli drží, takže dotaz hned po NVML stojí 3–6 µs.
     // Samotný stál každý druhý tick 3–7 ms CPU — ovladač tehdy čte
     // senzory z karty (změřeno na RTX 2070 SUPER).
     let kmt = gpu_senzory(state, now);
     let mut gpu_detail = match nvml {
-        Some(d) => Some(core_types::proc::GpuInfo {
+        // Co NVML neřekne (starý ovladač, neplatná relace), doplní PDH
+        // a registry stejně jako bez NVML.
+        Some((d, _)) => Some(core_types::proc::GpuInfo {
             temp_c: d.temp_c,
-            vram_used_mb: d.vram_used_mb,
-            vram_total_mb: d.vram_total_mb,
+            vram_used_mb: d.vram_used_mb.or(gpu_pdh.vram_used_mb),
+            vram_total_mb: d.vram_total_mb.or(state.gpu_vram_total_mb),
             power_w: d.power_w,
             clock_mhz: d.clock_mhz,
             ..Default::default()
@@ -542,6 +723,14 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
         }
     }
 
+    // Jen PawnIO, ne celá kaskáda `thermal` (ACPI jde přes WMI).
+    // Sezení s ovladačem se drží otevřené, takže čtení je jedno
+    // IOCTL (mikrosekundy); bez PawnIO jedno neúspěšné CreateFileW
+    // (~1 µs). Na AMD se navíc čeká na `Global\Access_PCI`, když ho
+    // zrovna drží cizí nástroj — nejvýš 5 ms, pak se vzorek vynechá
+    // (a když ho drží pořád, půl minuty se na něj nečeká vůbec).
+    let cpu_temp_c = win_sys::pawnio::cpu_temp();
+
     let snapshot = SystemSnapshot {
         cpu_pct: cpu_pct.clamp(0.0, 100.0),
         mem_used_mb,
@@ -549,13 +738,9 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
         proc_count: rows.len() as u32,
         net_rx_bps,
         net_tx_bps,
-        // Celkové GPU %: NVML, jinak PDH (metodika Správce úloh) —
-        // funguje na NVIDIA, AMD i Intel.
-        gpu_pct: state
-            .gpu
-            .as_ref()
-            .and_then(|g| g.utilization_pct())
-            .or(gpu_pdh.total_pct),
+        // Celkové GPU %: vyšší z NVML a PDH (metodika Správce úloh) —
+        // funguje na NVIDIA, AMD i Intel a vidí všechny karty.
+        gpu_pct: vytizeni_gpu(nvml_pct, gpu_pdh.total_pct),
         cores,
         gpu: gpu_detail,
         disks: disk_rates,
@@ -567,18 +752,14 @@ pub fn tick(state: &mut State) -> Result<(Vec<ProcRow>, SystemSnapshot), Error> 
         hard_flt_rate,
         disk_qlen: disk_qlen as f32,
         disk_lat_ms,
-        // Heuristika throttlingu: takt výrazně pod maximem PŘI zátěži.
-        // Bez zátěže je nízký takt normální power management.
-        thermal_throttle: cpu_clock_max_mhz > 0
-            && cpu_clock_mhz < cpu_clock_max_mhz * 7 / 10
-            && cpu_pct > 50.0,
-        // Jen PawnIO, ne celá kaskáda `thermal` (ACPI jde přes WMI).
-        // Sezení s ovladačem se drží otevřené, takže čtení je jedno
-        // IOCTL (mikrosekundy); bez PawnIO jedno neúspěšné CreateFileW
-        // (~1 µs). Na AMD se navíc čeká na `Global\Access_PCI`, když ho
-        // zrovna drží cizí nástroj — nejvýš 5 ms, pak se vzorek vynechá
-        // (a když ho drží pořád, půl minuty se na něj nečeká vůbec).
-        cpu_temp_c: win_sys::pawnio::cpu_temp(),
+        thermal_throttle: brzdi_teplo(
+            cpu_clock_mhz,
+            cpu_clock_max_mhz,
+            cpu_pct,
+            cpu_temp_c,
+            win_sys::thermal::na_baterii,
+        ),
+        cpu_temp_c,
     };
     Ok((rows, snapshot))
 }
@@ -738,6 +919,73 @@ fn reparent_hosts(rows: &mut [ProcRow]) {
         rows[idx].identity_key = key;
         rows[idx].app_name = app;
         rows[idx].publisher = publisher;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // První čtení a čtení po výpadku jsou jen výchozí stav, ne rozdíl
+    // proti nule (kumulativní čítač od startu systému).
+    #[test]
+    fn prvni_cteni_disku_neni_spicka() {
+        let mut prev = None;
+        assert_eq!(posun_citace(&mut prev, Some(5_000_000)), None);
+        assert_eq!(posun_citace(&mut prev, Some(5_000_010)), Some((5_000_000, 5_000_010)));
+        assert_eq!(posun_citace(&mut prev, None), None);
+        assert_eq!(posun_citace(&mut prev, Some(9_000_000)), None);
+        assert_eq!(posun_citace(&mut prev, Some(9_000_001)), Some((9_000_000, 9_000_001)));
+    }
+
+    #[test]
+    fn nvml_se_obnovuje_s_odstupem() {
+        let t0 = Instant::now();
+        let s = Duration::from_secs;
+        let mut o = NvmlObnova::new(t0);
+        // Ojedinělá chyba relaci nezavře.
+        for _ in 0..4 {
+            assert!(!o.precteno(false, t0));
+        }
+        assert!(!o.precteno(true, t0));
+        for _ in 0..4 {
+            assert!(!o.precteno(false, t0));
+        }
+        assert!(o.precteno(false, t0), "pátá chyba v řadě");
+        // Pokusy po 1, 2, 4… minutách, nejvýš po hodině.
+        assert!(!o.zkusit(t0 + s(59)));
+        assert!(o.zkusit(t0 + s(60)));
+        assert!(!o.zkusit(t0 + s(60 + 119)));
+        assert!(o.zkusit(t0 + s(60 + 120)));
+        for _ in 0..10 {
+            let ted = o.dalsi;
+            assert!(o.zkusit(ted));
+        }
+        assert_eq!(o.pauza_s, KMT_PAUZA_MAX_S);
+        // Úspěšné čtení vrátí pauzu na začátek.
+        assert!(!o.precteno(true, t0));
+        assert_eq!(o.pauza_s, KMT_PAUZA_MIN_S);
+    }
+
+    #[test]
+    fn prehrati_jen_kdyz_je_horko_a_v_siti() {
+        let sit = || false;
+        assert!(brzdi_teplo(2000, 4000, 90.0, Some(92.0), sit));
+        assert!(brzdi_teplo(2000, 4000, 90.0, None, sit), "bez čidla jen odhad z taktu");
+        assert!(!brzdi_teplo(2000, 4000, 90.0, Some(55.0), sit), "chladný procesor");
+        assert!(!brzdi_teplo(2000, 4000, 90.0, None, || true), "na baterii");
+        assert!(!brzdi_teplo(2000, 4000, 10.0, Some(92.0), sit), "v klidu");
+        assert!(!brzdi_teplo(3900, 4000, 90.0, Some(92.0), sit));
+        assert!(!brzdi_teplo(2000, 0, 90.0, Some(92.0), sit));
+    }
+
+    #[test]
+    fn vytizeni_gpu_bere_vytizenejsi_kartu() {
+        assert_eq!(vytizeni_gpu(Some(1.0), Some(95.0)), Some(95.0));
+        assert_eq!(vytizeni_gpu(Some(40.0), Some(12.0)), Some(40.0));
+        assert_eq!(vytizeni_gpu(None, Some(12.0)), Some(12.0));
+        assert_eq!(vytizeni_gpu(Some(3.0), None), Some(3.0));
+        assert_eq!(vytizeni_gpu(None, None), None);
     }
 }
 

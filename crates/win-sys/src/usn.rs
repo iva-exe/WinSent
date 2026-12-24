@@ -7,7 +7,7 @@ use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
 
 use windows::core::PCWSTR;
-use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Foundation::{CloseHandle, ERROR_HANDLE_EOF, HANDLE};
 use windows::Win32::Storage::FileSystem::{
     CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_GENERIC_READ, FILE_SHARE_READ, FILE_SHARE_WRITE,
     OPEN_EXISTING,
@@ -38,9 +38,24 @@ struct MftEnumData {
     high_usn: i64,
 }
 
+/// Čím výčet skončil: konec MFT je `Ok`, cokoli jiného chyba. Dřív se
+/// jako konec bral každý neúspěch, takže po chybě čtení nebo odpojení
+/// disku uprostřed nahradil neúplný index ten dobrý a hledání pak
+/// soubory tiše nenacházelo.
+fn konec_vyctu(e: &windows::core::Error) -> Result<(), Error> {
+    if e.code() == ERROR_HANDLE_EOF.to_hresult() {
+        return Ok(());
+    }
+    Err(Error::Win32 {
+        call: "DeviceIoControl(FSCTL_ENUM_USN_DATA)",
+        code: e.code().0,
+    })
+}
+
 /// Projde celou MFT svazku (např. 'C') a zavolá callback pro každý
 /// záznam. Vrací počet záznamů. Callback dostává vlastněná data —
-/// žádné odkazy do interního bufferu.
+/// žádné odkazy do interního bufferu. Chyba uprostřed = `Err`, to, co
+/// callback do té chvíle dostal, je neúplné.
 pub fn enum_volume(letter: char, mut on_entry: impl FnMut(UsnEntry)) -> Result<u64, Error> {
     let path: Vec<u16> = std::ffi::OsString::from(format!(r"\\.\{letter}:"))
         .encode_wide()
@@ -70,6 +85,7 @@ pub fn enum_volume(letter: char, mut on_entry: impl FnMut(UsnEntry)) -> Result<u
     };
     let mut buf = vec![0u8; 1 << 20]; // 1 MB na dávku
     let mut count = 0u64;
+    let mut konec = Ok(());
 
     // SAFETY: buffery jsou lokální a správně velké; parsování hlídá
     // meze každého záznamu.
@@ -86,8 +102,12 @@ pub fn enum_volume(letter: char, mut on_entry: impl FnMut(UsnEntry)) -> Result<u
                 Some(&mut returned),
                 None,
             );
-            if ok.is_err() || returned < 8 {
-                break; // ERROR_HANDLE_EOF = hotovo
+            if let Err(e) = ok {
+                konec = konec_vyctu(&e);
+                break;
+            }
+            if returned < 8 {
+                break;
             }
             // Prvních 8 bajtů = další StartFileReferenceNumber.
             med.start_file_reference_number =
@@ -125,5 +145,19 @@ pub fn enum_volume(letter: char, mut on_entry: impl FnMut(UsnEntry)) -> Result<u
         }
         let _ = CloseHandle(handle);
     }
-    Ok(count)
+    konec.map(|()| count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Foundation::{ERROR_CRC, ERROR_DEVICE_NOT_CONNECTED, ERROR_INVALID_FUNCTION};
+
+    #[test]
+    fn konec_je_jen_eof() {
+        assert!(konec_vyctu(&ERROR_HANDLE_EOF.to_hresult().into()).is_ok());
+        for e in [ERROR_CRC, ERROR_DEVICE_NOT_CONNECTED, ERROR_INVALID_FUNCTION] {
+            assert!(konec_vyctu(&e.to_hresult().into()).is_err(), "{e:?}");
+        }
+    }
 }

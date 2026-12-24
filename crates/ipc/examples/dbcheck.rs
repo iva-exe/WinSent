@@ -101,8 +101,10 @@ fn main() {
 
     // Platná složka se musí přijmout a ohlásit jako čekající přesun.
     let docasna = std::env::temp_dir().join("winsent-dbcheck");
-    let cesta = docasna.display().to_string();
-    match ipc::client::set_db_dir(cesta.clone()) {
+    // Služba si v ní založí vlastní zamčenou podsložku.
+    let podslozka = docasna.join("Winsent");
+    let cesta = podslozka.display().to_string();
+    match ipc::client::set_db_dir(docasna.display().to_string()) {
         Ok(()) => match ipc::client::query_db_location() {
             Ok(po) => {
                 if po.wanted_dir != cesta {
@@ -135,6 +137,7 @@ fn main() {
         println!("CHYBA: návrat na původní nastavení selhal: {e}");
         fails += 1;
     }
+    let _ = std::fs::remove_dir(&podslozka);
     let _ = std::fs::remove_dir(&docasna);
     match ipc::client::query_db_location() {
         Ok(k) if k.wanted_dir == start.wanted_dir => println!("  uklizeno zpět"),

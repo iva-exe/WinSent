@@ -52,13 +52,20 @@ type FnClock = unsafe extern "C" fn(*mut c_void, u32, *mut u32) -> i32;
 type FnName = unsafe extern "C" fn(*mut c_void, *mut u8, u32) -> i32;
 
 /// Doplňkové údaje GPU pro detail sekci.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct GpuDetails {
     pub temp_c: Option<f32>,
     pub vram_used_mb: Option<u64>,
     pub vram_total_mb: Option<u64>,
     pub power_w: Option<f32>,
     pub clock_mhz: Option<u32>,
+}
+
+impl GpuDetails {
+    /// Neodpověděl ani jeden dotaz — relace NVML nejspíš neplatí.
+    pub fn is_empty(&self) -> bool {
+        *self == GpuDetails::default()
+    }
 }
 
 /// Inicializovaný NVML kontext: knihovna + handle prvního GPU.
@@ -96,6 +103,11 @@ impl Nvml {
             }
             let mut device: *mut c_void = std::ptr::null_mut();
             if by_index(0, &mut device) != 0 || device.is_null() {
+                // init() proběhlo; pokusy se opakují, relace nesmí zbýt.
+                if let Some(shutdown) = load(lib, s!("nvmlShutdown")) {
+                    let f: FnInit = std::mem::transmute(shutdown);
+                    let _ = f();
+                }
                 let _ = FreeLibrary(lib);
                 return None;
             }

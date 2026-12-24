@@ -23,11 +23,10 @@
 #![windows_subsystem = "windows"]
 
 mod gui;
-mod http;
 mod service;
 mod shell;
 
-use instalace::{vydani, zapis};
+use instalace::{http, vydani, zapis};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -274,6 +273,11 @@ fn attach_console() {
     }
 }
 
+/// Strop odpovědi API: nese i rozdíly změněných souborů, mívá megabajty.
+const MAX_COMMIT: usize = 32 * 1024 * 1024;
+/// Strop seznamu souborů vydání (má pár set bajtů).
+const MAX_MANIFEST: usize = 1024 * 1024;
+
 /// Zjistí commit, na kterém repozitář právě stojí.
 ///
 /// Proč tahle oklika: `raw.githubusercontent.com` drží soubory
@@ -286,7 +290,7 @@ fn attach_console() {
 /// = jiná cesta = žádná stará cache. Všechny soubory se pak stahují
 /// z jednoho a téhož commitu.
 fn latest_commit() -> Result<String, String> {
-    let body = http::get(API_HOST, &format!("/repos/{REPO}/commits/main"), |_| {})
+    let body = http::get(API_HOST, &format!("/repos/{REPO}/commits/main"), MAX_COMMIT, |_| {})
         .map_err(|e| format!("{e}"))?;
     let text = String::from_utf8_lossy(&body);
     // Odpověď začíná {"sha":"…"} — první výskyt je commit, který
@@ -394,7 +398,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
     let zjisti = || -> Result<(String, vydani::Vydani), String> {
         let sha = latest_commit()?;
         let base = format!("/{REPO}/{sha}/release");
-        let seznam = http::get(RAW_HOST, &format!("{base}/manifest.txt"), |_| {})
+        let seznam = http::get(RAW_HOST, &format!("{base}/manifest.txt"), MAX_MANIFEST, |_| {})
             .map_err(|e| format!("{e}"))?;
         Ok((base, vydani::precti(&String::from_utf8_lossy(&seznam))?))
     };
@@ -440,7 +444,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
             // potřeby nastartuje. Tím je „spusť instalátor znovu"
             // jediná rada, kterou tester kdy potřebuje — opraví to
             // i zastavenou službu, kterou by jinak nikdo nezvedl.
-            rep.step(4, "verze sedí — kontroluji službu…");
+            rep.step(4, "verze je aktuální, kontroluji službu…");
             service::install(&dir.join("syswatch.exe"))?;
             service::start_and_wait()?;
             launch_ui(&dir);
@@ -448,7 +452,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
                 "Winsent {v} je aktuální a služba běží. Najdeš ho v nabídce Start."
             ));
         }
-        Some(v) if v == version => rep.status(&format!("verze {v} sedí, ale soubory ne")),
+        Some(v) if v == version => rep.status(&format!("opravuji poškozené soubory verze {v}")),
         Some(v) => rep.status(&format!("nainstalováno {v} → aktualizuji na {version}")),
         None => rep.status(&format!("instaluji {version}")),
     }
@@ -463,7 +467,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
         // Průběžné hlášení po 256 KiB — každý blok zvlášť by okno
         // budil stokrát za sekundu bez jediné nové informace.
         let mut last = 0usize;
-        let data = http::get(RAW_HOST, &format!("{base}/{name}"), |n| {
+        let data = http::get(RAW_HOST, &format!("{base}/{name}"), soubor.velikost as usize, |n| {
             if n >= last + 256 * 1024 {
                 last = n;
                 rep.status(&format!("{name} — staženo {}", mb(n)));
@@ -474,7 +478,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
         // pozná tady, ne až při spuštění.
         if !soubor.sedi(&data) {
             return Err(format!(
-                "{name} nesouhlasí s otiskem vydání ({} B) — zkus to za chvíli znovu",
+                "{name} se nestáhl v pořádku ({} B), zkus to za chvíli znovu",
                 data.len()
             ));
         }
@@ -508,7 +512,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
             let back = service::install(&dir.join("syswatch.exe"))
                 .and_then(|()| service::start_and_wait());
             return Err(match back {
-                Ok(()) => format!("{e}\nSlužbu jsem vrátil do běhu, monitoring jede dál."),
+                Ok(()) => format!("{e}\nSlužba zase běží, měření pokračuje."),
                 Err(e2) => format!(
                     "{e}\nNavíc se nepodařilo nastartovat službu ({e2}) — zkus to znovu."
                 ),
@@ -529,7 +533,7 @@ fn do_install(rep: &mut dyn Report, aktualizace: bool) -> Result<String, String>
     }
     if let Err(e) = shell::register_uninstall(&dir.join(SETUP), &dir, &version, total_kb)
     {
-        rep.status(&format!("záznam v Programech a funkcích: {e}"));
+        rep.status(&format!("záznam v Programech a funkcích se nepodařilo vytvořit: {e}"));
     }
 
     launch_ui(&dir);
@@ -620,8 +624,8 @@ fn do_uninstall(rep: &mut dyn Report) -> Result<String, String> {
     // smazala a jinak by se už nikdy sama nezapnula. Jen pro uživatele,
     // pod kterým instalátor běží; jiné profily z elevovaného procesu
     // spolehlivě nenajdeme.
-    if let Ok(appdata) = std::env::var("APPDATA") {
-        let _ = std::fs::remove_file(PathBuf::from(appdata).join("Winsent").join("autostart-init"));
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        zapis::uklid_profil(&PathBuf::from(appdata).join("Winsent"));
     }
 
     for name in FILES.iter().chain(["version.txt", SETUP].iter()) {
@@ -637,8 +641,10 @@ fn do_uninstall(rep: &mut dyn Report) -> Result<String, String> {
 
     let data = program_data().join("syswatch");
     Ok(format!(
-        "Winsent je odebraný.\n\
-         Nasbíraná data zůstala v {} — jsou tvoje, smaž je ručně, pokud je nechceš.",
+        "Winsent je odebraný. Tvoje data zůstala, smaž je ručně, pokud je nechceš:\n\
+         {}\n\
+         %APPDATA%\\Winsent\n\
+         %LOCALAPPDATA%\\cz.hexel.syswatch",
         data.display()
     ))
 }

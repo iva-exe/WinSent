@@ -20,7 +20,6 @@
 		BookKey,
 		Scale,
 		ExternalLink,
-		ShieldCheck,
 		PackageX,
 		Eraser,
 		History
@@ -31,6 +30,8 @@
 	import AppIcon from '$lib/AppIcon.svelte';
 	import NahledProcesu from '$lib/NahledProcesu.svelte';
 	import { prefs, setPref } from '$lib/prefs.svelte.js';
+	import { dialog } from '$lib/dialog.js';
+	import { fmtSoubor } from '$lib/barvy.js';
 
 	// Popisek štítku „součást Windows" v Programs — mluví o tom, co se
 	// tady s položkou dá dělat.
@@ -47,6 +48,8 @@
 	let sortKey = $state('name'); // name | publisher | date | paths
 	let selected = $state(null);
 	let map = $state([]);
+	/// Cesty vybrané aplikace: 'nacita' | 'hotovo' | text chyby.
+	let mapStav = $state('hotovo');
 	// Výpočet velikostí běží vždy jen jeden (dir_size zatěžuje disk ve
 	// službě). Dřív bool `sizing` zahodil požadavek na B, když se ještě
 	// počítalo A — B pak zůstala s „—" a navíc ukazovala loader, který
@@ -238,14 +241,6 @@
 		running: apps.filter((a) => running.get(a.identity_key)).length
 	}));
 
-	function fmtSize(b) {
-		if (b == null) return '—';
-		if (b >= 1e9) return (b / 1e9).toFixed(1) + ' GB';
-		if (b >= 1e6) return (b / 1e6).toFixed(1) + ' MB';
-		if (b >= 1e3) return (b / 1e3).toFixed(0) + ' kB';
-		return b + ' B';
-	}
-
 	function fmtDate(ts) {
 		if (!ts) return '—';
 		return new Date(ts * 1000).toLocaleDateString('cs-CZ');
@@ -280,20 +275,28 @@
 	}
 
 	async function select(a) {
+		const key = a.identity_key;
 		selected = a;
 		map = [];
+		mapStav = 'nacita';
+		let nova;
 		try {
-			map = await invoke('query_app_map', { identityKey: a.identity_key });
-		} catch {
-			map = [];
+			nova = await invoke('query_app_map', { identityKey: key });
+		} catch (e) {
+			if (selected?.identity_key === key) mapStav = String(e);
+			return;
 		}
+		// Mezitím se mohlo kliknout jinam — nepřepsat cizí mapu.
+		if (selected?.identity_key !== key) return;
+		map = nova;
+		mapStav = 'hotovo';
 		// Velikosti rovnou a samy — cache z DB je hned, chybějící nebo
 		// starší než den se dopočítají na pozadí (loader v řádcích).
 		const dayAgo = Date.now() / 1000 - 86400;
 		const stale = map.some(
 			(p) => p.role !== 'registry' && (p.size_bytes == null || (p.size_ts ?? 0) < dayAgo)
 		);
-		if (stale) computeSizes(a.identity_key);
+		if (stale) computeSizes(key);
 	}
 
 	// `force` posílá jen rescan: běžící výpočet téže aplikace pak počítal
@@ -358,10 +361,14 @@
 			// Cesty vybrané aplikace: mohly zmizet z disku (ruční úklid),
 			// tak je přečteme znovu i s čerstvými velikostmi.
 			if (selected) {
-				const still = apps.find((a) => a.identity_key === selected.identity_key);
-				if (still) {
-					map = await invoke('query_app_map', { identityKey: selected.identity_key });
-					computeSizes(selected.identity_key, true);
+				const key = selected.identity_key;
+				if (apps.some((a) => a.identity_key === key)) {
+					const nova = await invoke('query_app_map', { identityKey: key });
+					if (selected?.identity_key === key) {
+						map = nova;
+						mapStav = 'hotovo';
+						computeSizes(key, true);
+					}
 				} else {
 					selected = null;
 					map = [];
@@ -376,8 +383,8 @@
 	async function openPath(path) {
 		try {
 			await invoke('open_path', { path });
-		} catch {
-			/* registry větev / neexistující cesta */
+		} catch (e) {
+			ukazToast('deny', `Nejde otevřít: ${e}`);
 		}
 	}
 
@@ -386,6 +393,13 @@
 	let uninstPlan = $state(null); // { plan | deny, app }
 	let uninstBusy = $state(false);
 	let uninstToast = $state(null);
+	let toastCas = null;
+	// Nová hláška běží celou dobu; časovač předchozí ji nesmí zhasnout.
+	function ukazToast(kind, text) {
+		clearTimeout(toastCas);
+		uninstToast = { kind, text };
+		toastCas = setTimeout(() => (uninstToast = null), 6000);
+	}
 	let uninstRunning = $state(null); // { app, auditId, exeName, paths }
 	let uninstResult = $state(null); // { app, stillInstalled, leftovers }
 
@@ -425,7 +439,7 @@
 					? {
 							label: `Zobrazit běžící procesy (${run})`,
 							icon: 'cpu',
-							run: () => goto(`/tasks?q=${encodeURIComponent(a.display_name)}`)
+							run: () => gotoRunning(a.identity_key)
 						}
 					: null,
 				oddelovac,
@@ -449,10 +463,7 @@
 			const r = await invoke('plan_uninstall', { identityKey: app.identity_key });
 			uninstPlan = r.plan_id != null ? { plan: r, app } : { deny: r, app };
 		} catch (e) {
-			// Bez časovače toast („služba neběží…") visel napořád, i když
-			// služba mezitím naběhla.
-			uninstToast = { kind: 'deny', text: String(e) };
-			setTimeout(() => (uninstToast = null), 6000);
+			ukazToast('deny', String(e));
 		}
 		uninstBusy = false;
 	}
@@ -469,8 +480,7 @@
 		try {
 			const r = await invoke('start_uninstall', { planId, identityKey: app.identity_key });
 			if (r.deny_reason) {
-				uninstToast = { kind: 'deny', text: r.deny_reason };
-				setTimeout(() => (uninstToast = null), 6000);
+				ukazToast('deny', r.deny_reason);
 			} else {
 				uninstRunning = {
 					app,
@@ -481,8 +491,7 @@
 				watchUninstaller();
 			}
 		} catch (e) {
-			uninstToast = { kind: 'deny', text: String(e) };
-			setTimeout(() => (uninstToast = null), 6000);
+			ukazToast('deny', String(e));
 		}
 		uninstBusy = false;
 	}
@@ -502,8 +511,7 @@
 			const r = await invoke('plan_purge_ghost', { identityKey: app.identity_key });
 			purgePlan = r.plan_id != null ? { plan: r, app } : { deny: r, app };
 		} catch (e) {
-			uninstToast = { kind: 'deny', text: String(e) };
-			setTimeout(() => (uninstToast = null), 6000);
+			ukazToast('deny', String(e));
 		}
 		purgeBusy = false;
 	}
@@ -624,8 +632,7 @@
 				.then(load)
 				.finally(() => (rescanning = false));
 		} catch (e) {
-			uninstToast = { kind: 'deny', text: String(e) };
-			setTimeout(() => (uninstToast = null), 6000);
+			ukazToast('deny', String(e));
 		}
 	}
 
@@ -648,8 +655,15 @@
 
 	onMount(() => {
 		load();
-		const t = setInterval(load, 30000);
-		return () => clearInterval(t);
+		// Skryté okno se neptá; po zobrazení se načte hned.
+		const pravidelne = () => !document.hidden && load();
+		const t = setInterval(pravidelne, 30000);
+		document.addEventListener('visibilitychange', pravidelne);
+		return () => {
+			clearInterval(t);
+			clearTimeout(toastCas);
+			document.removeEventListener('visibilitychange', pravidelne);
+		};
 	});
 </script>
 
@@ -704,8 +718,9 @@
 	</header>
 
 	{#if loadError}
-		<p class="empty">Nelze načíst programy: {loadError}</p>
-	{:else}
+		<p class="stav-chyba">Nelze načíst programy: {loadError}</p>
+	{/if}
+	{#if !loadError || apps.length}
 		<div class="cols">
 			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 				<!-- Prázdné zobrazení musí říct, že je prázdné. Bez toho
@@ -816,8 +831,13 @@
 								{/if}
 							</h2>
 							<span class="d-meta">
-								{selected.publisher ?? '—'} · {selected.version ?? '—'} ·
-								instalace {fmtDate(selected.install_ts)}
+								{[
+									selected.publisher,
+									selected.version,
+									selected.install_ts ? `instalace ${fmtDate(selected.install_ts)}` : null
+								]
+									.filter(Boolean)
+									.join(' · ')}
 								{#if running.get(selected.identity_key)}
 									· <button
 										class="run-link"
@@ -832,7 +852,7 @@
 						</div>
 						<span class="size-btn" class:loading={sizing}>
 							<Scale size={15} />
-							{sizing ? 'počítám velikosti…' : totalSize != null ? fmtSize(totalSize) : '—'}
+							{sizing ? 'počítám velikosti…' : totalSize != null ? fmtSoubor(totalSize) : '—'}
 						</span>
 						{#if selected.kind === 'desktop' && !patriWindows(selected)}
 							{#if selected.missing_install && selected.uninstaller_missing}
@@ -876,8 +896,18 @@
 						</p>
 					{/if}
 
-					{#if map.length === 0}
-						<p class="empty">K téhle aplikaci se nenašly žádné soubory.</p>
+					{#if selected.missing_install && !selected.uninstaller_missing && ks.odin.smi}
+						<p class="d-info">
+							Složka programu na disku není, odinstalátor ale zůstal. Záznam jím jde odstranit.
+						</p>
+					{/if}
+
+					{#if mapStav === 'nacita'}
+						<p class="stav-prazdno">Načítám soubory…</p>
+					{:else if mapStav !== 'hotovo'}
+						<p class="stav-chyba">Nelze načíst soubory: {mapStav}</p>
+					{:else if map.length === 0}
+						<p class="stav-prazdno">K téhle aplikaci se nenašly žádné soubory.</p>
 					{:else}
 						<ul class="map">
 							{#each map as p (p.path)}
@@ -900,7 +930,7 @@
 									{:else}
 										<button
 											class="m-path mono m-link"
-											title="Otevřít v Průzkumníku"
+											title={`${p.path}\nOtevřít v Průzkumníku`}
 											onclick={() => openPath(p.path)}>{p.path}</button
 										>
 									{/if}
@@ -910,7 +940,7 @@
 									<span class="m-size mono">
 										{#if p.role === 'registry'}{''}
 										{:else if p.size_bytes == null && sizing}<span class="m-load">···</span>
-										{:else}{fmtSize(p.size_bytes)}{/if}
+										{:else}{fmtSoubor(p.size_bytes)}{/if}
 									</span>
 								</li>
 							{/each}
@@ -927,8 +957,16 @@
 
 	<!-- ── Odinstalace: plán → potvrzení (v8, T1) ── -->
 	{#if uninstPlan}
-		<div class="dlg-backdrop" role="presentation" onclick={() => (uninstPlan = null)} onkeydown={() => {}}>
-			<div class="dlg" role="dialog" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+		<div class="dlg-backdrop" role="presentation" onclick={() => (uninstPlan = null)}>
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<div
+				class="dlg"
+				role="dialog"
+				tabindex="-1"
+				aria-label="Odinstalace"
+				use:dialog={() => (uninstPlan = null)}
+				onclick={(e) => e.stopPropagation()}
+			>
 				{#if uninstPlan.deny}
 					<h2>Nelze odinstalovat</h2>
 					<p class="d-why">{uninstPlan.deny.deny_reason}</p>
@@ -968,8 +1006,16 @@
 
 	<!-- ── Úklid záznamu v registru: plán → potvrzení ── -->
 	{#if purgePlan}
-		<div class="dlg-backdrop" role="presentation" onclick={() => (purgePlan = null)} onkeydown={() => {}}>
-			<div class="dlg" role="dialog" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+		<div class="dlg-backdrop" role="presentation" onclick={() => (purgePlan = null)}>
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<div
+				class="dlg"
+				role="dialog"
+				tabindex="-1"
+				aria-label="Smazat záznam"
+				use:dialog={() => (purgePlan = null)}
+				onclick={(e) => e.stopPropagation()}
+			>
 				{#if purgePlan.deny}
 					<h2>Nelze uklidit</h2>
 					<p class="d-why">{purgePlan.deny.deny_reason}</p>
@@ -1000,8 +1046,17 @@
 
 	<!-- ── Úklid běží: okno drží, dokud se seznam nesrovná ── -->
 	{#if purgeRun}
-		<div class="dlg-backdrop" role="presentation">
-			<div class="dlg" role="dialog">
+		{@const zavri = ['fail', 'done'].includes(purgeRun.phase) ? () => (purgeRun = null) : null}
+		<div class="dlg-backdrop" role="presentation" onclick={zavri}>
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<div
+				class="dlg"
+				role="dialog"
+				tabindex="-1"
+				aria-label="Úklid záznamu"
+				use:dialog={zavri}
+				onclick={(e) => e.stopPropagation()}
+			>
 				{#if purgeRun.phase === 'fail'}
 					<h2>Úklid se nepovedl</h2>
 					<p class="d-why">{purgeRun.detail}</p>
@@ -1043,7 +1098,7 @@
 	<!-- ── Běžící odinstalátor: okno má uživatel, my jen čekáme ── -->
 	{#if uninstRunning}
 		<div class="dlg-backdrop" role="presentation">
-			<div class="dlg" role="dialog">
+			<div class="dlg" role="dialog" tabindex="-1" aria-label="Odinstalace" use:dialog={null}>
 				<h2>Odinstalovávám {uninstRunning.app.display_name}</h2>
 				<p class="d-note">
 					Odinstalátor běží ve vlastním okně — dokonči ho tam. Když se okno neukázalo, hledej
@@ -1065,9 +1120,16 @@
 			class="dlg-backdrop"
 			role="presentation"
 			onclick={() => (uninstResult = null)}
-			onkeydown={() => {}}
 		>
-			<div class="dlg" role="dialog" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<div
+				class="dlg"
+				role="dialog"
+				tabindex="-1"
+				aria-label="Výsledek odinstalace"
+				use:dialog={() => (uninstResult = null)}
+				onclick={(e) => e.stopPropagation()}
+			>
 				{#if uninstResult.handedOff}
 					<!-- Steam a spol. se z odinstalace vrací okamžitě a
 					     práci udělají až po potvrzení ve svém okně. Hlásit
@@ -1134,39 +1196,6 @@
 		height: 100%;
 		min-height: 0;
 	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.15rem;
-		font-weight: 600;
-		letter-spacing: 0.02em;
-	}
-	.sub {
-		color: var(--text-faint);
-		font-size: var(--fs-sm);
-	}
-	.filter {
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 4px 8px;
-		color: var(--text-dim);
-		background: var(--surface);
-	}
-	.filter input {
-		background: none;
-		border: none;
-		outline: none;
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-md);
-		width: 170px;
-	}
 	.refresh {
 		background: none;
 		border: 1px solid var(--border);
@@ -1198,38 +1227,6 @@
 		}
 	}
 
-	.seg {
-		display: flex;
-		gap: 2px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 2px;
-		background: var(--surface);
-	}
-	.seg button {
-		background: none;
-		border: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
-		padding: 4px 10px;
-		border-radius: 3px;
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.seg button i {
-		font-style: normal;
-		font-family: var(--font-mono);
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-	}
-	.seg button.active {
-		background: var(--surface-hover);
-		color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--border-strong);
-	}
 	/* Select ve stejném jazyce jako segmenty — tmavý, bez nativního vzhledu. */
 	.sort {
 		appearance: none;
@@ -1252,7 +1249,7 @@
 	}
 	/* Rozbalený seznam — WebView2 jinak kreslí bílé pozadí. */
 	.sort option {
-		background-color: #16171c;
+		background-color: var(--panel-solid);
 		color: var(--text);
 	}
 	/* Aplikace, po které zbyl jen záznam — instalační složka je pryč. */
@@ -1290,14 +1287,14 @@
 	.dlg-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(8, 9, 11, 0.62);
+		background: var(--backdrop);
 		display: grid;
 		place-items: center;
 		z-index: 40;
 	}
 	.dlg {
 		width: min(620px, 92vw);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-lg);
 		padding: 20px 22px;
@@ -1359,7 +1356,7 @@
 	}
 	.d-note {
 		font-size: var(--fs-md);
-		color: var(--text-faint);
+		color: var(--text-dim);
 		margin-bottom: 14px;
 		line-height: 1.5;
 	}
@@ -1389,7 +1386,7 @@
 		transform: translateX(-50%);
 		padding: 9px 16px;
 		border-radius: var(--radius);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		font-size: var(--fs-lg);
 		z-index: 50;
@@ -1466,23 +1463,6 @@
 		font-size: var(--fs-lg);
 	}
 
-	.mand {
-		display: inline-flex;
-		align-items: center;
-		gap: 4px;
-		color: var(--net-down);
-		vertical-align: -2px;
-		margin-left: 4px;
-	}
-	.mand.big {
-		font-size: var(--fs-xs);
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		border: 1px solid color-mix(in srgb, var(--net-down) 40%, transparent);
-		border-radius: 999px;
-		padding: 2px 8px;
-		margin-left: 8px;
-	}
 	.grp-head {
 		position: sticky;
 		top: 0;
@@ -1514,7 +1494,7 @@
 
 	.cols {
 		display: grid;
-		grid-template-columns: minmax(380px, 500px) 1fr;
+		grid-template-columns: clamp(280px, 40%, 500px) minmax(0, 1fr);
 		gap: 14px;
 		min-height: 0;
 		flex: 1;
@@ -1548,21 +1528,6 @@
 	.row.active {
 		background: var(--surface-hover);
 		box-shadow: inset 2px 0 0 var(--accent);
-	}
-	.app-icon {
-		width: 18px;
-		height: 18px;
-		flex: none;
-		border-radius: 3px;
-	}
-	.app-icon.big {
-		width: 30px;
-		height: 30px;
-	}
-	.app-icon.ph {
-		background: var(--surface-hover);
-		border: 1px dashed var(--border);
-		display: inline-block;
 	}
 	.row-main {
 		display: flex;
@@ -1663,15 +1628,17 @@
 	}
 	.d-head {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
 		gap: 12px;
 		margin-bottom: 14px;
 	}
 	.d-title {
 		min-width: 0;
-		flex: 1;
+		flex: 1 1 200px;
 	}
 	.d-head h2 {
+		margin: 0 0 3px;
 		font-size: 1.15rem;
 		font-weight: 600;
 	}
@@ -1819,10 +1786,5 @@
 		margin: 0;
 		max-width: 34ch;
 		line-height: 1.5;
-	}
-	.empty {
-		color: var(--text-faint);
-		font-size: var(--fs-lg);
-		padding: 18px;
 	}
 </style>

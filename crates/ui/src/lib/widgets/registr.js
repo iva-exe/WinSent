@@ -78,6 +78,8 @@ function w(id, nazev, sekce, href, ikona, popis, komp, sady, vychozi, extra = {}
 		nazev,
 		sekce,
 		href,
+		/// Kam vede hlavička, když to není rovnou celá sekce.
+		odkaz: extra.odkaz ?? href,
 		ikona,
 		popis,
 		komp,
@@ -133,8 +135,8 @@ const SEZNAM = [
 	// -- Disks & Files ------------------------------------------------
 	w('svazky', 'Obsazenost disků', 'Disks & Files', '/files', HardDrive, 'kolik místa zbývá na každém svazku', KartyDisk, ['volumes'], [2, 3]),
 	w('smart', 'Zdraví disků', 'Disks & Files', '/files', Gauge, 'stav, životnost a odsloužené hodiny', KartyDisk, ['volumes'], [2, 2]),
-	w('velke', 'Co zabírá místo', 'Disks & Files', '/files', FolderTree, 'největší složky a soubory', KartyDisk, ['cleanup'], [2, 4], { min: [2, 3] }),
-	w('duplicity', 'Duplicity', 'Disks & Files', '/files', Copy, 'kolik místa drží kopie téhož', KartyDisk, ['cleanup'], [1, 2]),
+	w('velke', 'Co zabírá místo', 'Disks & Files', '/files', FolderTree, 'největší složky a soubory', KartyDisk, ['cleanup'], [2, 4], { min: [2, 3], odkaz: '/files?zalozka=misto' }),
+	w('duplicity', 'Duplicity', 'Disks & Files', '/files', Copy, 'kolik místa drží kopie téhož', KartyDisk, ['cleanup'], [1, 2], { odkaz: '/files?zalozka=uklid' }),
 	w('indexy', 'Připravenost hledání', 'Vyhledávání', '/search', FileSearch, 'na kterých discích už hledání funguje', KartyDisk, ['cleanup', 'volumes'], [2, 3], {
 		// Bez seznamu indexování by každý svazek vyšel jako „hledat se
 		// dá jen v NTFS" — nepravda, proto jsou hlavní obě sady.

@@ -5,12 +5,22 @@
 
 use std::fs::{File, OpenOptions};
 use std::io::ErrorKind;
+use std::os::windows::fs::OpenOptionsExt;
+use std::os::windows::io::AsRawHandle;
 use std::time::Duration;
 
 use core_types::ipc::{Request, Response, PROTOCOL_VERSION};
 use core_types::proc::{
     DiskRate, GpuInfo, HistProcRow, ProcRow, StaticInfo, SystemPoint, SystemSnapshot,
 };
+
+use windows::Win32::Foundation::{LocalFree, HANDLE, HLOCAL};
+use windows::Win32::Security::Authorization::{GetSecurityInfo, SE_KERNEL_OBJECT};
+use windows::Win32::Security::{
+    IsWellKnownSid, WinBuiltinAdministratorsSid, WinLocalSystemSid, OWNER_SECURITY_INFORMATION,
+    PSECURITY_DESCRIPTOR, PSID,
+};
+use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 
 use crate::{frame, Error, PIPE_NAME};
 
@@ -23,13 +33,23 @@ pub struct PongInfo {
 
 /// Otevře spojení na službu. `Error::NotAvailable` = služba neběží.
 /// ERROR_PIPE_BUSY (všechny instance obsazené) řeší krátký retry.
+///
+/// Dokud služba neběží, může si její jméno pipe založit kdokoli. Proto
+/// se ověří vlastník pipe a server smí klienta jen poznat
+/// (SECURITY_IDENTIFICATION), ne jednat jeho jménem.
 pub fn connect() -> Result<File, Error> {
     const ERROR_PIPE_BUSY: i32 = 231;
     const ATTEMPTS: u32 = 3;
 
     for attempt in 0..ATTEMPTS {
-        match OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
-            Ok(f) => return Ok(f),
+        let pipe = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION.0)
+            .open(PIPE_NAME);
+        match pipe {
+            Ok(f) if patri_sluzbe(&f) => return Ok(f),
+            Ok(_) => return Err(Error::CiziServer),
             Err(e) if e.kind() == ErrorKind::NotFound => return Err(Error::NotAvailable),
             Err(e) if e.raw_os_error() == Some(ERROR_PIPE_BUSY) && attempt + 1 < ATTEMPTS => {
                 std::thread::sleep(Duration::from_millis(50));
@@ -38,6 +58,34 @@ pub fn connect() -> Result<File, Error> {
         }
     }
     Err(Error::NotAvailable)
+}
+
+/// Založil pipe SYSTEM nebo elevovaný správce? Běžný účet si takového
+/// vlastníka nastavit nemůže.
+fn patri_sluzbe(pipe: &File) -> bool {
+    let mut vlastnik = PSID::default();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: handle patří otevřenému souboru; vlastník ukazuje do
+    // deskriptoru, který se uvolní až po porovnání.
+    unsafe {
+        let e = GetSecurityInfo(
+            HANDLE(pipe.as_raw_handle()),
+            SE_KERNEL_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            Some(&mut vlastnik),
+            None,
+            None,
+            None,
+            Some(&mut sd),
+        );
+        if e.is_err() {
+            return false;
+        }
+        let ok = IsWellKnownSid(vlastnik, WinLocalSystemSid).as_bool()
+            || IsWellKnownSid(vlastnik, WinBuiltinAdministratorsSid).as_bool();
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        ok
+    }
 }
 
 /// Pošle požadavek a přečte jednu odpověď.

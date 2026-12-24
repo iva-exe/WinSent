@@ -35,6 +35,9 @@ pub fn run() -> Result<(), Error> {
     })?;
 
     tracing::info!("konzolový režim — ukončení Ctrl+C");
-    daemon::run(stop)?;
+    for m in crate::uloziste::zamkni_data() {
+        tracing::warn!("datová složka: {m}");
+    }
+    daemon::run(stop, false)?;
     Ok(())
 }

@@ -322,6 +322,9 @@ const MIGRATIONS: &[&str] = &[
         c       INTEGER NOT NULL,
         PRIMARY KEY (ts, disk)
     ) WITHOUT ROWID;",
+    // Komu program nainstalovaný „jen pro mě“ patří (SID). Dokud jeho
+    // majitel není přihlášený, sken ho nevidí, ale odinstalovaný není.
+    "ALTER TABLE app ADD COLUMN ucet TEXT;",
 ];
 
 /// Aplikuje všechny dosud neaplikované migrace. Bezpečné volat při

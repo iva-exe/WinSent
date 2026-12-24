@@ -51,6 +51,7 @@ import { radkyAta, stavDisku, typDisku } from './smart.js';
 //     nese celou IP adresu (93.243.107.34.bc.googleusercontent.com).
 //   · složky uživatele mimo AppData, cíle mazání, jména projektů.
 //   · e-maily, hesla a tokeny v příkazech.
+//   · jména zařízení, která mohl dát majitel, a názvy svazků.
 
 const RE_IPV4 = /\b(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\b/g;
 // IPv6 jen v podobách, které čas ani nic jiného nenapodobí: plných osm
@@ -85,7 +86,7 @@ const RE_SID_ENTRA = /\bS-1-12-1-\d+-\d+-\d+-\d+\b/g;
 // textu, který sem chodí, prakticky neděje.
 // Slovo verze musí začínat jako slovo: „conversion" ani „konverze"
 // verzi neohlašují a IP za nimi se maskovat musí.
-const RE_PRED_VERZI = /(?<!\p{L})(?:verz\p{L}*|version|ver\.)(?:\s+\p{L}+)?["']?\s*[:=]?\s*["']?$|\b(?:jdk|jre)-?$/iu;
+const RE_PRED_VERZI = /(?<!\p{L})(?:verz\p{L}*|version|ver\.)(?:\s+\p{L}+)?["']?\s*[:=]?\s*["']?$|\b(?:jdk|jre)-?$|\.(?:exe|dll)<\/Data>\s*<Data>$|version\s*\nSig\[\d+\]\.Value=$|0x[0-9a-f]{16}\s+\d+\s+$/iu;
 // Oddělovač může být obojí. Registr obsahuje, co do něj instalátor
 // zapsal, a Windows si poradí s `C:/Users/Jméno` stejně jako
 // s `C:\Users\Jméno` — jenže maska hlídající jen zpětné lomítko takový
@@ -110,11 +111,38 @@ const RE_PROFILE =
 const NEPROFILY = ['all users', 'default user', 'default', 'public', 'desktop.ini'];
 
 // Jména profilových složek z tohohle stroje, malými písmeny. Plní je
-// reportText ze seznamu účtů — jinak nejde poznat, kde jméno s mezerou
+// nastavMasku ze seznamu účtů — jinak nejde poznat, kde jméno s mezerou
 // končí a kde začíná zbytek věty.
 let profilyStroje = [];
-// Poslední průchod (bezJmen) se jmény z tohohle stroje; plní reportText.
+// Poslední průchod (bezJmen) se jmény z tohohle stroje; plní nastavMasku.
 let maska = (t) => t;
+
+/// Předá masce jména účtů (query_users) a počítače (report_ident).
+///
+/// Profilová složka se jmenuje podle přihlašovacího jména, takže tohle
+/// je jediný spolehlivý způsob, jak poznat, kde jméno s mezerou
+/// („Jan Novak") končí. Nejdelší napřed, aby „Jan" nesebral shodu
+/// „Jan Novak". Přidává se i jméno přihlášeného účtu pro případ, že se
+/// seznam účtů nepodařilo načíst.
+export function nastavMasku(users, ident) {
+	const [pocitac, ...dalsi] = ident?.jmena ?? [];
+	profilyStroje = [
+		...(users?.users ?? []).map((u) => u.name),
+		users?.current_user,
+		...(users?.users ?? []).map((u) => u.full_name),
+		...dalsi
+	]
+		.filter((n) => typeof n === 'string' && n.trim())
+		.map((n) => n.trim().toLowerCase())
+		.sort((a, b) => b.length - a.length);
+	const jmena = profilyStroje;
+	maska = (t) => bezJmen(t, jmena, pocitac);
+}
+
+/// Volný text zamaskovaný celý, i se jmény — pro záznam o incidentu.
+export function zamaskuj(v) {
+	return maska(clean(v));
+}
 
 // Nahradí jméno profilové složky, ať už obsahuje mezery, nebo ne.
 //
@@ -192,9 +220,8 @@ function clean(v) {
 	s = s.replace(RE_SID_ENTRA, 'S-1-12-1-<tenant>');
 	s = s.replace(RE_PROFILE, maskProfilovouSlozku);
 	s = s.replace(RE_SLOZKY, (_m, a, b, c) => `${a}${/^onedrive/i.test(b) ? 'OneDrive' : b}${c}…${c}`);
-	s = s.replace(RE_URL_HESLO, '$1<skryto>@');
-	s = s.replace(RE_TAJNE, '$1<skryto>');
-	s = s.replace(RE_TAJNE_PREP, '$1<skryto>');
+	s = s.replace(RE_POCITAC, '$1<počítač>$2');
+	s = skryjTajne(s);
 	return s.replace(/\u0000(\d+)\u0000/g, (_m, i) => hotove[Number(i)]);
 }
 
@@ -202,14 +229,86 @@ function maskList(a) {
 	return (a ?? []).map(maskIp).join(', ');
 }
 
-// Tajemství v příkazech a hlášeních: „--token=…", „"password":"…"",
-// adresa s heslem. Bez oddělovače se bere jen přepínač (--token abc),
-// ať věta o tokenu nepřijde o slovo.
+// Tajemství v příkazech a hlášeních. Tvary jsou tytéž jako v masce
+// můstku pro Clauda (src-tauri/src/mcp/maska.rs) a hlídá je maskcheck;
+// nový tvar patří na obě místa.
+//
+// Celá jména voleb („pass") a kusy slov („db_password").
 const TAJNE =
-	'[\\w-]*(?:token|passw(?:or)?d|passphrase|secret|api[-_]?key|access[-_]?key|auth[-_]?key|license[-_]?key|credential)[\\w-]*';
-const RE_TAJNE = new RegExp(`(${TAJNE}["']?\\s*[=:]\\s*)("[^"]*"|'[^']*'|[^\\s"'&,;}]+)`, 'gi');
-const RE_TAJNE_PREP = new RegExp(`((?:^|\\s)--?${TAJNE}\\s+)("[^"]*"|[^\\s"-][^\\s"]*)`, 'gi');
-const RE_URL_HESLO = /(:\/\/)[^/\s:@]+:[^/\s@]+@/g;
+	'(?:[\\w-]*(?:token|passw(?:or)?d|passphrase|pwd|heslo|secret|api[-_]?key|access[-_]?key|auth[-_]?key|license[-_]?key|credential|connectionstring)[\\w-]*|(?:[\\w-]*[-_])?(?:pass|pw|pin|psk|key))';
+const RE_TAJNE_ROVNA = new RegExp(
+	`((?:^|[^\\p{L}\\p{N}])${TAJNE}(?:\\\\?["']|&quot;)?\\s*[=:]\\s*)(\\\\"[^"]*"|"(?:\\\\.|[^"\\\\])*"|'[^']*'|&quot;.*?&quot;|[^\\s"'&,}]+)`,
+	'giu'
+);
+const RE_TAJNE_PREP = new RegExp(
+	`((?:^|[\\s"'])(?:--?|/)${TAJNE}\\s+)("[^"]*"|'[^']*'|[^\\s"'-]\\S*)`,
+	'giu'
+);
+// Volba v příkazu: heslo sahá až k mezeře, i s čárkou nebo „&".
+const RE_TAJNE_VOLBA = new RegExp(
+	`((?:^|[\\s"'])(?:--?|/)${TAJNE}[=:])("(?:\\\\.|[^"\\\\])*"|'[^']*'|[^\\s"']+)`,
+	'giu'
+);
+// Přihlašovací jméno, případně i s heslem za dvojtečkou.
+const RE_PRIHLASENI =
+	/((?:^|\s)(?:--?(?:proxy-)?user(?:name)?(?:\s+|=)|\/user(?:name)?:|-u\s+))("[^"]*"|'[^']*'|[^\s"'-]\S*)/gi;
+// Krátké „-p heslo" má u jiných programů jiný význam (svchost -p, -p 8080),
+// takže platí jen vedle „-u" nebo u známých nástrojů.
+const RE_S_HESLEM =
+	/(?:^|\s)-u\b|\b(?:mysql\w*|mariadb\w*|sqlcmd|bcp|osql|psexec\w*|7z\w*|rar|winrar|unrar|sshpass|plink|pscp)(?:\.exe)?\b/i;
+const RE_KRATKE_HESLO = /(\s-[pP])(\s+|[=:])?("[^"]*"|'[^']*'|[^\s"'-][^\s"']*)/g;
+const RE_ULOHA_HESLO = /(\s\/r[up](?:\s+|:))("[^"]*"|[^\s"]+)/gi;
+const RE_NET_USE = /(\bnet1?(?:\.exe)?\W{1,3}(?:use|user)\s)[^\n]*/gi;
+const RE_NOSIC = /\b(bearer|basic)\s+[A-Za-z0-9+/._~=-]{8,}/gi;
+const RE_KLICE =
+	/\b(?:gh[pousr]_[A-Za-z0-9]{16,}|github_pat_\w{16,}|glpat-[\w-]{16,}|(?:sk|rk|pk)_(?:live|test)_\w{8,}|sk-[\w-]{16,}|A[KS]IA[0-9A-Z]{12,}|AIza[\w-]{20,}|npm_[A-Za-z0-9]{20,}|hf_[A-Za-z0-9]{20,}|pypi-[\w-]{20,}|xox[abprs]-[\w-]{10,}|eyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*)/g;
+const RE_DLOUHY_KLIC = /[A-Za-z0-9+/=_]{40,}/g;
+const RE_URL_HESLO = /(:\/\/)[^/\s@"']+@/g;
+const RE_POCITAC = /(<Computer>)[^<]*(<\/Computer>)/gi;
+
+function skryjTajne(v) {
+	let s = v.replace(RE_URL_HESLO, '$1<skryto>@');
+	s = s.replace(RE_NET_USE, '$1<skryto>');
+	s = s.replace(RE_KLICE, '<skryto>');
+	s = s.replace(RE_NOSIC, '$1 <skryto>');
+	s = s.replace(RE_TAJNE_VOLBA, '$1<skryto>');
+	// „OsInfo[0].Key=vermaj" v hlášení o pádu je název položky.
+	s = s.replace(RE_TAJNE_ROVNA, (m, klic, _hodnota, od, cely) =>
+		/^\.key/i.test(klic) && cely[od - 1] === ']' ? m : `${klic}<skryto>`
+	);
+	s = s.replace(RE_TAJNE_PREP, '$1<skryto>');
+	s = kratkaHesla(s);
+	s = s.replace(RE_PRIHLASENI, '$1<skryto>');
+	return s.replace(RE_DLOUHY_KLIC, nahodnyKlic);
+}
+
+function kratkaHesla(v) {
+	return v
+		.replace(RE_ULOHA_HESLO, '$1<skryto>')
+		.split('\n')
+		.map((radek) => {
+			const m = RE_S_HESLEM.exec(radek);
+			if (!m) return radek;
+			// „-u" může stát i až za heslem; nástroj je vždycky před ním.
+			const od = m[0].trimStart().startsWith('-') ? 0 : m.index;
+			return (
+				radek.slice(0, od) +
+				radek.slice(od).replace(RE_KRATKE_HESLO, (cele, volba, mezera, heslo) => {
+					// Samotné číslo je port.
+					const cislo = mezera != null && !mezera.trim() && /^\d+$/.test(heslo);
+					const kratke = mezera == null && heslo.length < 3;
+					return cislo || kratke ? cele : `${volba}${mezera ?? ''}<skryto>`;
+				})
+			);
+		})
+		.join('\n');
+}
+
+/// Dlouhý shluk velkých, malých písmen a číslic bývá klíč.
+function nahodnyKlic(t) {
+	const ma = (re) => (t.match(re)?.length ?? 0) >= 3;
+	return ma(/[A-Z]/g) && ma(/[a-z]/g) && ma(/\d/g) ? '<skryto>' : t;
+}
 const RE_MAIL = /[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[A-Za-z]{2,}\b/g;
 
 // Složky uživatele (Plocha, Dokumenty…) mimo AppData a tečkové složky
@@ -227,6 +326,34 @@ function kratkaCesta(v) {
 		const pripona = /\.[A-Za-z0-9]{1,8}$/.exec(zbytek)?.[0] ?? '';
 		return `${disk}…${pripona ? '\\*' + pripona : ''}`;
 	});
+}
+
+// Třídy, kde jméno zařízení dává ovladač nebo výrobce. U ostatních
+// (sluchátka, telefony, tiskárny) ho může dát majitel — „AirPods – Jana" —
+// a zůstane jen druh. Tentýž výčet má mcp/nastroje.rs.
+const TRIDY_VYROBCE = new Set(
+	(
+		'battery biometric cdrom computer diskdrive display extension firmware hdc hidclass ' +
+		'keyboard media monitor mouse net ports processor scsiadapter securitydevices ' +
+		'smartcardreader softwarecomponent system usb usbdevice volume volumesnapshot'
+	).split(' ')
+);
+// Spárovaná zařízení Bluetooth mají jméno od majitele v každé třídě.
+const bluetooth = (id) => /BTH|BLUETOOTH/i.test(id ?? '');
+
+/// Pro seznam zařízení nebo ovladačů vrátí `skryt(x)` a `jmeno(x, text)`.
+export function jmenaZarizeni(seznam) {
+	const sam = (x) =>
+		bluetooth(x.hardware_id) ||
+		bluetooth(x.group_key) ||
+		!TRIDY_VYROBCE.has((x.class ?? '').toLowerCase());
+	// Jméno skupiny může pocházet z kteréhokoliv jejího člena.
+	const skupiny = new Set(seznam.filter((x) => x.group_key && sam(x)).map((x) => x.group_key));
+	const skryt = (x) => sam(x) || skupiny.has(x.group_key);
+	return {
+		skryt,
+		jmeno: (x, text) => (skryt(x) ? `(${x.class_desc || x.class || 'zařízení'})` : (text ?? ''))
+	};
 }
 
 /// Server → hlavní doména („cache.google.com" → „google.com").
@@ -323,7 +450,7 @@ function gb(b) {
 
 /// Maskuje se dřív, než se ořízne: z useknutého „<hello@balena." ani
 /// z půlky jména už závěrečný průchod nic nepozná.
-function pad(s, n) {
+export function pad(s, n) {
 	let t = String(s ?? '');
 	if (t.length > n) t = maska(t);
 	return t.padEnd(n).slice(0, n);
@@ -609,22 +736,8 @@ const TOP = [
 ];
 
 export function reportText(d) {
-	// Jména účtů se maskovači předají dřív, než začne cokoli psát.
-	// Profilová složka se jmenuje podle přihlašovacího jména, takže
-	// tohle je jediný spolehlivý způsob, jak poznat, kde jméno
-	// s mezerou („Jan Novak") končí. Nejdelší napřed, aby „Jan" nesebral
-	// shodu „Jan Novak". Přidává se i jméno přihlášeného účtu pro případ,
-	// že se seznam účtů nepodařilo načíst.
-	profilyStroje = [
-		...(d.users?.users ?? []).map((u) => u.name),
-		d.users?.current_user,
-		...(d.users?.users ?? []).map((u) => u.full_name)
-	]
-		.filter((n) => typeof n === 'string' && n.trim())
-		.map((n) => n.trim().toLowerCase())
-		.sort((a, b) => b.length - a.length);
-	const [pocitac, ...dalsi] = d.ident?.jmena ?? [];
-	maska = (t) => bezJmen(t, [...profilyStroje, ...dalsi], pocitac);
+	// Dřív, než začne cokoli psát.
+	nastavMasku(d.users, d.ident);
 
 	const L = [];
 	const H = (t) => {
@@ -701,6 +814,7 @@ export function reportText(d) {
 	L.push('  · jména        účty a počítač → <uživatel>, <počítač>');
 	L.push('  · servery      jen hlavní doména (cache.google.com → google.com)');
 	L.push('  · tajemství    e-maily, hesla a tokeny v příkazech → <skryto>');
+	L.push('  · zařízení     u Bluetooth, tiskáren apod. jen druh; svazky bez názvů');
 	L.push('');
 	L.push('V záznamu naopak ZŮSTÁVAJÍ: jména nainstalovaných a běžících programů,');
 	L.push('kdy počítač běžel a domény, ke kterým jsou právě otevřená spojení.');
@@ -837,10 +951,8 @@ export function reportText(d) {
 			// tedy nebyl údaj, jen šum přes celou sekci.
 			const teplota =
 				c.celsius != null ? `teplota ${Math.round(c.celsius)} °C (zdroj ${c.temp_source}), ` : '';
-			// c.throttling je jen „takt teď pod 95 % maxima", bez ohledu
-			// na zátěž — v klidu je to běžné úsporné řízení. Záznam z toho
-			// dřív psal „omezení: ANO" a čtenář i model radili čistit
-			// chlazení. O brzdění rozhoduje d.system.thermal_throttle
+			// c.throttling je takt pod 95 % maxima při zátěži nad 50 %.
+			// Teplo to samo neznamená (napájení, baterie). O brzdění rozhoduje d.system.thermal_throttle
 			// (takt pod 70 % maxima při zátěži nad 50 %), stejný příznak,
 			// se kterým počítají incidenty.
 			const brzdeni = d.system?.thermal_throttle
@@ -882,16 +994,19 @@ export function reportText(d) {
 			);
 		}
 		S('Svazky');
-		L.push('  písm. název                fs      volno / celkem');
+		L.push('  písm.  fs      volno / celkem');
 		for (const v of h.volumes ?? []) {
 			L.push(
-				`  ${pad(v.letter + ':', 6)} ${pad(v.label || '(bez názvu)', 20)} ${pad(v.fs, 7)} ${gb(v.free_bytes)} / ${gb(v.total_bytes)}`
+				`  ${pad(v.letter + ':', 6)} ${pad(v.fs, 7)} ${gb(v.free_bytes)} / ${gb(v.total_bytes)}`
 			);
 		}
 		const bad = (h.devices ?? []).filter((x) => x.problem_code);
 		S(`Zařízení (${(h.devices ?? []).length}, z toho s problémem ${bad.length})`);
+		const zar = jmenaZarizeni(h.devices ?? []);
 		for (const x of bad) {
-			L.push(`  PROBLÉM ${x.problem_code}  ${x.name}  [${x.class}]  ${x.hardware_id ?? ''}`);
+			L.push(
+				`  PROBLÉM ${x.problem_code}  ${zar.jmeno(x, x.name)}  [${x.class}]  ${zar.skryt(x) ? '' : (x.hardware_id ?? '')}`
+			);
 		}
 		L.push('');
 		// Sto padesát bezproblémových zařízení po dvou řádcích tvořilo
@@ -912,7 +1027,7 @@ export function reportText(d) {
 			L.push(`  ${pad(k, 34)} ${String(items.length).padStart(3)}`);
 			for (const x of named) {
 				L.push(
-					`      ${pad(x.group_name || x.name, 42)} ${pad(x.manufacturer, 22)} ${pad(x.driver_version, 18)} ${x.driver_date ?? ''}`
+					`      ${pad(zar.jmeno(x, x.group_name || x.name), 42)} ${pad(x.manufacturer, 22)} ${pad(x.driver_version, 18)} ${x.driver_date ?? ''}`
 				);
 			}
 		}
@@ -935,7 +1050,7 @@ export function reportText(d) {
 		for (const v of d.volumes.volumes ?? []) {
 			const used = v.total_bytes ? ((v.total_bytes - v.free_bytes) / v.total_bytes) * 100 : 0;
 			L.push(
-				`  ${pad(v.letter + ':', 5)} ${pad(v.label || '(bez názvu)', 22)} ${pad(v.fs, 7)} obsazeno ${used.toFixed(1)} %  volno ${gb(v.free_bytes)} z ${gb(v.total_bytes)}  fyzický disk ${v.disk_index ?? '—'}`
+				`  ${pad(v.letter + ':', 5)} ${pad(v.fs, 7)} obsazeno ${used.toFixed(1)} %  volno ${gb(v.free_bytes)} z ${gb(v.total_bytes)}  fyzický disk ${v.disk_index ?? '—'}`
 			);
 		}
 		L.push('');
@@ -947,11 +1062,12 @@ export function reportText(d) {
 	// ── Ovladače ──
 	if (d.drivers?.drivers?.length) {
 		const list = d.drivers.drivers;
+		const zar = jmenaZarizeni(list);
 		H(`OVLADAČE (${list.length})`);
 		L.push('  zařízení                                 dodavatel                  verze              datum');
 		for (const x of list) {
 			L.push(
-				`  ${pad(x.device, 40)} ${pad(x.provider, 26)} ${pad(x.version, 18)} ${pad(x.date, 12)}${x.third_party ? ' [od výrobce]' : ''}${x.problem_code ? `  PROBLÉM ${x.problem_code}` : ''}`
+				`  ${pad(zar.jmeno(x, x.device), 40)} ${pad(x.provider, 26)} ${pad(x.version, 18)} ${pad(x.date, 12)}${x.third_party ? ' [od výrobce]' : ''}${x.problem_code ? `  PROBLÉM ${x.problem_code}` : ''}`
 			);
 		}
 	}
@@ -1438,7 +1554,7 @@ export function reportText(d) {
 	// ── Incidenty ──
 	H('INCIDENTY');
 	if (d.incidents?.length) {
-		L.push(`Vlastní záznamy hlídače (${d.incidents.length}):`);
+		L.push(`Záznamy Winsentu (${d.incidents.length}):`);
 		for (const i of d.incidents) {
 			L.push(`  ${ts(i.ts)}  ${pad(i.kind, 12)} viník: ${i.culprit ?? '—'}`);
 			// U pádu se čte hlavně kód, a ten byl v surovém JSONu jen
@@ -1451,7 +1567,7 @@ export function reportText(d) {
 			if (i.detail) L.push(`      ${clean(i.detail)}`);
 		}
 	} else {
-		L.push('Vlastní záznamy hlídače: žádné.');
+		L.push('Záznamy Winsentu: žádné.');
 	}
 	if (d.crashes?.length) {
 		L.push('');

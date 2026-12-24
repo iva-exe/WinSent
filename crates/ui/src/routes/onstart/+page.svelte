@@ -24,6 +24,7 @@
 	import SystemBadge from '$lib/SystemBadge.svelte';
 	import { prefs } from '$lib/prefs.svelte.js';
 	import AppIcon from '$lib/AppIcon.svelte';
+	import { dialog } from '$lib/dialog.js';
 	import { cestaZPrikazu, plnaCesta } from '$lib/ikonyzaloha.js';
 
 	/// Kolik položek se v kartě ukáže před rozkliknutím (karty tak mají
@@ -41,8 +42,16 @@
 	let filter = $state('');
 	let segment = $state('all'); // all | on | off
 	let loadError = $state('');
+	let nacteno = $state(false);
 	let busy = $state(new Set());
 	let toast = $state(null);
+	let toastCas = null;
+	// Nová hláška běží celou dobu; časovač předchozí ji nesmí zhasnout.
+	function ukazToast(kind, text) {
+		clearTimeout(toastCas);
+		toast = { kind, text };
+		toastCas = setTimeout(() => (toast = null), 4000);
+	}
 
 	// Ikony aplikací (sdílená cache služby, klíč = identity_key).
 	let iconUrls = $state({});
@@ -76,7 +85,8 @@
 					bezIkony[key] = true;
 				}
 			} catch {
-				/* služba mimo */
+				// Služba mimo: při dalším načtení se zkusí znovu.
+				iconState.delete(key);
 			}
 		}
 		iconRunning = false;
@@ -220,6 +230,8 @@
 	}
 
 	async function load() {
+		// Skryté okno se neptá; po zobrazení se načte hned.
+		if (document.hidden) return;
 		try {
 			const fresh = bezDuplicit(await invoke('query_startup'));
 			loadError = '';
@@ -227,11 +239,12 @@
 			if (sig !== lastSig) {
 				lastSig = sig;
 				items = fresh;
-				queueIcons(new Set(fresh.map((i) => i.identity_key).filter(Boolean)));
 			}
+			queueIcons(new Set(fresh.map((i) => i.identity_key).filter(Boolean)));
 		} catch (e) {
 			loadError = String(e);
 		}
+		nacteno = true;
 	}
 
 	// Kontextové menu startovací položky.
@@ -316,31 +329,28 @@
 			if (r.verdict === 'allow' && r.outcome === 'ok') {
 				items = items.map((i) => (i.id === item.id ? { ...i, enabled: want } : i));
 				lastSig = podpis(items);
-				toast = {
-					kind: 'ok',
-					text: `${item.name}: ${want ? 'zapnuto' : 'vypnuto'}`
-				};
+				ukazToast('ok', `${item.name}: ${want ? 'zapnuto' : 'vypnuto'}`);
 			} else {
-				toast = {
-					kind: 'deny',
-					text: r.deny_reason ?? `${item.name}: přepnutí se nepovedlo`
-				};
+				ukazToast('deny', r.deny_reason ?? `${item.name}: přepnutí se nepovedlo`);
 				load();
 			}
 		} catch (e) {
-			toast = { kind: 'deny', text: String(e) };
+			ukazToast('deny', String(e));
 		}
 		const b = new Set(busy);
 		b.delete(item.id);
 		busy = b;
-		setTimeout(() => (toast = null), 4000);
 	}
-
 
 	onMount(() => {
 		load();
 		const t = setInterval(load, 30000);
-		return () => clearInterval(t);
+		document.addEventListener('visibilitychange', load);
+		return () => {
+			clearInterval(t);
+			clearTimeout(toastCas);
+			document.removeEventListener('visibilitychange', load);
+		};
 	});
 </script>
 
@@ -373,8 +383,16 @@
 
 	<!-- Potvrzení vypnutí položky s varováním ze služby. -->
 	{#if potvrdit}
-		<div class="dlg-backdrop" role="presentation" onclick={() => (potvrdit = null)} onkeydown={() => {}}>
-			<div class="dlg" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+		<div class="dlg-backdrop" role="presentation" onclick={() => (potvrdit = null)}>
+			<!-- svelte-ignore a11y_click_events_have_key_events -->
+			<div
+				class="dlg"
+				role="dialog"
+				tabindex="-1"
+				aria-label="Vypnout po spuštění"
+				use:dialog={() => (potvrdit = null)}
+				onclick={(e) => e.stopPropagation()}
+			>
 				<h2>Vypnout {potvrdit.name} po spuštění?</h2>
 				<p class="d-warn"><TriangleAlert size={15} /> {potvrdit.caution}</p>
 				<p class="d-note">Vypnutí nic nemaže — položku tady kdykoli zase zapneš.</p>
@@ -387,7 +405,14 @@
 	{/if}
 
 	{#if loadError}
-		<p class="empty">{loadError}</p>
+		<p class="stav-chyba">Nelze načíst položky po spuštění: {loadError}</p>
+	{/if}
+	{#if !nacteno}
+		<p class="stav-prazdno">Načítám…</p>
+	{:else if !groups.length}
+		{#if !loadError}
+			<p class="stav-prazdno">{filter.trim() ? 'Nic neodpovídá hledání.' : 'Nic tu není.'}</p>
+		{/if}
 	{:else}
 		<div class="groups">
 			{#each groups as g (g.label)}
@@ -515,66 +540,8 @@
 		height: 100%;
 		min-height: 0;
 	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-	}
-	.seg {
-		display: flex;
-		gap: 2px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 2px;
-		background: var(--surface);
-	}
-	.seg button {
-		background: none;
-		border: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
-		padding: 4px 10px;
-		border-radius: 3px;
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.seg button i {
-		font-style: normal;
-		font-family: var(--font-mono);
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-	}
-	.seg button.active {
-		background: var(--surface-hover);
-		color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--border-strong);
-	}
 	.filter {
 		margin-left: auto;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 5px 9px;
-		color: var(--text-dim);
-		background: var(--surface);
-	}
-	.filter input {
-		background: none;
-		border: none;
-		outline: none;
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-md);
-		width: 170px;
 	}
 	.audit-btn {
 		background: var(--surface);
@@ -586,7 +553,6 @@
 		display: grid;
 		place-items: center;
 	}
-	.audit-btn.active,
 	.audit-btn:hover {
 		color: var(--text);
 		border-color: var(--border-strong);
@@ -614,56 +580,6 @@
 		background: var(--surface);
 		padding: 12px 14px;
 	}
-	.audit h3 {
-		display: flex;
-		align-items: center;
-		gap: 7px;
-		font-size: var(--fs-md);
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		color: var(--text-dim);
-		margin: 0 0 8px;
-		font-weight: 500;
-	}
-	.audit ul {
-		list-style: none;
-		margin: 0;
-		padding: 0;
-		max-height: 26vh;
-		overflow-y: auto;
-	}
-	.audit li {
-		display: grid;
-		grid-template-columns: 150px 110px 1fr auto;
-		gap: 10px;
-		align-items: baseline;
-		font-size: var(--fs-md);
-		padding: 4px 0;
-		border-bottom: 1px dashed var(--border);
-	}
-	.a-ts {
-		font-size: var(--fs-xs);
-		color: var(--text-faint);
-	}
-	.a-target {
-		font-size: var(--fs-xs);
-		color: var(--text-dim);
-		overflow: hidden;
-		text-overflow: ellipsis;
-		white-space: nowrap;
-	}
-	.a-verdict {
-		color: var(--ok);
-		font-size: var(--fs-sm);
-	}
-	.a-verdict.deny {
-		color: var(--danger);
-	}
-	.a-reason {
-		grid-column: 3 / -1;
-		font-size: var(--fs-xs);
-		color: var(--text-faint);
-	}
 
 	.groups {
 		display: grid;
@@ -678,17 +594,6 @@
 		align-items: center;
 		gap: 9px;
 		margin-bottom: 8px;
-	}
-	.app-icon {
-		width: 20px;
-		height: 20px;
-		border-radius: 3px;
-		flex: none;
-	}
-	.app-icon.ph {
-		background: var(--surface-hover);
-		border: 1px dashed var(--border);
-		display: inline-block;
 	}
 	.g-name {
 		font-size: 0.95rem;
@@ -895,14 +800,14 @@
 	.dlg-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(8, 9, 11, 0.62);
+		background: var(--backdrop);
 		display: grid;
 		place-items: center;
 		z-index: 40;
 	}
 	.dlg {
 		width: min(520px, 92vw);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-lg);
 		padding: 20px 22px;
@@ -927,7 +832,7 @@
 	}
 	.d-note {
 		font-size: var(--fs-md);
-		color: var(--text-faint);
+		color: var(--text-dim);
 		margin: 0 0 14px;
 	}
 	.d-actions {
@@ -963,13 +868,5 @@
 	}
 	.mono {
 		font-family: var(--font-mono);
-	}
-	.dim {
-		color: var(--text-faint);
-		font-size: var(--fs-md);
-	}
-	.empty {
-		color: var(--text-faint);
-		padding: 16px;
 	}
 </style>

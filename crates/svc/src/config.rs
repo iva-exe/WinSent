@@ -43,7 +43,7 @@ pub enum Error {
 /// SQLite nemá spolehlivé zamykání a které zmizí s výpadkem sítě,
 /// a tvar `\\?\` / `\\.\` obchází běžné zpracování cest. `is_fixed`
 /// je oddělené kvůli testům — skutečnou odpověď dává GetDriveTypeW.
-fn validate_db_dir(d: &str, is_fixed: impl Fn(char) -> bool) -> Result<PathBuf, String> {
+pub fn validate_db_dir(d: &str, is_fixed: impl Fn(char) -> bool) -> Result<PathBuf, String> {
     use std::path::{Component, Prefix};
     let p = PathBuf::from(d);
     let mut comps = p.components();
@@ -82,7 +82,7 @@ fn validate_db_dir(d: &str, is_fixed: impl Fn(char) -> bool) -> Result<PathBuf, 
 }
 
 /// Je svazek s tímto písmenem místní pevný disk (DRIVE_FIXED)?
-fn is_fixed_drive(letter: char) -> bool {
+pub fn is_fixed_drive(letter: char) -> bool {
     win_sys::volumes::volumes()
         .iter()
         .any(|v| v.letter.eq_ignore_ascii_case(&letter) && v.fixed)
@@ -101,21 +101,27 @@ retention_interval_s = 60
 
 /// Zapíše do configu nové umístění databáze.
 ///
-/// Prázdný `dir` znamená návrat na výchozí místo. Ověří se, že se do
+/// Prázdný `dir` znamená návrat na výchozí místo. `ted` je složka, kde
+/// databáze leží teď. Nové umístění dostane zamčenou podsložku Winsent
+/// (viz `uloziste`); vrací se cesta, která se opravdu uložila. Ověří se, že se do
 /// adresáře dá opravdu zapsat — přání, které by při startu služby
 /// selhalo, nemá smysl ukládat: uživatel by se o problému dozvěděl až
 /// z logu, a to nikdo nečte.
 ///
 /// Soubor se přepisuje celý ze současné podoby configu, protože ostatní
 /// hodnoty musí zůstat. Hot-reload watcher si změnu přečte sám.
-pub fn set_db_dir(cfg_path: &Path, dir: &str) -> Result<(), Error> {
-    let d = dir.trim();
+pub fn set_db_dir(cfg_path: &Path, dir: &str, ted: &Path) -> Result<String, Error> {
+    let mut d = dir.trim().to_string();
     if !d.is_empty() {
-        let p = validate_db_dir(d, is_fixed_drive).map_err(Error::Rejected)?;
-        std::fs::create_dir_all(&p).map_err(|source| Error::Io {
-            path: p.clone(),
-            source,
-        })?;
+        let vychozi = store::data_dir().map_err(|e| Error::Rejected(e.to_string()))?;
+        let p = crate::uloziste::cilova_slozka(&d, ted, &vychozi, &is_fixed_drive)
+            .map_err(Error::Rejected)?;
+        if !crate::uloziste::stejna(&p, ted) && !crate::uloziste::stejna(&p, &vychozi) {
+            crate::uloziste::priprav_slozku(&p).map_err(|source| Error::Io {
+                path: p.clone(),
+                source,
+            })?;
+        }
         // Zápis nanečisto: práva na adresář se z metadat spolehlivě
         // nepoznají, jediné jisté ověření je zkusit to.
         let zkouska = p.join(".winsent-zkouska");
@@ -124,9 +130,10 @@ pub fn set_db_dir(cfg_path: &Path, dir: &str) -> Result<(), Error> {
             source,
         })?;
         let _ = std::fs::remove_file(&zkouska);
+        d = p.to_string_lossy().into_owned();
     }
     let mut cfg = load(cfg_path)?;
-    cfg.db_dir = d.to_string();
+    cfg.db_dir = d;
     let text = format!(
         "\
 # syswatch — konfigurace nástroje. Změny se projeví za běhu (hot-reload).
@@ -148,7 +155,8 @@ db_dir = {}
     std::fs::write(cfg_path, text).map_err(|source| Error::Io {
         path: cfg_path.to_path_buf(),
         source,
-    })
+    })?;
+    Ok(cfg.db_dir)
 }
 
 /// Řetězec do TOML. Cesty na Windows nesou zpětná lomítka, takže se

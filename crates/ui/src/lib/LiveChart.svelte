@@ -19,8 +19,18 @@
 	import uPlot from 'uplot';
 	import 'uplot/dist/uPlot.min.css';
 	import { onMount, untrack } from 'svelte';
-	import { TERMO, ZATEZ, GRADIENT_ZATEZE, barvaTermo, fmtObjem } from '$lib/barvy.js';
+	import { TERMO, ZATEZ, GRADIENT_ZATEZE, barvaTermo, fmtBps, fmtObjem } from '$lib/barvy.js';
 	import { Osa } from '$lib/osa.svelte.js';
+
+	// Popisky časové osy po česku, uPlot má jinak americké „12/24/26 3:59pm".
+	// Sloupce: krok, běžný popisek, dodatek při změně roku/měsíce/dne/hodiny/minuty/vteřiny, režim.
+	const CASY = [
+		[31536000, '{YYYY}', null, null, null, null, null, null, 1],
+		[2419200, '{M}/{YYYY}', null, null, null, null, null, null, 1],
+		[86400, '{D}. {M}.', '\n{YYYY}', null, null, null, null, null, 1],
+		[60, '{H}:{mm}', '\n{D}. {M}.', null, '\n{D}. {M}.', null, null, null, 1],
+		[0.001, ':{ss}', '\n{D}. {M}. {H}:{mm}', null, '\n{D}. {M}. {H}:{mm}', null, '\n{H}:{mm}', null, 1]
+	];
 
 	let {
 		ts = [],
@@ -137,13 +147,6 @@
 		return g;
 	}
 	const gradient = (uu, alpha) => (isTemp ? termoGradient(uu, alpha) : loadGradient(uu, alpha));
-
-	function fmtBps(v) {
-		if (v == null) return '—';
-		const mb = v / (1024 * 1024);
-		if (mb >= 1) return `${mb.toFixed(1)} MB/s`;
-		return `${(v / 1024).toFixed(0)} kB/s`;
-	}
 
 	const lastTs = () => ted ?? (ts.length ? ts[ts.length - 1] : null);
 
@@ -336,6 +339,22 @@
 		return lo;
 	}
 
+	// Teploty disků se měří po půl minutě, díra je až delší pauza.
+	const maxKrok = () => (isTemp ? 90 : 30);
+
+	// Kde se neměřilo, tam křivka není: spojnice by tvrdila hodnoty,
+	// které nikdo nenaměřil (celou noc 50 °C u vypnutého počítače).
+	function preruseni(uu, _si, i0, i1, nullove) {
+		const mezera = maxKrok();
+		const xs = uu.data[0];
+		const out = [...nullove];
+		for (let i = i0; i < i1; i++) {
+			if (xs[i + 1] - xs[i] <= mezera) continue;
+			out.push([Math.round(uu.valToPos(xs[i], 'x', true)), Math.round(uu.valToPos(xs[i + 1], 'x', true))]);
+		}
+		return out.sort((a, b) => a[0] - b[0]);
+	}
+
 	function drawGaps(uu) {
 		const ctx = uu.ctx;
 		const { left, top, width, height } = uu.bbox;
@@ -343,8 +362,7 @@
 		const xMin = uu.scales.x.min;
 		const xMax = uu.scales.x.max;
 		const gaps = [];
-		// Teploty disků se měří po půl minutě, díra je až delší pauza.
-		const mezera = isTemp ? 90 : 30;
+		const mezera = maxKrok();
 		if (sloupce) {
 			// Řada sloupců vynechává úseky bez provozu, to díra není.
 			if (mereno_od != null && mereno_od > xMin) gaps.push([xMin, mereno_od]);
@@ -606,9 +624,10 @@
 						width: 1.6,
 						stroke: netDown,
 						fill: rgba(hexToRgb(netDown), 0.06),
+						gaps: preruseni,
 						points: tecky
 					},
-					{ width: 1.6, stroke: netUp, fill: rgba(hexToRgb(netUp), 0.06), points: tecky }
+					{ width: 1.6, stroke: netUp, fill: rgba(hexToRgb(netUp), 0.06), gaps: preruseni, points: tecky }
 				]
 			: [
 					{},
@@ -616,6 +635,7 @@
 						width: 1.8,
 						stroke: (uu) => gradient(uu, 1),
 						fill: (uu) => gradient(uu, isTemp ? 0.22 : 0.07),
+						gaps: preruseni,
 						points: tecky
 					}
 				];
@@ -658,7 +678,8 @@
 						stroke: faint,
 						font: '10px "Fira Mono", monospace',
 						ticks: { show: false },
-						grid: { show: false }
+						grid: { show: false },
+						values: CASY
 					},
 					{
 						stroke: faint,
@@ -668,7 +689,7 @@
 						space: vSade ? 22 : 30,
 						ticks: { show: false },
 						grid: { stroke: grid, width: 1, dash: [2, 4] },
-						values: (_u, vals) => vals.map((v) => (sloupce ? fmtObjem(v) : isNet ? fmtBps(v) : `${v} ${isTemp ? '°C' : '%'}`))
+						values: (_u, vals) => vals.map((v) => (sloupce ? fmtObjem(v) : isNet ? fmtBps(v) : `${String(v).replace('.', ',')} ${isTemp ? '°C' : '%'}`))
 					}
 				],
 				series,

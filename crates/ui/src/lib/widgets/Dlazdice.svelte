@@ -59,6 +59,8 @@
 	let nenacteno = $derived(
 		(widget.hlavni ?? widget.sady ?? []).some((k) => chyby[k] && data[k] == null)
 	);
+	// Než dorazí první data, dlaždice nesmí nic tvrdit („0 nainstalováno").
+	let ceka = $derived((widget.hlavni ?? widget.sady ?? []).some((k) => data[k] == null));
 
 	// ── přesouvání ───────────────────────────────────────────────────
 	let zacatek = null;
@@ -158,17 +160,27 @@
 	style:grid-row="span {polozka.h}"
 	onpointerdown={stiskl}
 >
-	{#if edit || !widget.holy}
+	{#snippet nadpis()}
+		<span class="nazev">{widget.nazev}</span>
+		{#if chyba && !nenacteno}
+			<span class="neaktualni" title={chyba}>neaktuální</span>
+		{/if}
+	{/snippet}
+	{#if !edit && !widget.holy && widget.href}
+		<!-- Celá hlavička vede do sekce, ze které dlaždice pochází. -->
+		<a class="hl" href={widget.odkaz} title="Otevřít {widget.sekce}">
+			<widget.ikona size={14} />
+			{@render nadpis()}
+			<span class="skok"><ArrowUpRight size={14} /></span>
+		</a>
+	{:else if edit || !widget.holy}
 		<header class="hl">
 			{#if edit}
 				<span class="uchop" title="Přetažením přesuneš"><GripVertical size={14} /></span>
 			{:else}
 				<widget.ikona size={14} />
 			{/if}
-			<span class="nazev">{widget.nazev}</span>
-			{#if chyba && !nenacteno}
-				<span class="neaktualni" title={chyba}>neaktuální</span>
-			{/if}
+			{@render nadpis()}
 			{#if edit}
 				<span class="rozmer w-mono" class:vidno={meniVysku}>{polozka.w}×{polozka.h}</span>
 				<span class="sirky bez-tahu" title="Šířka dlaždice">
@@ -186,12 +198,6 @@
 				<button class="ovl zrus" title="Odebrat z přehledu" onclick={() => odeber(polozka.klic)}>
 					<X size={14} />
 				</button>
-			{:else if widget.href}
-				<!-- Odkaz do sekce, ze které dlaždice pochází. Šipka se
-				     ukáže až při najetí, ať hlavička nešumí. -->
-				<a class="skok" href={widget.href} title="Otevřít {widget.sekce}">
-					<ArrowUpRight size={14} />
-				</a>
 			{/if}
 		</header>
 	{/if}
@@ -199,6 +205,8 @@
 	<div class="telo" class:zastarale={chyba && !nenacteno}>
 		{#if nenacteno}
 			<span class="w-empty" title={chyba}>Data se nepodařilo načíst.</span>
+		{:else if ceka}
+			<span class="w-empty">Načítám…</span>
 		{:else}
 			{@render children()}
 		{/if}
@@ -268,6 +276,10 @@
 		text-transform: uppercase;
 		letter-spacing: 0.06em;
 		margin-bottom: 8px;
+		text-decoration: none;
+	}
+	a.hl:hover {
+		color: var(--text);
 	}
 	.nazev {
 		flex: 1;
@@ -359,10 +371,11 @@
 		opacity: 0;
 		transition: opacity 0.12s ease;
 	}
-	.dl:hover .skok {
+	.dl:hover .skok,
+	a.hl:focus-visible .skok {
 		opacity: 1;
 	}
-	.skok:hover {
+	a.hl:hover .skok {
 		color: var(--text);
 	}
 	.telo {

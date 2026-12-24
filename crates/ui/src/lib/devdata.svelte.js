@@ -504,22 +504,8 @@ export async function nacistSystemove(force = false) {
 
 // ───────────────────────────── formát ─────────────────────────────
 
-export function pocet(n, jeden, dva, pet) {
-	return `${n} ${n === 1 ? jeden : n >= 2 && n <= 4 ? dva : pet}`;
-}
-
-export function fmtVelikost(b) {
-	if (b == null) return '—';
-	if (b < 1024) return `${b} B`;
-	const j = ['kB', 'MB', 'GB', 'TB'];
-	let v = b / 1024;
-	let i = 0;
-	while (v >= 1024 && i < j.length - 1) {
-		v /= 1024;
-		i++;
-	}
-	return `${v.toLocaleString('cs-CZ', { maximumFractionDigits: v < 10 ? 1 : 0 })} ${j[i]}`;
-}
+export { pocet } from '$lib/widgets/pomoc.js';
+export { fmtSoubor as fmtVelikost } from '$lib/barvy.js';
 
 /// „před 3 dny" — git historie se čte relativně, přesné datum je v title.
 export function fmtPred(ts) {

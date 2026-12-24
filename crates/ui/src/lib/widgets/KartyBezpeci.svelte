@@ -13,7 +13,8 @@
 	import { ikony, bezIkony, chciIkonu } from './ikony.svelte.js';
 	import { cestaZPrikazu, plnaCesta } from '$lib/ikonyzaloha.js';
 	import { ochranaRadky } from '$lib/protection.js';
-	import { skryte, jeSkryty, klicIncidentu } from '$lib/hidden.svelte.js';
+	import { jeSkryty, klicIncidentu } from '$lib/hidden.svelte.js';
+	import { nazevZasahu } from '$lib/zasahy.js';
 	import { pred, doba, pocet } from './pomoc.js';
 
 	// Rozměry přicházejí v jednotkách mřížky: šířka ve sloupcích,
@@ -107,14 +108,15 @@
 	let startSouhrn = $derived.by(() => {
 		const rows = data.startup ?? [];
 		// Antivirus služba zamyká jako `system` (vypíná se v jeho vlastním
-		// nastavení), ale Windows to není — do „nepatří Windows" patří.
+		// nastavení), ale Windows to není — počítá se mezi programy.
 		// Pozná se jen podle důvodu ze služby, stejně jako v On start.
 		const bezpecnostni = (r) => (r.system_reason ?? '').startsWith('bezpečnostní software');
+		const zapnute = rows.filter((r) => r.enabled);
+		const moje = zapnute.filter((r) => !r.system || bezpecnostni(r));
 		return {
-			vse: rows.length,
-			zapnute: rows.filter((r) => r.enabled).length,
-			moje: rows.filter((r) => !r.system || bezpecnostni(r)).length,
-			sluzby: rows.filter((r) => r.source === 'service').length
+			zapnute: zapnute.length,
+			moje: moje.length,
+			sluzby: moje.filter((r) => r.source === 'service').length
 		};
 	});
 	let prepinam = $state('');
@@ -245,8 +247,7 @@
 		<span class="w-mid">Nic nového.</span>
 		<span class="w-sub">skryté incidenty: {skryto}</span>
 	{:else}
-		<span class="w-mid">Žádný incident.</span>
-		<span class="w-sub">systém jede čistě</span>
+		<span class="w-mid">Winsent žádný nezachytil.</span>
 	{/if}
 {:else if typ === 'incidenty30'}
 	<span class="w-big" style:color={zaMesicCelkem ? 'var(--warn)' : 'var(--text)'}>{zaMesicCelkem}</span>
@@ -291,11 +292,11 @@
 	</ul>
 	{#if chyba}<span class="w-sub" style:color="var(--danger)">{chyba}</span>{/if}
 {:else if typ === 'startpocet'}
-	<span class="w-big">{startSouhrn.zapnute}</span>
-	<span class="w-sub">položek startuje s Windows</span>
+	<span class="w-big">{startSouhrn.moje}</span>
 	<span class="w-sub">
-		z toho {startSouhrn.moje} nepatří Windows{#if siroka} · {startSouhrn.sluzby} služeb{/if}
+		startuje s Windows{#if siroka && startSouhrn.sluzby}, z toho {pocet(startSouhrn.sluzby, 'služba', 'služby', 'služeb')}{/if}
 	</span>
+	<span class="w-sub">i se součástmi Windows {startSouhrn.zapnute}</span>
 {:else if typ === 'ucty'}
 	{#if ucty}
 		<span class="w-big">{ucty.users.length}</span>
@@ -322,7 +323,7 @@
 					class="tec"
 					style:background={a.verdict === 'deny' ? 'var(--danger)' : 'var(--ok)'}
 				></span>
-				<span class="w-name" title={a.target}>{a.action}{#if a.target} · {a.target}{/if}</span>
+				<span class="w-name" title={a.target}>{nazevZasahu(a.action)}{#if a.target} · {a.target}{/if}</span>
 				<span class="w-sub">{pred(a.ts)}</span>
 			</li>
 		{/each}

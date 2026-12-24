@@ -17,6 +17,7 @@
 	import { posuvne } from '$lib/posuvne.js';
 	import { rozbal } from '$lib/rozbal.js';
 	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { obnovuj } from '$lib/obnova.js';
 	import { fmtObjem } from '$lib/barvy.js';
 	import { naInternetu, tecek } from '$lib/mapa.js';
 	import { DRUHY, SKUPINY, jmenoZarizeni, okraj, pred, rozdilCitace, rozmisti, skupina, spoj, tesnost } from '$lib/lan.js';
@@ -27,6 +28,8 @@
 	let ted = $state(now());
 	let prehled = $state.raw(null);
 	let chyba = $state('');
+	// Zvlášť: úspěšná obnova smí smazat jen vlastní chybu.
+	let chybaAkce = $state('');
 	// Síť vybraná uživatelem; null = ta, přes kterou jde internet.
 	let chci = $state(null);
 	let vybrane = $state(null);
@@ -48,8 +51,11 @@
 	const zkuseno = new Set();
 	async function nactiPrehled() {
 		if (document.hidden) return;
+		const c = chci;
 		try {
-			const p = await invoke('lan_prehled', { sit: chci });
+			const p = await invoke('lan_prehled', { sit: c });
+			// Mezitím vybraná jiná síť; tahle odpověď patří té předchozí.
+			if (c !== chci) return;
 			prehled = p;
 			ted = now();
 			chyba = '';
@@ -67,24 +73,24 @@
 				if (s.kategorie >= 1 && !(p.hledano_ts && ted - p.hledano_ts < 900)) hledej(true);
 			}
 		} catch (e) {
-			chyba = String(e);
+			if (c === chci) chyba = String(e);
 		}
 	}
 	async function hledej(sama = false) {
 		if (!prehled?.vybrana) return;
+		chybaAkce = '';
 		try {
 			await invoke('lan_prohledat', { sit: prehled.vybrana, sama });
 			await nactiPrehled();
 		} catch (e) {
-			chyba = String(e);
+			chybaAkce = String(e);
 		}
 	}
 	const hleda = $derived(!!prehled?.hleda);
 	$effect(() => {
 		chci;
-		const t = setInterval(nactiPrehled, hleda ? 1000 : 4000);
-		untrack(nactiPrehled);
-		return () => clearInterval(t);
+		const ms = hleda ? 1000 : 4000;
+		return untrack(() => obnovuj(nactiPrehled, ms));
 	});
 
 	// ── provoz ──
@@ -140,9 +146,7 @@
 				/* služba mimo — graf ukáže aspoň zařízení */
 			}
 		};
-		cti();
-		const t = setInterval(cti, 2000);
-		return () => clearInterval(t);
+		return obnovuj(cti, 2000);
 	});
 
 	// Rychlosti podle zařízení; `ven` je internet, `vse` celý počítač.
@@ -422,7 +426,7 @@
 			hledat: [z.model, z.vyrobce],
 			items: [
 				z.stranka && z.online
-					? { label: 'Otevřít stránku zařízení', icon: 'web', run: () => invoke('lan_otevrit', { ip: z.ip }).catch((err) => (chyba = String(err))) }
+					? { label: 'Otevřít stránku zařízení', icon: 'web', run: () => invoke('lan_otevrit', { ip: z.ip }) }
 					: null,
 				oddelovac,
 				akceKopirovat(z.ip, 'Kopírovat IP adresu'),
@@ -473,7 +477,7 @@
 {/snippet}
 
 {#if prehled && !sit}
-	<p class="prazdno">{chyba || 'Tenhle počítač teď v žádné místní síti není.'}</p>
+	<p class={chyba ? 'stav-chyba' : 'stav-prazdno'}>{chyba || 'Tenhle počítač teď v žádné místní síti není.'}</p>
 {:else}
 	<div class="lan">
 		<!-- svelte-ignore a11y_no_static_element_interactions -->
@@ -622,10 +626,10 @@
 				{#if sit.kategorie === 0}
 					<p class="varuj"><TriangleAlert size={13} /> Windows mají tuhle síť za veřejnou, proto se sama neprohledává.</p>
 				{/if}
-				{#if chyba}<p class="chyba">{chyba}</p>{/if}
+				{#if chyba || chybaAkce}<p class="chyba">{chybaAkce || chyba}</p>{/if}
 				<div class="seg" use:posuvne>
-					<button class:on={!rizika} aria-pressed={!rizika} onclick={() => (rizika = false)}>Zařízení</button>
-					<button class:on={rizika} aria-pressed={rizika} onclick={() => (rizika = true)}>Rizika</button>
+					<button class:active={!rizika} aria-pressed={!rizika} onclick={() => (rizika = false)}>Zařízení</button>
+					<button class:active={rizika} aria-pressed={rizika} onclick={() => (rizika = true)}>Rizika</button>
 				</div>
 				{#if rizika}
 					<div class="telo">
@@ -659,7 +663,7 @@
 					<p class="kdy label-tech">prohledáno {pred(prehled.hledano_ts, ted)}</p>
 				{/if}
 			{:else}
-				<p class="nic">{chyba || 'Načítám…'}</p>
+				<p class={chyba ? 'chyba' : 'nic'}>{chyba || 'Načítám…'}</p>
 			{/if}
 		</aside>
 	</div>
@@ -787,7 +791,7 @@
 		height: 42px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
-		background: #1b1c22;
+		background: var(--raised);
 		transition: border-color 140ms ease;
 	}
 	.uzel.ja .ikona {
@@ -839,7 +843,7 @@
 		padding: 0 5px;
 		border: 1px solid var(--border-strong);
 		border-radius: 999px;
-		background: #1b1c22;
+		background: var(--raised);
 		color: var(--text);
 		font-size: var(--fs-3xs);
 		line-height: 1.4;
@@ -912,7 +916,7 @@
 		padding: 0;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-sm);
-		background: #1b1c22;
+		background: var(--raised);
 		color: var(--text);
 		cursor: pointer;
 	}
@@ -923,28 +927,13 @@
 		color: var(--text-faint);
 		cursor: default;
 	}
+	/* Přes celou šířku panelu. */
 	.seg {
-		display: flex;
-		gap: 2px;
 		margin: 0 14px 10px 0;
-		padding: 2px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
 	}
 	.seg button {
 		flex: 1;
-		padding: 4px 6px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
-		cursor: pointer;
-	}
-	.seg button:hover,
-	.seg button.on {
-		color: var(--text);
+		justify-content: center;
 	}
 	.srovnat,
 	.hledat {
@@ -954,7 +943,7 @@
 		padding: 5px 10px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-sm);
-		background: #1b1c22;
+		background: var(--raised);
 		color: var(--text);
 		font: inherit;
 		font-size: var(--fs-sm);
@@ -998,7 +987,7 @@
 		padding: 3px 6px;
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-sm);
-		background: #1b1c22;
+		background: var(--raised);
 		color: var(--text);
 		font: inherit;
 	}
@@ -1078,8 +1067,7 @@
 	.chyba {
 		color: var(--danger);
 	}
-	.nic,
-	.prazdno {
+	.nic {
 		color: var(--text-dim);
 	}
 	.kdy {

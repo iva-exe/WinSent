@@ -3,8 +3,8 @@
 	// Dlaždice ze sekcí Network a Connection.
 	//
 	// Zásada ze SPEC 12.2 platí i tady: ukazuje se KAM a KOLIK, nikdy
-	// CO. A adresy se nikam neposílají — ani do vyhledávače: je v nich
-	// vidět, kam se uživatel připojuje.
+	// CO. Do vyhledávače se adresy neposílají: je v nich vidět, kam se
+	// uživatel připojuje.
 	import { invoke } from '@tauri-apps/api/core';
 	import { goto } from '$app/navigation';
 	import AppIcon from '$lib/AppIcon.svelte';
@@ -15,7 +15,7 @@
 	import { bps, pocet } from './pomoc.js';
 	// Signál na stupnici stránky Connection (dřív tu 70/40 proti tamním
 	// 60/35, takže 65 % bylo jednou zelené a jednou oranžové).
-	import { barvaBunky, barvaSignalu } from '$lib/barvy.js';
+	import { barvaBunky, barvaSignalu, fmtLinka } from '$lib/barvy.js';
 
 	// Rozměry přicházejí v jednotkách mřížky: šířka ve sloupcích,
 	// výška v řádcích (řádek je nízký, viz registr.js). Obsah se podle
@@ -151,7 +151,7 @@
 		<button class="w-seg" class:on={!jenVenku} onclick={() => (jenVenku = false)}>Všechny</button>
 	</div>
 	<ul class="w-list scroll">
-		{#each porty as p (p.key)}
+		{#each porty as p, i (p.key + '#' + i)}
 			<li class="w-row">
 				<span class="w-name">{p.app}</span>
 				<span class="w-mono w-dim">{p.port}</span>
@@ -168,11 +168,13 @@
 		<span class="w-mid">{hlavni.description || hlavni.name}</span>
 		<span class="w-sub">
 			{hlavni.kind === 'wifi' ? 'WiFi' : hlavni.kind === 'ethernet' ? 'kabel' : hlavni.kind}
-			{#if hlavni.link_mbps}· {hlavni.link_mbps >= 1000 ? `${(hlavni.link_mbps / 1000).toFixed(0)} Gb/s` : `${hlavni.link_mbps} Mb/s`}{/if}
+			{#if hlavni.link_mbps}· {fmtLinka(hlavni.link_mbps)}{/if}
 			{#if hlavni.dhcp}· DHCP{/if}
 		</span>
 		{#if velka && adaptery.length > 1}
-			<span class="w-sub">a další {adaptery.length - 1} připojené karty</span>
+			<span class="w-sub">
+				a {pocet(adaptery.length - 1, 'další připojená karta', 'další připojené karty', 'dalších připojených karet')}
+			</span>
 		{/if}
 		<button class="w-akce" onclick={nastaveniSite}>Nastavení sítě ve Windows</button>
 	{:else}
@@ -194,7 +196,7 @@
 {:else if typ === 'signal'}
 	{#if wifi}
 		<span class="w-big" style:color={barvaSignalu(wifi.signal_pct)}>{wifi.signal_pct} %</span>
-		<span class="w-sub">{wifi.ssid}{#if wifi.secured}· zabezpečená{/if}</span>
+		<span class="w-sub">{wifi.ssid}{#if wifi.secured}{' · zabezpečená'}{/if}</span>
 	{:else if conn?.wifi_present}
 		<span class="w-empty">WiFi není připojená.</span>
 	{:else}

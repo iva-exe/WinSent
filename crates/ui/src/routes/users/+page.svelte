@@ -4,7 +4,9 @@
 	// Windows samy a dělají to líp.
 	import { onMount } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { obnovuj } from '$lib/obnova.js';
+	import { pocet } from '$lib/widgets/pomoc.js';
+	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
 		ShieldCheck,
 		User,
@@ -25,15 +27,12 @@
 			loadError = null;
 		} catch (e) {
 			loadError = String(e);
+			return false;
 		}
 	}
 
-	onMount(() => {
-		load();
-		// Účty se mění zřídka; služba je navíc drží minutu v cache.
-		const t = setInterval(load, 60000);
-		return () => clearInterval(t);
-	});
+	// Účty se mění zřídka; služba je navíc drží minutu v cache.
+	onMount(() => obnovuj(load, 60000));
 
 	// Správci nahoru — to je otázka, kvůli které sem člověk jde.
 	// Vypnuté účty dolů: existují, ale nikoho k ničemu nepustí.
@@ -71,7 +70,7 @@
 	// Kontextové menu účtu.
 	//
 	// Jméno účtu se NEVYHLEDÁVÁ — je to osobní údaj a ve vyhledávači
-	// nemá co dělat. „Co to je?" se proto ptá na typ účtu, ne na to,
+	// nemá co dělat. „Hledat na webu" se proto ptá na typ účtu, ne na to,
 	// jak se ten člověk jmenuje.
 	function menuUcet(e, u) {
 		const typ = u.microsoft ? 'účet Microsoft ve Windows' : 'místní účet ve Windows';
@@ -92,7 +91,7 @@
 				u.password_not_required
 					? {
 							label: 'Proč je „heslo nevyžadováno" problém?',
-							icon: 'search',
+							icon: 'web',
 							run: () =>
 								invoke('search_web', {
 									query: 'Windows účet bez hesla PASSWD_NOTREQD riziko'
@@ -131,9 +130,8 @@
 <div class="page">
 	<header class="head">
 		<h1>Users</h1>
-		<span class="label-tech">
-			{users.length}
-			{users.length === 1 ? 'účet' : users.length > 1 && users.length < 5 ? 'účty' : 'účtů'} · {admins} se správcovskými právy
+		<span class="sub">
+			{pocet(users.length, 'účet', 'účty', 'účtů')} · {admins} se správcovskými právy
 		</span>
 		{#if report?.current_user}
 			<span class="me label-tech">přihlášen: {report.current_user}</span>
@@ -141,7 +139,7 @@
 	</header>
 
 	{#if loadError}
-		<p class="empty">Nelze načíst účty: {loadError}</p>
+		<p class="stav-chyba">Nelze načíst účty: {loadError}</p>
 	{:else if report}
 		<div class="body">
 			<h2 class="sect">
@@ -239,7 +237,7 @@
 			</p>
 		</div>
 	{:else}
-		<p class="empty">Načítám účty…</p>
+		<p class="stav-prazdno">Načítám účty…</p>
 	{/if}
 </div>
 
@@ -250,16 +248,6 @@
 		gap: 10px;
 		height: 100%;
 		min-height: 0;
-	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.2rem;
-		font-weight: 600;
-		margin: 0;
 	}
 	.me {
 		margin-left: auto;
@@ -416,9 +404,5 @@
 		font-size: var(--fs-sm);
 		line-height: 1.55;
 		color: var(--text-faint);
-	}
-	.empty {
-		color: var(--text-faint);
-		font-size: var(--fs-lg);
 	}
 </style>

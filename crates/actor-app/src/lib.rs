@@ -17,14 +17,16 @@
 //! uživatelem; služba akci jen validuje a auditje.
 
 use core_types::action::{Action, PlanStep};
+use validate::Uklid;
 
 /// Fáze 1 — PLÁN: co se spustí a co bude následovat. Nic nemění.
-pub fn plan(action: &Action) -> Vec<PlanStep> {
+/// `sid` = účet klienta; programy jiných účtů se nehledají.
+pub fn plan(action: &Action, sid: Option<&str>) -> Vec<PlanStep> {
     let Action::UninstallApp { identity_key } = action else {
         return Vec::new();
     };
     let name = identity_key.strip_prefix("app:").unwrap_or(identity_key);
-    let cmd = validate::uninstall_command(name);
+    let cmd = validate::uninstall_command(name, sid);
     let mut steps = vec![PlanStep {
         description: match &cmd {
             Some(c) => format!("spustit oficiální odinstalátor: {c}"),
@@ -46,12 +48,12 @@ pub fn plan(action: &Action) -> Vec<PlanStep> {
 
 /// Fáze 4 — OVĚŘENÍ: aplikace už v registru není. Čte se ZNOVU;
 /// nikdy se netvářit, že odinstalace proběhla.
-pub fn verify(action: &Action) -> bool {
+pub fn verify(action: &Action, sid: Option<&str>) -> bool {
     let Action::UninstallApp { identity_key } = action else {
         return false;
     };
     let name = identity_key.strip_prefix("app:").unwrap_or(identity_key);
-    validate::uninstall_command(name).is_none()
+    validate::uninstall_command(name, sid).is_none()
 }
 
 /// Předává odinstalační příkaz práci jinému programu?
@@ -92,6 +94,7 @@ pub fn leftovers(paths: &[String]) -> Vec<String> {
             // Celý disk ani společná složka nejsou zbytek po programu.
             !p.starts_with("HK")
                 && !win_sys::fspath::spolecna_slozka(p)
+                && win_sys::fspath::je_mistni_cesta(p)
                 && std::path::Path::new(p).exists()
         })
         .cloned()
@@ -108,7 +111,7 @@ mod tests {
         let a = Action::UninstallApp {
             identity_key: "app:neexistujici aplikace xyz".into(),
         };
-        let steps = plan(&a);
+        let steps = plan(&a, None);
         assert_eq!(steps.len(), 3);
         assert!(steps[2].description.contains("zbylo"));
     }
@@ -152,17 +155,17 @@ mod tests {
         let a = Action::UninstallApp {
             identity_key: "app:rozhodne neexistujici aplikace 12345".into(),
         };
-        assert!(verify(&a));
+        assert!(verify(&a, None));
     }
 }
 
 /// Plán úklidu záznamu po programu, který na disku není (v10).
-pub fn purge_plan(action: &Action) -> Vec<PlanStep> {
+pub fn purge_plan(action: &Action, sid: Option<&str>) -> Vec<PlanStep> {
     let Action::PurgeGhost { identity_key } = action else {
         return Vec::new();
     };
     let name = identity_key.strip_prefix("app:").unwrap_or(identity_key);
-    let Some(g) = validate::ghost_entry(name) else {
+    let Some(g) = validate::ghost_entry(name, sid) else {
         return vec![PlanStep {
             description: "záznam v registru se nepodařilo najít".into(),
             reversible: true,
@@ -172,17 +175,25 @@ pub fn purge_plan(action: &Action) -> Vec<PlanStep> {
         description: format!("smazat záznam v registru: {}", g.key),
         reversible: false,
     }];
-    for d in &g.dirs {
-        steps.push(match validate::dir_state(d) {
-            validate::DirState::Missing => PlanStep {
+    match validate::uklid_slozek(&g) {
+        Ok(slozky) => steps.extend(slozky.into_iter().map(|u| match u {
+            Uklid::Neni(d) => PlanStep {
                 description: format!("složka {d} na disku není — nic k mazání"),
                 reversible: true,
             },
-            _ => PlanStep {
+            Uklid::Smazat(d) => PlanStep {
                 description: format!("odstranit prázdnou složku {d}"),
                 reversible: false,
             },
-        });
+            Uklid::Nechat(d) => PlanStep {
+                description: format!("prázdná složka {d} zůstane — leží mimo tvůj profil"),
+                reversible: true,
+            },
+        })),
+        Err(why) => steps.push(PlanStep {
+            description: why,
+            reversible: true,
+        }),
     }
     steps.push(PlanStep {
         description: "nic, v čem ještě něco je, se nemaže — vrstva to ověřuje znovu".into(),
@@ -209,12 +220,12 @@ fn smaz_prazdnou(dir: &std::path::Path) -> std::io::Result<()> {
 /// a prázdnost už někdo ověřil — přesto se prázdnost testuje ještě
 /// jednou těsně před smazáním: mezi verdiktem a zápisem může uběhnout
 /// čas a soubor se v té složce mohl objevit.
-pub fn purge_execute(action: &Action) -> (bool, String) {
+pub fn purge_execute(action: &Action, sid: Option<&str>) -> (bool, String) {
     let Action::PurgeGhost { identity_key } = action else {
         return (false, "špatný typ akce".into());
     };
     let name = identity_key.strip_prefix("app:").unwrap_or(identity_key);
-    let Some(g) = validate::ghost_entry(name) else {
+    let Some(g) = validate::ghost_entry(name, sid) else {
         return (false, "záznam v registru už neexistuje".into());
     };
 
@@ -222,14 +233,22 @@ pub fn purge_execute(action: &Action) -> (bool, String) {
     // Nejdřív složky: kdyby smazání selhalo, záznam v registru zůstane
     // a uživatel to zkusí znovu. Opačné pořadí by nechalo osiřelé
     // složky bez jediné stopy, odkud byly.
-    for d in &g.dirs {
-        match validate::dir_state(d) {
-            validate::DirState::Missing => {}
-            validate::DirState::Empty => match smaz_prazdnou(std::path::Path::new(d)) {
-                Ok(()) => done.push(format!("složka {d}")),
-                Err(e) => return (false, format!("složku {d} nejde odstranit: {e}")),
-            },
-            _ => return (false, format!("ve složce {d} něco je — nemažu")),
+    // Rozhoduje tatáž funkce jako ve validaci, znovu a čerstvě; maže se
+    // jen kanonická cesta, kterou vrátila.
+    let slozky = match validate::uklid_slozek(&g) {
+        Ok(s) => s,
+        Err(why) => return (false, why),
+    };
+    for u in slozky {
+        let Uklid::Smazat(d) = u else { continue };
+        let p = std::path::Path::new(&d);
+        // Dvě složky v záznamu můžou být jedna v druhé.
+        if !p.exists() {
+            continue;
+        }
+        match smaz_prazdnou(p) {
+            Ok(()) => done.push(format!("složka {d}")),
+            Err(e) => return (false, format!("složku {d} nejde odstranit: {e}")),
         }
     }
     if let Err(e) = win_sys::registry::delete_key_tree(g.root, &g.key) {
@@ -240,10 +259,10 @@ pub fn purge_execute(action: &Action) -> (bool, String) {
 }
 
 /// Ověření: záznam v registru je pryč. Čte se ZNOVU.
-pub fn purge_verify(action: &Action) -> bool {
+pub fn purge_verify(action: &Action, sid: Option<&str>) -> bool {
     let Action::PurgeGhost { identity_key } = action else {
         return false;
     };
     let name = identity_key.strip_prefix("app:").unwrap_or(identity_key);
-    validate::ghost_entry(name).is_none()
+    validate::ghost_entry(name, sid).is_none()
 }

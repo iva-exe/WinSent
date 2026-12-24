@@ -258,7 +258,7 @@ pub fn run(state: Shared, action: Action, autostart: bool, autoclose: bool) {
         let hwnd = CreateWindowExW(
             Default::default(),
             class,
-            w!("Winsent — instalace"),
+            w!("Winsent"),
             WS_POPUP | WS_VISIBLE,
             (sw - W) / 2,
             (sh - H) / 2,

@@ -119,7 +119,7 @@
 					<span class="w-bar">
 						<span class="w-fill" style:width="{p}%" style:background={barvaZaplneni(p)}></span>
 					</span>
-					<span class="w-mono w-dim">{velikost(v.free_bytes)} volných</span>
+					<span class="w-mono w-dim volno">{velikost(v.free_bytes)} volných</span>
 				</button>
 			</li>
 		{/each}
@@ -209,6 +209,11 @@
 {/if}
 
 <style>
+	/* Stejně široký sloupec, ať pruhy začínají i končí pod sebou. */
+	.volno {
+		min-width: 15ch;
+		text-align: right;
+	}
 	.pis {
 		flex: none;
 		width: 20px;

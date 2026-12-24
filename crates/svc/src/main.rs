@@ -11,7 +11,9 @@ mod daemon;
 mod incidents;
 mod integrity;
 mod prehled;
+mod profily;
 mod service;
+mod uloziste;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();

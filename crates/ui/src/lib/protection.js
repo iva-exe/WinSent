@@ -22,6 +22,8 @@ function fmtDay(t) {
 
 /// Řádky: { icon, name, state, detail, tone } — tón je 'ok' | 'warn' | 'dim'.
 /// 'dim' znamená „nezjištěno nebo se to sem nehodí", ne „v pořádku".
+/// Navíc smí mít `hlida` (běžící antivirus), `stranka` (kde se to ve
+/// Windows napraví, jméno pro open_settings_page) a `kde` (totéž slovy).
 export function ochranaRadky(report) {
 		if (!report) return [];
 		const p = report.protection;
@@ -49,7 +51,9 @@ export function ochranaRadky(report) {
 					name,
 					state: enabled ? 'běží' : 'vypnutý',
 					detail: (enabled ? (fresh ? 'aktuální definice' : 'zastaralé definice') : '') + extra,
-					tone: enabled && fresh ? 'ok' : 'warn'
+					tone: enabled && fresh ? 'ok' : 'warn',
+					hlida: enabled,
+					stranka: 'windowsdefender'
 				});
 			}
 		} else {
@@ -58,7 +62,8 @@ export function ochranaRadky(report) {
 				name: 'Antivirus',
 				state: 'nenalezen',
 				detail: 'Windows žádný nehlásí',
-				tone: 'warn'
+				tone: 'warn',
+				stranka: 'windowsdefender'
 			});
 		}
 		// Dva současně běžící antiviry si navzájem berou soubory pod
@@ -71,7 +76,8 @@ export function ochranaRadky(report) {
 				name: 'Dva antiviry naráz',
 				state: `${active.length} současně`,
 				detail: `${active.join(' + ')} — oba hlídají soubory v reálném čase`,
-				tone: 'warn'
+				tone: 'warn',
+				stranka: 'windowsdefender'
 			});
 		}
 		// Zbytek po odinstalovaném antiviru: ne poplach, ale vysvětlení,
@@ -111,7 +117,8 @@ export function ochranaRadky(report) {
 						? 'zapnutý'
 						: `zapnutý (${fwOn.join(', ')})`,
 			detail: fw.map(([n, v]) => `${n}: ${v == null ? '—' : v ? 'ano' : 'ne'}`).join(' · '),
-			tone: fwOff.length ? 'warn' : fwVse ? 'ok' : 'dim'
+			tone: fwOff.length ? 'warn' : fwVse ? 'ok' : 'dim',
+			stranka: 'windowsdefender'
 		});
 
 		// Secure Boot: None = legacy BIOS, kde neexistuje.
@@ -123,7 +130,8 @@ export function ochranaRadky(report) {
 				p.secure_boot == null
 					? 'počítač startuje ve starším režimu BIOS, který Secure Boot nemá'
 					: '',
-			tone: p.secure_boot == null ? 'dim' : p.secure_boot ? 'ok' : 'warn'
+			tone: p.secure_boot == null ? 'dim' : p.secure_boot ? 'ok' : 'warn',
+			kde: 'Zapíná se v nastavení BIOSu.'
 		});
 
 		// TPM. Prázdná verze specifikace = čip ve stromu zařízení je,
@@ -151,7 +159,8 @@ export function ochranaRadky(report) {
 					? 'výzvy jsou potlačené — správce se nikdy neptá'
 					: 'výzva při změnách vyžadujících správce'
 				: 'programy mohou měnit systém bez ptaní',
-			tone: p.uac_enabled && p.uac_admin_prompt !== 0 ? 'ok' : 'warn'
+			tone: p.uac_enabled && p.uac_admin_prompt !== 0 ? 'ok' : 'warn',
+			kde: 'Nastavuje se v Ovládacích panelech → Uživatelské účty.'
 		});
 
 		// Šifrování disků.
@@ -197,7 +206,8 @@ export function ochranaRadky(report) {
 				]
 					.filter(Boolean)
 					.join(' · '),
-				tone: svcOff ? 'warn' : days != null && days > 30 ? 'warn' : days == null ? 'dim' : 'ok'
+				tone: svcOff ? 'warn' : days != null && days > 30 ? 'warn' : days == null ? 'dim' : 'ok',
+				stranka: 'windowsupdate'
 			});
 		}
 		return rows;

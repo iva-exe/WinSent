@@ -21,7 +21,8 @@
 		Package,
 		Cpu,
 		HardDrive,
-		ChartLine
+		ChartLine,
+		EyeOff
 	} from 'lucide-svelte';
 
 	// Jméno ikony → komponenta. Sekce posílají jen jméno, aby si
@@ -42,7 +43,8 @@
 		app: Package,
 		cpu: Cpu,
 		disk: HardDrive,
-		graf: ChartLine
+		graf: ChartLine,
+		oko: EyeOff
 	};
 
 	let el = $state(null);
@@ -89,11 +91,16 @@
 		try {
 			await polozka.run?.();
 		} catch (e) {
-			// Selhání akce nesmí zůstat bez odezvy, ale menu už je pryč —
-			// sekce si výsledek hlásí sama, tady zbývá jen konzole.
 			console.error('akce z kontextového menu selhala:', e);
+			chyba = `${polozka.label}: ${e?.message ?? e}`;
+			clearTimeout(casovac);
+			casovac = setTimeout(() => (chyba = ''), 5000);
 		}
 	}
+
+	let chyba = $state('');
+	let casovac = null;
+	$effect(() => () => clearTimeout(casovac));
 </script>
 
 {#if itemMenu.open}
@@ -150,6 +157,9 @@
 		</ul>
 	</div>
 {/if}
+{#if chyba}
+	<div class="toast" role="alert">{chyba}</div>
+{/if}
 
 <style>
 	.backdrop {
@@ -177,8 +187,8 @@
 		   pak průsvitná varianta:
 		   kdyby `color-mix` cokoli odmítlo, zůstane aspoň neprůhledné
 		   pozadí místo skla, přes které je vidět všechno. */
-		background: #1c1d24;
-		background: color-mix(in srgb, #1c1d24 88%, transparent);
+		background: var(--raised);
+		background: color-mix(in srgb, var(--raised) 88%, transparent);
 		backdrop-filter: blur(64px) saturate(160%);
 		-webkit-backdrop-filter: blur(64px) saturate(160%);
 		box-shadow:
@@ -266,6 +276,20 @@
 	}
 	.mi-label {
 		flex: none;
+	}
+	.toast {
+		position: fixed;
+		bottom: 18px;
+		left: 50%;
+		transform: translateX(-50%);
+		z-index: 902;
+		max-width: 80vw;
+		padding: 9px 16px;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		background: var(--panel-solid);
+		color: var(--danger);
+		font-size: var(--fs-lg);
 	}
 	/* Co se vlastně vyhledá — ať uživatel neklikne naslepo. */
 	.mi-hint {

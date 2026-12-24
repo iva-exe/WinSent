@@ -31,7 +31,7 @@
 </script>
 
 {#if systemove.chyba}
-	<p class="empty">Systémové knihovny nejde zjistit: {systemove.chyba}</p>
+	<p class="stav-chyba">Systémové knihovny nejde zjistit: {systemove.chyba}</p>
 {:else}
 	<div class="cols">
 		<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>

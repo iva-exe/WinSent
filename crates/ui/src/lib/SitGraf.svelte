@@ -40,7 +40,7 @@
 		const k = klic;
 		const now = Math.floor(Date.now() / 1000);
 		const r = await invoke('query_net_history', { identityKey: k, from: odkdy, to: now });
-		if (k !== klic) return;
+		if (k !== klic) return false;
 		// Odpověď přepíše všechno od svého začátku: poslední kbelík se
 		// ještě plní, takže se jen přidávat nedá.
 		const i = ts.findIndex((t) => t >= odkdy);
@@ -52,6 +52,7 @@
 		tx = [...tx.slice(z, n), ...r.body.map((b) => b[2])];
 		od = r.od || null;
 		ted = now;
+		return true;
 	}
 
 	async function nactiCile() {
@@ -68,12 +69,15 @@
 		}
 	}
 
-	async function obnov(vse = false) {
+	// Dokud jednou neprojde celý den, žádá se znovu celý; ze samých
+	// přírůstků by součet za 24 h byl jen za pár minut.
+	let celyDen = false;
+	async function obnov() {
 		if (document.hidden) return;
 		try {
 			const now = Math.floor(Date.now() / 1000);
 			// Přírůstek sahá minutu zpátky, po delší pauze až k poslednímu načtení.
-			await nacti(vse ? now - DEN : Math.min(now, ted) - 60);
+			if (await nacti(celyDen ? Math.min(now, ted) - 60 : now - DEN)) celyDen = true;
 			await nactiCile();
 			chyba = '';
 		} catch (e) {
@@ -90,7 +94,8 @@
 			vybrano = null;
 			cile = [];
 			nacteno = false;
-			obnov(true);
+			celyDen = false;
+			obnov();
 		});
 	});
 	$effect(() => {

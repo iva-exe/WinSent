@@ -10,6 +10,7 @@
 //! (přehled) a jeden `<id>.txt` na běh. Začátek výpisu se píše průběžně,
 //! takže zůstane i po pádu; konec se drží v paměti a dopíše se na závěr.
 //! Odpovědi poslané do běžícího příkazu se nezapisují — může to být heslo.
+//! Ze samotných příkazů se před zápisem skryjí hesla a tokeny (`tajne`).
 
 use serde::{Deserialize, Serialize};
 use std::collections::{HashSet, VecDeque};
@@ -157,7 +158,7 @@ impl Uloziste {
             druh: p.druh.into(),
             nazev: p.nazev,
             misto: p.misto,
-            prikazy: p.prikazy,
+            prikazy: p.prikazy.iter().map(|x| super::tajne::skryj(x)).collect(),
             kod: None,
             vysledek: "bezi".into(),
             vyznam: None,
@@ -347,7 +348,11 @@ impl Zapis {
             }
             self.chyby.push(s);
         }
-        let r = format!("{}{line}\n", znak(stream, chyba));
+        let r = if stream == "cmd" {
+            format!("{}{}\n", znak(stream, chyba), super::tajne::skryj(line))
+        } else {
+            format!("{}{line}\n", znak(stream, chyba))
+        };
         if self.konec.is_empty() && self.vynechano == 0 && self.zapsano + r.len() <= self.lim.hlava
         {
             self.zapsano += r.len();
@@ -607,6 +612,25 @@ mod tests {
         let t = text_ke_stazeni(r, &v);
         assert!(t.contains("! Installer failed") && t.contains("0x8A150006"), "{t}");
         assert_eq!(jmeno_souboru(r), format!("winsent-git-2-34-1-{id}.txt"));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn tajne_hodnoty_se_na_disk_nedostanou() {
+        let d = slozka("e");
+        let mut u = Uloziste::otevri(d.clone(), LIMITY).unwrap();
+        let prikaz = "npm publish --token Tajne123 --tag beta";
+        let mut p = popis("x");
+        p.prikazy = vec![prikaz.into()];
+        let mut z = u.zacni(p, 1);
+        z.radek("cmd", prikaz, false);
+        let id = z.id;
+        u.dokonci(z, ok());
+        assert_eq!(u.zaznamy[0].prikazy, ["npm publish --token <skryto> --tag beta"]);
+        for s in [d.join("index.json"), soubor(&d, id)] {
+            let t = std::fs::read_to_string(&s).unwrap();
+            assert!(!t.contains("Tajne123") && t.contains("--tag beta"), "{t}");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 

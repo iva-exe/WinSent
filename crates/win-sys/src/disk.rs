@@ -1,6 +1,8 @@
 //! Fyzické disky: kumulativní čítače čtení/zápisu (IOCTL_DISK_PERFORMANCE)
-//! a model disku (IOCTL_STORAGE_QUERY_PROPERTY). Enumerace jednou při
-//! startu (otevřené handly se drží), čítače se čtou 1×/s — levné.
+//! a model disku (IOCTL_STORAGE_QUERY_PROPERTY). Čítače se čtou 1×/s —
+//! levné. U pevných disků se drží otevřený handle; u těch, které jde
+//! za běhu vytáhnout (USB, karty), se otevírá na každé čtení, protože
+//! držený handle by Windows bránil disk bezpečně odebrat.
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
@@ -44,24 +46,28 @@ struct StoragePropertyQuery {
     additional: [u8; 1],
 }
 
-/// Jeden otevřený fyzický disk.
+/// Handle zařízení, který se sám zavře.
+struct Otevreny(HANDLE);
+
+impl Drop for Otevreny {
+    fn drop(&mut self) {
+        // SAFETY: handle jsme otevřeli my.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Jeden fyzický disk.
 pub struct Disk {
     pub index: u32,
     pub model: String,
-    handle: HANDLE,
+    /// `None` = disk jde za běhu odebrat, otevírá se na každé čtení.
+    handle: Option<Otevreny>,
 }
 
 // SAFETY: handle disku se používá výhradně z jednoho sampler vlákna.
 unsafe impl Send for Disk {}
-
-impl Drop for Disk {
-    fn drop(&mut self) {
-        // SAFETY: handle jsme otevřeli my.
-        unsafe {
-            let _ = CloseHandle(self.handle);
-        }
-    }
-}
 
 /// Kumulativní čítače disku. Časy jsou ve 100ns jednotkách — latence
 /// na operaci = Δ(time) / Δ(count); queue_depth je okamžitá hloubka
@@ -77,45 +83,72 @@ pub struct DiskCounters {
     pub queue_depth: u32,
 }
 
-/// Otevře všechny dostupné fyzické disky (PhysicalDrive0–15).
-pub fn open_disks() -> Vec<Disk> {
-    let mut disks = Vec::new();
-    for index in 0..16u32 {
-        let path: Vec<u16> = std::ffi::OsString::from(format!(r"\\.\PhysicalDrive{index}"))
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: standardní otevření zařízení; přístup 0 (jen IOCTL).
-        let handle = unsafe {
-            CreateFileW(
-                PCWSTR(path.as_ptr()),
-                0,
-                FILE_SHARE_READ | FILE_SHARE_WRITE,
-                None,
-                OPEN_EXISTING,
-                FILE_FLAGS_AND_ATTRIBUTES(0),
-                None,
-            )
-        };
-        let Ok(handle) = handle else { continue };
-        let model = model(handle, index);
-        disks.push(Disk {
-            index,
-            model,
-            handle,
-        });
+/// Kolik fyzických disků se zkouší (PhysicalDrive0–15).
+pub const MAX_DISKU: u32 = 16;
+
+fn otevri(index: u32) -> Result<Otevreny, Error> {
+    let path: Vec<u16> = std::ffi::OsString::from(format!(r"\\.\PhysicalDrive{index}"))
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+    // SAFETY: standardní otevření zařízení; přístup 0 (jen IOCTL).
+    unsafe {
+        CreateFileW(
+            PCWSTR(path.as_ptr()),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
     }
-    disks
+    .map(Otevreny)
+    .map_err(|e| Error::Win32 {
+        call: "CreateFileW(PhysicalDrive)",
+        code: e.code().0,
+    })
+}
+
+/// Otevře jeden fyzický disk; None = takový teď není.
+pub fn open_disk(index: u32) -> Option<Disk> {
+    let handle = otevri(index).ok()?;
+    let model = model(handle.0, index);
+    let odebiratelny = sbernice(handle.0).is_none_or(jde_odebrat);
+    Some(Disk {
+        index,
+        model,
+        handle: (!odebiratelny).then_some(handle),
+    })
+}
+
+/// Otevře všechny dostupné fyzické disky.
+pub fn open_disks() -> Vec<Disk> {
+    (0..MAX_DISKU).filter_map(open_disk).collect()
+}
+
+/// Dá se disk na téhle sběrnici (STORAGE_BUS_TYPE) vytáhnout za běhu?
+fn jde_odebrat(sbernice: u32) -> bool {
+    // 1394, USB, SD, MMC.
+    matches!(sbernice, 4 | 7 | 12 | 13)
 }
 
 /// Přečte kumulativní čítače disku.
 pub fn counters(disk: &Disk) -> Result<DiskCounters, Error> {
+    let docasny;
+    let handle = match &disk.handle {
+        Some(h) => h.0,
+        None => {
+            docasny = otevri(disk.index)?;
+            docasny.0
+        }
+    };
     let mut perf = DiskPerformance::default();
     let mut returned = 0u32;
     // SAFETY: výstupní struktura žije po dobu volání; velikost sedí.
     unsafe {
         DeviceIoControl(
-            disk.handle,
+            handle,
             IOCTL_DISK_PERFORMANCE,
             None,
             0,
@@ -155,7 +188,8 @@ fn query_model(handle: HANDLE, index: u32) -> Option<String> {
     query_model_registry(index)
 }
 
-fn query_model_ioctl(handle: HANDLE) -> Option<String> {
+/// STORAGE_DEVICE_DESCRIPTOR disku; řetězce leží za ním na offsetech.
+fn deskriptor(handle: HANDLE) -> Option<[u8; 1024]> {
     let query = StoragePropertyQuery {
         property_id: 0, // StorageDeviceProperty
         query_type: 0,  // PropertyStandardQuery
@@ -176,14 +210,23 @@ fn query_model_ioctl(handle: HANDLE) -> Option<String> {
             None,
         )
     };
-    if ok.is_err() {
-        return None;
-    }
+    ok.is_ok().then_some(buf)
+}
+
+/// Typ sběrnice (BusType na bajtu 28 deskriptoru). None = nezjištěno.
+fn sbernice(handle: HANDLE) -> Option<u32> {
+    let buf = deskriptor(handle)?;
+    Some(u32::from_le_bytes([buf[28], buf[29], buf[30], buf[31]]))
+}
+
+fn query_model_ioctl(handle: HANDLE) -> Option<String> {
+    let buf = deskriptor(handle)?;
     // STORAGE_DEVICE_DESCRIPTOR — skutečné rozložení:
     //   0  Version, 4 Size,
     //   8  DeviceType, 9 DeviceTypeModifier,
     //   10 RemovableMedia, 11 CommandQueueing,   ← čtyři BAJTY, ne offset
-    //   12 VendorIdOffset, 16 ProductIdOffset, 20 ProductRevisionOffset.
+    //   12 VendorIdOffset, 16 ProductIdOffset, 20 ProductRevisionOffset,
+    //   24 SerialNumberOffset, 28 BusType.
     //
     // Čtlo se od 8 a od 12, tedy o čtyři bajty vedle: jako „vendor" se
     // bral shluk příznaků a jako „produkt" vendor. Model disku pak
@@ -264,5 +307,35 @@ fn query_model_registry(index: u32) -> Option<String> {
             .map(|s| s.replace('_', " ").trim().to_string())
             .filter(|s| !s.is_empty());
         model
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Držený handle by u USB disku bránil bezpečnému odebrání.
+    #[test]
+    fn odebiratelne_jen_vnejsi_sbernice() {
+        for usb_1394_sd_mmc in [7, 4, 12, 13] {
+            assert!(jde_odebrat(usb_1394_sd_mmc));
+        }
+        // ATA, RAID, SAS, SATA, NVMe.
+        for vnitrni in [3, 8, 10, 11, 17] {
+            assert!(!jde_odebrat(vnitrni));
+        }
+    }
+
+    // Na jakémkoli stroji: co jde otevřít, to má index v mezích, a disk
+    // čtený přes dočasný handle dá totéž co přes držený.
+    #[test]
+    fn citace_i_bez_drzeneho_handlu() {
+        for mut d in open_disks() {
+            assert!(d.index < MAX_DISKU);
+            let drzeny = counters(&d);
+            d.handle = None;
+            assert_eq!(drzeny.is_ok(), counters(&d).is_ok(), "disk {}", d.index);
+        }
+        assert!(open_disk(4_000_000).is_none());
     }
 }

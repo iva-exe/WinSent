@@ -34,6 +34,7 @@
 	import DevKnihovny from '$lib/DevKnihovny.svelte';
 	import DevSystem from '$lib/DevSystem.svelte';
 	import DevSekce from '$lib/DevSekce.svelte';
+	import { pocet } from '$lib/widgets/pomoc.js';
 	import {
 		ZALOZKY,
 		stranka,
@@ -231,19 +232,10 @@
 		system: null
 	});
 
-	function pocet(n, jeden, dva, pet) {
-		return `${n} ${n === 1 ? jeden : n >= 2 && n <= 4 ? dva : pet}`;
-	}
-
 	/// „winget:Git.Git" → „winget · Git.Git" — správce a jeho id balíčku.
 	function zdroj(s) {
 		const i = s.indexOf(':');
 		return i > 0 ? `${s.slice(0, i)} · ${s.slice(i + 1)}` : s;
-	}
-
-	function fmtCas(ts) {
-		if (!ts) return '—';
-		return new Date(ts * 1000).toLocaleTimeString('cs-CZ', { hour: '2-digit', minute: '2-digit' });
 	}
 
 	/// Stav aktualizace instalace jako štítek: text, třída a vysvětlivka.
@@ -472,11 +464,11 @@
 		<DevSystem />
 	{:else}
 	{#if chybaKontroly}
-		<p class="check-err">Kontrolu aktualizací nejde dokončit: {chybaKontroly}</p>
+		<p class="stav-chyba">Kontrolu aktualizací nejde dokončit: {chybaKontroly}</p>
 	{/if}
 
 	{#if loadError}
-		<p class="empty">Nelze zjistit vývojářské nástroje: {loadError}</p>
+		<p class="stav-chyba">Nelze zjistit vývojářské nástroje: {loadError}</p>
 	{:else}
 		<div class="cols">
 			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
@@ -501,10 +493,10 @@
 					<li class="empty-row label-tech">
 						{#if !dto}
 							hledám nástroje…
-						{:else if rezim !== 'vse' && pocetNastroju}
-							{rezim === 'zastarale' ? 'žádný nástroj nemá novější verzi' : 'žádný nástroj nemá víc instalací na PATH'}
 						{:else if filter.trim() && pocetNastroju}
 							hledání „{filter.trim()}" nic nenašlo
+						{:else if rezim !== 'vse' && pocetNastroju}
+							{rezim === 'zastarale' ? 'žádný nástroj nemá novější verzi' : 'žádný nástroj nemá víc instalací na PATH'}
 						{:else}
 							žádný vývojářský nástroj se nenašel
 						{/if}
@@ -751,43 +743,8 @@
 		height: 100%;
 		min-height: 0;
 	}
-	.head {
-		display: flex;
-		align-items: center;
-		gap: 12px;
-		flex-wrap: wrap;
-	}
-	.head h1 {
-		font-size: 1.15rem;
-		font-weight: 600;
-		letter-spacing: 0.02em;
-	}
-	.sub {
-		color: var(--text-faint);
-		font-size: var(--fs-sm);
-	}
-	.sub-warn {
-		color: var(--warn);
-	}
 	.filter {
 		margin-left: auto;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 4px 8px;
-		color: var(--text-dim);
-		background: var(--surface);
-	}
-	.filter input {
-		background: none;
-		border: none;
-		outline: none;
-		color: var(--text);
-		font: inherit;
-		font-size: var(--fs-md);
-		width: 170px;
 	}
 	.page :global(.refresh),
 	.check-btn {
@@ -832,41 +789,6 @@
 	}
 	.push {
 		margin-left: auto;
-	}
-	.seg {
-		display: flex;
-		gap: 2px;
-		border: 1px solid var(--border);
-		border-radius: var(--radius-sm);
-		padding: 2px;
-		background: var(--surface);
-	}
-	.seg button {
-		background: none;
-		border: none;
-		color: var(--text-dim);
-		font: inherit;
-		font-size: var(--fs-sm);
-		padding: 4px 10px;
-		border-radius: 3px;
-		cursor: pointer;
-		display: flex;
-		align-items: center;
-		gap: 6px;
-	}
-	.seg button:hover {
-		color: var(--text);
-	}
-	.seg button i {
-		font-style: normal;
-		font-family: var(--font-mono);
-		font-size: var(--fs-2xs);
-		color: var(--text-faint);
-	}
-	.seg button.active {
-		background: var(--surface-hover);
-		color: var(--text);
-		box-shadow: inset 0 0 0 1px var(--border-strong);
 	}
 	/* Filtr nad seznamem (sdílí i podstránky). */
 	.page :global(.list-filtr) {
@@ -967,15 +889,10 @@
 	.upd-btn.vse:hover:not(:disabled) {
 		border-color: var(--accent);
 	}
-	.check-err {
-		margin: -6px 0 0;
-		font-size: var(--fs-sm);
-		color: var(--danger);
-	}
 
 	.page :global(.cols) {
 		display: grid;
-		grid-template-columns: minmax(320px, 420px) 1fr;
+		grid-template-columns: clamp(280px, 40%, 420px) minmax(0, 1fr);
 		gap: 14px;
 		min-height: 0;
 		flex: 1;
@@ -1317,10 +1234,5 @@
 		margin: 0;
 		max-width: 38ch;
 		line-height: 1.5;
-	}
-	.page :global(.empty) {
-		color: var(--text-faint);
-		font-size: var(--fs-lg);
-		padding: 18px;
 	}
 </style>

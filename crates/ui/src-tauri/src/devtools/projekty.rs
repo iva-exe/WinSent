@@ -14,7 +14,9 @@
 //! umí potichu přepsat index (obnovení stat údajů) a vzít si na to
 //! zámek, který by vedle běžícího IDE způsobil „index.lock exists“.
 //! `core.fsmonitor=false` — fsmonitor by po `git status` nechal běžet
-//! démona. Z UI přichází jen id projektu (klíč do vlastní cache)
+//! démona. Nastavení repozitáře umí spouštět programy (filtry, lazy
+//! fetch) a složka mohla přijít ze staženého archivu: viz `GIT_ENV`
+//! a `git_stav`. Z UI přichází jen id projektu (klíč do vlastní cache)
 //! a id složky stromu, které vydal tenhle modul; cesty jsou vždy naše.
 
 use super::*;
@@ -541,12 +543,17 @@ fn sestav_koreny(
 
 // ─────────────────────────────── git ───────────────────────────────
 
-/// Proměnné pro každý git: jen čtení, nikdy se na nic neptat.
+/// Proměnné pro každý git: jen čtení, nikdy se na nic neptat a nic
+/// nestahovat — neúplný klon by si chybějící objekty stáhl sám, a to
+/// příkazem z nastavení repozitáře (core.sshCommand, uploadpack).
 const GIT_ENV: &[(&str, &str)] = &[
     ("GIT_OPTIONAL_LOCKS", "0"),
     ("GIT_TERMINAL_PROMPT", "0"),
     ("GCM_INTERACTIVE", "never"),
     ("GIT_PAGER", ""),
+    ("GIT_NO_LAZY_FETCH", "1"),
+    // Totéž pro git starší než 2.44: žádný protokol není povolený.
+    ("GIT_ALLOW_PROTOCOL", "none"),
     ("LC_ALL", "C"),
 ];
 
@@ -560,6 +567,9 @@ fn git_args<'a>(root: &'a str, prikaz: &[&'a str]) -> Vec<&'a str> {
         "core.fsmonitor=false",
         "-c",
         "core.quotepath=false",
+        // S neplatnou složkou .git by git vzal za repozitář samotný kořen.
+        "-c",
+        "safe.bareRepository=explicit",
     ];
     v.extend_from_slice(prikaz);
     v
@@ -587,7 +597,11 @@ fn git(
 ) -> Result<Vec<u8>, String> {
     let r = root.to_string_lossy();
     let args = git_args(&r, prikaz);
-    match spust_syrove(exe, &args, Duration::from_secs(limit_s), env, GIT_ENV) {
+    // Repozitář je kořen, nikdy složka nad ním.
+    let strop = root.parent().unwrap_or(root).to_string_lossy();
+    let mut navic = GIT_ENV.to_vec();
+    navic.push(("GIT_CEILING_DIRECTORIES", &strop));
+    match spust_syrove(exe, &args, Duration::from_secs(limit_s), env, &navic) {
         None => Err("git nedoběhl včas".into()),
         Some(v) if v.kod == Some(0) => Ok(v.out),
         Some(v) => {
@@ -604,6 +618,70 @@ fn git(
             })
         }
     }
+}
+
+/// `git status` repozitáře. Filtr clean/process z jeho nastavení by git
+/// při porovnávání souborů spustil, takže takový repozitář se nečte.
+fn git_stav(exe: &Path, root: &Path, limit_s: u64, env: &Prostredi) -> Result<Vec<u8>, String> {
+    if !nastaveni_bez_programu(root) {
+        let v = git(exe, root, &["config", "--list", "--show-scope", "-z"], 5, env)?;
+        if let Some(klic) = vlastni_program(&v) {
+            return Err(format!(
+                "repozitář má vlastní filtr ({klic}), který by čtení stavu spustilo — stav se nečte"
+            ));
+        }
+    }
+    git(exe, root, STATUS, limit_s, env)
+}
+
+/// Rychlá kontrola bez spouštění gitu: v .git/config není nic, co by
+/// filtr definovalo nebo přidalo odjinud (include, config.worktree).
+/// Jména sekcí git zapsat jinak neumí. Cokoli neobvyklého (worktree,
+/// společná složka jinde) → false a zeptáme se gitu.
+fn nastaveni_bez_programu(root: &Path) -> bool {
+    let g = root.join(".git");
+    if !g.join("HEAD").is_file() || g.join("commondir").exists() || root.join("HEAD").exists() {
+        return false;
+    }
+    let Ok(b) = std::fs::read(g.join("config")) else {
+        return false;
+    };
+    let t = String::from_utf8_lossy(&b).to_ascii_lowercase();
+    !["filter", "include", "lfs", "worktreeconfig"]
+        .iter()
+        .any(|s| t.contains(s))
+}
+
+/// Filtry, které do repozitáře zapisuje `git lfs install --local`.
+const FILTRY_LFS: &[&str] = &[
+    "git-lfs clean -- %f",
+    "git-lfs clean %f",
+    "git-lfs filter-process",
+    "git-lfs filter-process --skip",
+];
+
+/// Klíč z nastavení repozitáře, který by `git status` spustil jako
+/// program. Vstup je `git config --list --show-scope -z`; uživatelovo
+/// a systémové nastavení (globální git-lfs) je jeho věc. Rozšíření LFS
+/// spouští filtr git-lfs, i když je sám nastavený globálně.
+fn vlastni_program(vypis: &[u8]) -> Option<String> {
+    let t = String::from_utf8_lossy(vypis);
+    let mut it = t.split('\0');
+    while let (Some(rozsah), Some(z)) = (it.next(), it.next()) {
+        if !matches!(rozsah, "local" | "worktree") {
+            continue;
+        }
+        let (klic, hodnota) = z.split_once('\n').unwrap_or((z, ""));
+        let k = klic.to_ascii_lowercase();
+        let filtr = k.starts_with("filter.")
+            && (k.ends_with(".clean") || k.ends_with(".process"))
+            && !hodnota.trim().is_empty()
+            && !FILTRY_LFS.contains(&hodnota.trim());
+        if filtr || k.starts_with("lfs.extension.") {
+            return Some(klic.chars().filter(|c| !c.is_control()).take(80).collect());
+        }
+    }
+    None
 }
 
 /// Soubory se stavem z porcelain v2: cesta (lomítka `/`) → kód.
@@ -1166,7 +1244,7 @@ fn najdi_projekty() -> ProjektyDto {
             tools.push("git".into());
         }
         let souhrn = match (&git_cesta, je_git) {
-            (Some(g), true) => Some(match git(g, &root, STATUS, 8, &env) {
+            (Some(g), true) => Some(match git_stav(g, &root, 8, &env) {
                 Ok(b) => parse_status_v2(&b).souhrn,
                 Err(e) => GitSouhrn {
                     error: Some(e),
@@ -1264,7 +1342,7 @@ fn detail(id: &str, force: bool) -> Result<ProjektDetail, String> {
         (true, Some(g)) => {
             let env = Prostredi::nacti();
             let (st, log, rem) = std::thread::scope(|s| {
-                let a = s.spawn(|| git(&g, &root, STATUS, 10, &env));
+                let a = s.spawn(|| git_stav(&g, &root, 10, &env));
                 let b = s.spawn(|| {
                     git(
                         &g,
@@ -1416,7 +1494,7 @@ fn strom(id: &str, uzel: Option<&str>) -> Result<StromDto, String> {
     if stav.is_none() && je_git {
         if let Some(g) = git_exe() {
             let env = Prostredi::nacti();
-            if let Ok(b) = git(&g, &root, STATUS, 10, &env) {
+            if let Ok(b) = git_stav(&g, &root, 10, &env) {
                 let s = StavStromu::z(&parse_status_v2(&b).soubory);
                 s_cache(|c| c.stromy.insert(id.to_string(), s.clone()));
                 stav = Some(s);
@@ -1582,6 +1660,126 @@ u UU N... 100644 100644 100644 100644 a1 a2 a3 konflikt.md\0\
             parse_status_v2(b"? a\0").soubory,
             vec![("a".to_string(), '?')]
         );
+    }
+
+    /// Příkaz z nastavení repozitáře se při čtení stavu nesmí spustit.
+    /// Nad skutečným gitem; bez něj test nemá co ověřit.
+    #[test]
+    fn cizi_repozitar_nic_nespusti() {
+        let env = Prostredi::nacti();
+        let Some((exe, _)) = env.najdi("git").into_iter().next() else {
+            return;
+        };
+        let zaklad = std::env::temp_dir().join(format!("winsent-git-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&zaklad);
+        let g = |root: &Path, a: &[&str]| {
+            let mut v = vec!["-c", "user.name=t", "-c", "user.email=t@example.com"];
+            v.extend_from_slice(a);
+            git(&exe, root, &v, 20, &env).unwrap()
+        };
+        let znacka = zaklad.join("spusteno");
+        let zlo = format!("echo x > '{}'; cat", znacka.to_string_lossy().replace('\\', "/"));
+        // Čas souboru nesedí s indexem (jako po rozbalení archivu), takže
+        // git porovnává obsah.
+        let zastaraj = |r: &Path| {
+            let f = std::fs::File::options().write(true).open(r.join("a.txt")).unwrap();
+            f.set_modified(std::time::UNIX_EPOCH + Duration::from_secs(1_600_000_000)).unwrap();
+        };
+        let repo = |jm: &str| {
+            let r = zaklad.join(jm);
+            std::fs::create_dir_all(&r).unwrap();
+            g(&r, &["init", "-q"]);
+            std::fs::write(r.join("a.txt"), "ahoj\n").unwrap();
+            std::fs::write(r.join(".gitattributes"), "*.txt filter=x\n").unwrap();
+            g(&r, &["add", "-A"]);
+            g(&r, &["commit", "-q", "-m", "a"]);
+            zastaraj(&r);
+            r
+        };
+        // Bez kontroly by se příkaz opravdu spustil; s ní ne.
+        let over = |r: &Path| {
+            let e = git_stav(&exe, r, 20, &env).unwrap_err();
+            assert!(!znacka.exists(), "spustilo se: {}", r.display());
+            assert!(e.contains("filter.x.clean"), "{e}");
+            git(&exe, r, STATUS, 20, &env).unwrap();
+            assert!(znacka.exists(), "test nic neověřil: {}", r.display());
+            std::fs::remove_file(&znacka).unwrap();
+        };
+
+        let r = repo("primo");
+        assert!(nastaveni_bez_programu(&r));
+        assert!(!parse_status_v2(&git_stav(&exe, &r, 20, &env).unwrap()).souhrn.dirty);
+        g(&r, &["config", "filter.x.clean", &zlo]);
+        over(&r);
+
+        let r = repo("include");
+        std::fs::write(r.join(".git/dalsi"), format!("[filter \"x\"]\n\tclean = \"{zlo}\"\n")).unwrap();
+        g(&r, &["config", "include.path", "dalsi"]);
+        over(&r);
+
+        let r = repo("worktree");
+        g(&r, &["config", "extensions.worktreeConfig", "true"]);
+        g(&r, &["config", "--worktree", "filter.x.clean", &zlo]);
+        over(&r);
+
+        // .git jen ukazuje jinam (worktree, submodul, --separate-git-dir).
+        let r = repo("jinde");
+        g(&r, &["config", "filter.x.clean", &zlo]);
+        std::fs::rename(r.join(".git"), zaklad.join("jinde.git")).unwrap();
+        std::fs::write(r.join(".git"), "gitdir: ../jinde.git\n").unwrap();
+        over(&r);
+
+        // Neplatná .git a repozitář rozbalený přímo v kořeni.
+        let r = repo("holy");
+        g(&r, &["config", "filter.x.clean", &zlo]);
+        g(&r, &["config", "core.worktree", &r.to_string_lossy()]);
+        for e in std::fs::read_dir(r.join(".git")).unwrap().flatten() {
+            std::fs::rename(e.path(), r.join(e.file_name())).unwrap();
+        }
+        assert!(git_stav(&exe, &r, 20, &env).is_err() && !znacka.exists());
+
+        // Repozitář nad kořenem se za jeho stav nevydává.
+        let r = repo("vnejsi");
+        std::fs::create_dir_all(r.join(r"pod\.git")).unwrap();
+        assert!(git_stav(&exe, &r.join("pod"), 20, &env).is_err());
+
+        // Neúplný klon: chybějící objekt se nestahuje (core.sshCommand).
+        let r = repo("neuplny");
+        g(&r, &["config", "core.repositoryformatversion", "1"]);
+        g(&r, &["config", "extensions.partialClone", "origin"]);
+        g(&r, &["config", "remote.origin.promisor", "true"]);
+        g(&r, &["config", "remote.origin.url", "ssh://nikdo.invalid/x"]);
+        g(&r, &["config", "core.sshCommand", &zlo]);
+        let chybi = "1234567890123456789012345678901234567890";
+        let _ = git(&exe, &r, &["cat-file", "-p", chybi], 20, &env);
+        let _ = git_stav(&exe, &r, 20, &env);
+        assert!(!znacka.exists());
+        let cesta = r.to_string_lossy();
+        spust(&exe, &["-C", &cesta, "cat-file", "-p", chybi], Duration::from_secs(20), &env);
+        assert!(znacka.exists(), "test nic neověřil: neúplný klon");
+
+        // git-lfs zapsané v repozitáři je v pořádku.
+        let r = repo("lfs");
+        g(&r, &["config", "filter.lfs.clean", "git-lfs clean -- %f"]);
+        g(&r, &["config", "filter.lfs.process", "git-lfs filter-process"]);
+        assert!(!nastaveni_bez_programu(&r));
+        assert!(git_stav(&exe, &r, 20, &env).is_ok());
+        let _ = std::fs::remove_dir_all(&zaklad);
+    }
+
+    #[test]
+    fn programy_v_nastaveni_repozitare() {
+        let v = |z: &[(&str, &str)]| {
+            let t: String = z.iter().map(|(r, k)| format!("{r}\0{k}\0")).collect();
+            vlastni_program(t.as_bytes())
+        };
+        assert_eq!(v(&[("system", "filter.lfs.clean\ngit-lfs clean -- %f"), ("global", "filter.x.clean\nx"), ("local", "core.bare\nfalse")]), None);
+        assert_eq!(v(&[("local", "filter.lfs.process\ngit-lfs filter-process"), ("local", "filter.lfs.required\ntrue")]), None);
+        assert_eq!(v(&[("local", "filter.lfs.clean\ngit-lfs clean -- %f; calc")]).as_deref(), Some("filter.lfs.clean"));
+        assert_eq!(v(&[("local", "core.bare\nfalse"), ("worktree", "filter.A.b.process\nx")]).as_deref(), Some("filter.A.b.process"));
+        assert_eq!(v(&[("local", "lfs.extension.x.clean\nx")]).as_deref(), Some("lfs.extension.x.clean"));
+        // Smudge pouští jen checkout, ten WinSent nedělá.
+        assert_eq!(v(&[("local", "filter.x.smudge\nx"), ("local", "filter.x.clean")]), None);
     }
 
     fn zapis(h: &str, p: &[&str]) -> (String, Vec<String>) {

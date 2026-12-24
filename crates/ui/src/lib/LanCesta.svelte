@@ -3,6 +3,7 @@
 	// vidět, jestli to vázne doma, u poskytovatele, nebo až dál.
 	// Měří se jen s otevřeným panelem.
 	import { invoke } from '@tauri-apps/api/core';
+	import { cislo } from '$lib/barvy.js';
 	import { kdeVazne } from '$lib/lan.js';
 
 	let { ip, wifi } = $props();
@@ -43,7 +44,7 @@
 	);
 	const nejvic = $derived(Math.max(20, ...mereni.flatMap((m) => [m.smerovac, m.poskytovatel, m.internet].map((v) => v ?? 0))));
 	const zaver = $derived(kdeVazne(mereni, wifi));
-	const ms = (v) => (v == null ? 'ztraceno' : (v < 10 ? v.toFixed(1).replace('.', ',') : Math.round(v)) + ' ms');
+	const ms = (v) => (v == null ? 'ztraceno' : cislo(v, v < 10 ? 1 : 0) + ' ms');
 </script>
 
 <h3 class="label-tech">// kde to vázne</h3>

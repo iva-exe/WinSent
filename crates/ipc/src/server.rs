@@ -7,6 +7,7 @@
 //! jen lokální útočná plocha, ne síťová (SPEC kap. 21 bod 10).
 
 use std::fs::File;
+use std::os::windows::fs::OpenOptionsExt;
 use std::os::windows::io::{AsRawHandle, FromRawHandle};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -23,7 +24,7 @@ use windows::Win32::Security::{
     TOKEN_USER,
 };
 use windows::Win32::Storage::FileSystem::{
-    FlushFileBuffers, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX,
+    FlushFileBuffers, FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_ANONYMOUS,
 };
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, PIPE_READMODE_BYTE,
@@ -47,8 +48,7 @@ const PIPE_SDDL_TEMPLATE: &str = "D:P(A;;GA;;;SY)(A;;GA;;;BA)(A;;GA;;;{server})(
 
 /// SID identity aktuálního procesu (string forma pro SDDL).
 fn current_process_sid() -> Result<String, Error> {
-    // SAFETY: standardní sekvence token → TOKEN_USER → SID string;
-    // všechny buffery vlastníme, handle i LocalAlloc řetězec uvolňujeme.
+    // SAFETY: token vlastního procesu; handle se hned zavírá.
     unsafe {
         let mut token = HANDLE::default();
         OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).map_err(|source| {
@@ -58,6 +58,17 @@ fn current_process_sid() -> Result<String, Error> {
             }
         })?;
 
+        let sid = sid_tokenu(token);
+        let _ = CloseHandle(token);
+        sid
+    }
+}
+
+/// SID účtu z tokenu v textové podobě.
+fn sid_tokenu(token: HANDLE) -> Result<String, Error> {
+    // SAFETY: token je otevřený s TOKEN_QUERY (volající); buffer
+    // vlastníme, řetězec od API se uvolňuje.
+    unsafe {
         // První volání jen zjistí potřebnou délku.
         let mut len = 0u32;
         let _ = GetTokenInformation(token, TokenUser, None, 0, &mut len);
@@ -69,7 +80,6 @@ fn current_process_sid() -> Result<String, Error> {
             len,
             &mut len,
         );
-        let _ = CloseHandle(token);
         info.map_err(|source| Error::Win32 {
             call: "GetTokenInformation(TokenUser)",
             source,
@@ -110,9 +120,37 @@ pub struct ClientInfo {
     // výpůjčka na dobu volání handleru.
     pipe: isize,
     admin: std::sync::OnceLock<bool>,
+    token: std::sync::OnceLock<Option<Token>>,
 }
 
 impl ClientInfo {
+    fn new(pipe: &File) -> ClientInfo {
+        ClientInfo {
+            pipe: pipe.as_raw_handle() as isize,
+            admin: std::sync::OnceLock::new(),
+            token: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn token(&self) -> Option<&Token> {
+        self.token
+            .get_or_init(|| token_klienta(HANDLE(self.pipe as _)))
+            .as_ref()
+    }
+
+    /// SID účtu, pod kterým klient běží (`S-1-5-21-…`). `None` = nejde
+    /// zjistit; volající pak nesmí hádat, čí data má ukázat nebo měnit.
+    pub fn sid(&self) -> Option<String> {
+        sid_tokenu(self.token()?.0).ok()
+    }
+
+    /// Smí klient vypsat obsah složky? Posoudí se práva složky proti
+    /// tokenu klienta — nic se jeho jménem neotevírá, takže stačí, že
+    /// klient dovolí jen svou identifikaci. Cokoli selže → ne.
+    pub fn smi_vypsat(&self, slozka: &std::path::Path) -> bool {
+        self.token().is_some_and(|t| smi_vypsat(t.0, slozka))
+    }
+
     /// Je klient elevovaný správce?
     ///
     /// CheckTokenMembership s tokenem klienta vrací TRUE jen tehdy, když
@@ -142,6 +180,92 @@ impl Drop for ZpetDoSebe {
         if unsafe { windows::Win32::Security::RevertToSelf() }.is_err() {
             std::process::abort();
         }
+    }
+}
+
+/// Handle tokenu, který se sám zavře.
+struct Token(HANDLE);
+
+// SAFETY: handle tokenu není vázaný na vlákno; jen se z něj čte.
+unsafe impl Send for Token {}
+unsafe impl Sync for Token {}
+
+impl Drop for Token {
+    fn drop(&mut self) {
+        // SAFETY: handle vlastníme a zavíráme jednou.
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
+    }
+}
+
+/// Token klienta pipe. Impersonuje se jen na jeho otevření.
+fn token_klienta(pipe: HANDLE) -> Option<Token> {
+    use windows::Win32::System::Pipes::ImpersonateNamedPipeClient;
+    use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
+    // SAFETY: pipe je platný handle spojení, ze kterého se už četlo.
+    unsafe { ImpersonateNamedPipeClient(pipe) }.ok()?;
+    let _zpet = ZpetDoSebe;
+    let mut token = HANDLE::default();
+    // SAFETY: pseudo-handle vlákna; `true` = otevírá se pod účtem služby,
+    // identita klienta by na vlastní token právo mít nemusela.
+    unsafe { OpenThreadToken(GetCurrentThread(), TOKEN_QUERY, true, &mut token) }.ok()?;
+    Some(Token(token))
+}
+
+/// Dovolují práva složky vypsat její obsah účtu z tokenu?
+fn smi_vypsat(token: HANDLE, slozka: &std::path::Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
+    use windows::Win32::Security::{
+        AccessCheck, DACL_SECURITY_INFORMATION, GENERIC_MAPPING, GROUP_SECURITY_INFORMATION,
+        OWNER_SECURITY_INFORMATION, PRIVILEGE_SET,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        FILE_ALL_ACCESS, FILE_GENERIC_EXECUTE, FILE_GENERIC_READ, FILE_GENERIC_WRITE,
+        FILE_LIST_DIRECTORY,
+    };
+    let w: Vec<u16> = slozka.as_os_str().encode_wide().chain([0]).collect();
+    let mut sd = PSECURITY_DESCRIPTOR::default();
+    // SAFETY: NUL-ukončená cesta; deskriptor uvolní LocalFree až po
+    // AccessCheck, všechny výstupy jsou lokální.
+    unsafe {
+        let e = GetNamedSecurityInfoW(
+            PCWSTR(w.as_ptr()),
+            SE_FILE_OBJECT,
+            // AccessCheck potřebuje i vlastníka a skupinu.
+            OWNER_SECURITY_INFORMATION | GROUP_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION,
+            None,
+            None,
+            None,
+            None,
+            &mut sd,
+        );
+        if e.is_err() {
+            return false;
+        }
+        let mapovani = GENERIC_MAPPING {
+            GenericRead: FILE_GENERIC_READ.0,
+            GenericWrite: FILE_GENERIC_WRITE.0,
+            GenericExecute: FILE_GENERIC_EXECUTE.0,
+            GenericAll: FILE_ALL_ACCESS.0,
+        };
+        let mut vysady = PRIVILEGE_SET::default();
+        let mut delka = std::mem::size_of::<PRIVILEGE_SET>() as u32;
+        let mut udeleno = 0u32;
+        let mut ano = windows::core::BOOL(0);
+        let ok = AccessCheck(
+            sd,
+            token,
+            FILE_LIST_DIRECTORY.0,
+            &mapovani,
+            Some(&mut vysady),
+            &mut delka,
+            &mut udeleno,
+            &mut ano,
+        );
+        let _ = LocalFree(Some(HLOCAL(sd.0)));
+        ok.is_ok() && ano.as_bool()
     }
 }
 
@@ -661,21 +785,64 @@ pub fn run(bound: Bound, handler: Handler, stop: Arc<AtomicBool>) -> Result<(), 
 /// Probudí akceptační smyčku zablokovanou v ConnectNamedPipe — připojí
 /// se jako dummy klient. Volat po nastavení stop flagu.
 pub fn wake() {
-    let _ = std::fs::OpenOptions::new()
+    let _ = otevri_anonymne();
+}
+
+/// Otevře pipe bez představení: jméno může držet cizí program a tomu
+/// nemá služba co prozrazovat, natož mu půjčovat svou identitu.
+fn otevri_anonymne() -> std::io::Result<File> {
+    std::fs::OpenOptions::new()
         .read(true)
         .write(true)
-        .open(PIPE_NAME);
+        .security_qos_flags(SECURITY_ANONYMOUS.0)
+        .open(PIPE_NAME)
+}
+
+/// PID procesu, který drží jméno pipe — do logu, když se `bind` nepovede.
+pub fn drzitel() -> Option<u32> {
+    use windows::Win32::System::Pipes::GetNamedPipeServerProcessId;
+    let f = otevri_anonymne().ok()?;
+    let mut pid = 0u32;
+    // SAFETY: handle patří otevřené pipe, `pid` je lokální.
+    unsafe { GetNamedPipeServerProcessId(HANDLE(f.as_raw_handle()), &mut pid) }.ok()?;
+    (pid != 0).then_some(pid)
+}
+
+/// Souhrn hlášek, které může vyvolat klient: první se zapíše hned, další
+/// nejvýš jednou za minutu s počtem. Jinak by šlo log přepsat zahlcením
+/// (rotace drží jen ~16 MB) a s ním i stopy po čemkoli jiném.
+#[derive(Default)]
+pub struct Souhrn(std::sync::Mutex<(Option<std::time::Instant>, u64)>);
+
+impl Souhrn {
+    pub const fn new() -> Souhrn {
+        Souhrn(std::sync::Mutex::new((None, 0)))
+    }
+
+    /// `Some(počet od minula)` = teď zapsat, `None` = jen započítáno.
+    pub fn dalsi(&self) -> Option<u64> {
+        self.po(std::time::Duration::from_secs(60))
+    }
+
+    fn po(&self, interval: std::time::Duration) -> Option<u64> {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.1 += 1;
+        if s.0.is_some_and(|t| t.elapsed() < interval) {
+            return None;
+        }
+        s.0 = Some(std::time::Instant::now());
+        Some(std::mem::take(&mut s.1))
+    }
 }
 
 /// Obsluha jednoho spojení: čte rámce, volá handler, odpovídá.
 /// Chyba protokolu se klientovi ohlásí (nic neselhává mlčky) a spojení
 /// se zavře.
 fn handle_connection(mut stream: File, handler: Handler, hlidane: &Hlidane, id: u64) {
+    static VADNE: Souhrn = Souhrn::new();
+    static NEZAPSANE: Souhrn = Souhrn::new();
     let hlidani = Hlidani::new(hlidane, id);
-    let klient = ClientInfo {
-        pipe: stream.as_raw_handle() as isize,
-        admin: std::sync::OnceLock::new(),
-    };
+    let klient = ClientInfo::new(&stream);
     loop {
         let precteno = hlidani.io(|| frame::read_msg::<_, Request>(&mut stream));
         match precteno {
@@ -683,7 +850,9 @@ fn handle_connection(mut stream: File, handler: Handler, hlidane: &Hlidane, id: 
                 let resp = handler(req, &klient);
                 let zapsano = hlidani.io(|| frame::write_msg(&mut stream, &resp));
                 if let Err(e) = zapsano {
-                    tracing::warn!(error = %e, "zápis odpovědi selhal");
+                    if let Some(pocet) = NEZAPSANE.dalsi() {
+                        tracing::warn!(error = %e, pocet, "zápis odpovědi selhal");
+                    }
                     break;
                 }
             }
@@ -695,7 +864,9 @@ fn handle_connection(mut stream: File, handler: Handler, hlidane: &Hlidane, id: 
                 break;
             }
             Err(e) => {
-                tracing::warn!(error = %e, "vadný rámec od klienta");
+                if let Some(pocet) = VADNE.dalsi() {
+                    tracing::warn!(error = %e, pocet, "vadný rámec od klienta");
+                }
                 let _ = hlidani.io(|| {
                     frame::write_msg(
                         &mut stream,
@@ -726,6 +897,7 @@ fn handle_connection(mut stream: File, handler: Handler, hlidane: &Hlidane, id: 
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+    use windows::Win32::Storage::FileSystem::SECURITY_IDENTIFICATION;
 
     /// Soukromá pipe pro test — skutečné jméno drží nainstalovaná služba.
     fn testovaci_pipe(pripona: &str) -> (String, HANDLE) {
@@ -794,9 +966,11 @@ mod tests {
         use windows::Win32::System::Threading::{GetCurrentThread, OpenThreadToken};
         let (name, h) = testovaci_pipe("identita");
         let klient = std::thread::spawn(move || {
+            // Stejná úroveň jako skutečný klient: i ta musí stačit.
             let mut f = std::fs::OpenOptions::new()
                 .read(true)
                 .write(true)
+                .security_qos_flags(SECURITY_IDENTIFICATION.0)
                 .open(&name)
                 .unwrap();
             f.write_all(b"x").unwrap();
@@ -806,10 +980,10 @@ mod tests {
         let mut server = prijmi(h);
         let mut b = [0u8; 1];
         server.read_exact(&mut b).unwrap();
-        let info = ClientInfo {
-            pipe: server.as_raw_handle() as isize,
-            admin: std::sync::OnceLock::new(),
-        };
+        let info = ClientInfo::new(&server);
+        assert_eq!(info.sid(), current_process_sid().ok());
+        assert!(info.smi_vypsat(&std::env::temp_dir()));
+        assert!(!info.smi_vypsat(std::path::Path::new(r"C:\urcite\neni")));
         assert_eq!(info.is_elevated_admin(), proces_je_elevovany_spravce());
         // Bez impersonace vlákno žádný vlastní token nemá.
         let mut token = HANDLE::default();
@@ -824,6 +998,18 @@ mod tests {
         assert!(!ma_token, "vlákno zůstalo v identitě klienta");
         server.write_all(b"y").unwrap();
         klient.join().unwrap();
+    }
+
+    // Zahlcení logu: první hláška hned, další až po intervalu s počtem.
+    #[test]
+    fn souhrn_pocita_a_nezahlcuje() {
+        let s = Souhrn::new();
+        let dlouho = std::time::Duration::from_secs(3600);
+        assert_eq!(s.po(dlouho), Some(1));
+        for _ in 0..1000 {
+            assert_eq!(s.po(dlouho), None);
+        }
+        assert_eq!(s.po(std::time::Duration::ZERO), Some(1001));
     }
 
     // Jeden proces nesmí zabrat všechna spojení: když vyčerpá svůj díl,

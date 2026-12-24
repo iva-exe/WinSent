@@ -125,18 +125,7 @@
 		min-height: 0;
 	}
 	.head {
-		display: flex;
-		align-items: baseline;
-		gap: 12px;
 		flex: none;
-	}
-	.head h1 {
-		font-size: 1.15rem;
-		font-weight: 600;
-	}
-	.sub {
-		color: var(--text-faint);
-		font-size: var(--fs-sm);
 	}
 	.rezim {
 		display: flex;

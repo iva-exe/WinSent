@@ -6,7 +6,7 @@
 	import { rozbal } from '$lib/rozbal.js';
 	import { invoke } from '@tauri-apps/api/core';
 	import { skryte, skryj, odkryj } from '$lib/hidden.svelte.js';
-	import { openMenu, akceKopirovat, akceOtevritUmisteni, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
 	import {
 		TriangleAlert,
 		Zap,
@@ -14,17 +14,18 @@
 		Timer,
 		RefreshCw,
 		Eye,
-		FileText,
 		EyeOff,
 		Download,
 		Check,
 		ChevronRight
 	} from 'lucide-svelte';
 	import Sparkline from '$lib/Sparkline.svelte';
-	import { barvaBunky, TEXT_JASNY, fmtMem, fmtBps } from '$lib/barvy.js';
+	import { barvaBunky, cislo, TEXT_JASNY, fmtMem, fmtBps } from '$lib/barvy.js';
+	import { jmenaZarizeni, nastavMasku, pad, zamaskuj } from '$lib/pcreport.js';
 
 	let incidents = $state([]);
-	let selected = $state(null);
+	/// Odpověděly už incidenty i hlášení Windows (třeba chybou)?
+	let nacteno = $state(false);
 	let windowPoints = $state([]);
 	let loadError = $state('');
 
@@ -56,7 +57,7 @@
 		if (v == null) return '—';
 		if (cause === 'paging') return fmtMem(v);
 		if (cause === 'io') return fmtBps(v);
-		return `${v} %`;
+		return `${cislo(v, Number.isInteger(v) ? 0 : 1)} %`;
 	}
 	// Barva jako v tabulce Tasks: procenta CPU podle zátěže, bajty
 	// a rychlosti celek nemají (paměť z doby záseku neznáme), ty jen
@@ -81,7 +82,7 @@
 
 	// Kontextové menu incidentu.
 	//
-	// Tady se „Co to je?" ptá na PŘÍČINU, ne na jméno položky: u pádu
+	// Hledá se PŘÍČINA, ne jméno položky: u pádu
 	// je to kód výjimky, u BSODu jméno bugchecku, u záseku příčina.
 	// Vyhledat „Discord" nikomu nepomůže, vyhledat „0xC0000005
 	// ACCESS_VIOLATION" ano.
@@ -128,15 +129,7 @@
 				oddelovac,
 				akceKopirovat(i?.culprit ?? c?.app ?? '', 'Kopírovat viníka'),
 				hex ? akceKopirovat(hex, 'Kopírovat kód pádu') : null,
-				i && !row.report
-					? null
-					: {
-							label: 'Skrýt z přehledu',
-							icon: 'trash',
-							disabled: !!i,
-							hint: i ? 'vlastní záznam skrýt nejde' : '',
-							run: () => hideReport(row)
-						}
+				{ label: 'Skrýt z přehledu', icon: 'oko', run: () => hideReport(row) }
 			]
 		});
 	}
@@ -145,7 +138,6 @@
 		try {
 			incidents = await invoke('query_incidents', { limit: 100 });
 			loadError = '';
-			if (selected && !incidents.some((i) => i.id === selected.id)) selected = null;
 		} catch (e) {
 			loadError = String(e);
 		}
@@ -156,7 +148,7 @@
 	let selRow = $state(null);
 
 	// Okno metrik: u našeho incidentu ho známe, u hlášení Windows
-	// se odvodí od času pádu. Když v tu dobu hlídač neběžel, prostě
+	// se odvodí od času pádu. Když v tu dobu služba neběžela, prostě
 	// nic nepřijde a UI to řekne — nedomýšlí se. Jedno místo pro výběr
 	// i export, ať se meze nerozejdou.
 	function oknoRadku(row) {
@@ -168,40 +160,28 @@
 
 	async function selectRow(row) {
 		selRow = row;
-		selected = row.incident;
 		windowPoints = [];
 		const { from, to } = oknoRadku(row);
+		let body = [];
 		try {
-			windowPoints = await invoke('query_system_history', { from, to });
+			body = await invoke('query_system_history', { from, to });
 		} catch {
-			windowPoints = [];
+			/* z té doby nic není */
 		}
-	}
-
-	// Křivka systému v okně incidentu (CPU %) — z retenční kaskády,
-	// takže funguje i pro starší incidenty (řidší body).
-	async function select(i) {
-		selected = i;
-		windowPoints = [];
-		const from = i.window_from ?? i.ts - 300;
-		const to = i.window_to ?? i.ts + 30;
-		try {
-			windowPoints = await invoke('query_system_history', { from, to });
-		} catch {
-			windowPoints = [];
-		}
+		// Pomalejší odpověď na předchozí řádek nesmí přepsat nový výběr.
+		if (selRow?.key === row.key) windowPoints = body;
 	}
 
 	// Jeden seznam ze dvou zdrojů.
 	//
-	// Naše incidenty (co hlídač viděl na vlastní oči) a hlášení, která
+	// Naše incidenty (co viděla služba sama) a hlášení, která
 	// si uložily Windows, jsou dva pohledy na tutéž věc. Náš pád
 	// aplikace a hlášení Windows o témže pádu je JEDNA událost —
 	// spáruje se podle času a jména, ať uživatel nevidí dva řádky
 	// o jednom pádu. V detailu je pak vidět, ze kterých zdrojů to je.
 	//
 	// Co se nespáruje, zůstane samostatně: Windows zaznamenají pád
-	// i tehdy, když hlídač neběžel, a hlídač vidí záseky, o kterých
+	// i tehdy, když služba neběžela, a ta vidí záseky, o kterých
 	// Windows nevědí.
 	const PAIR_WINDOW_S = 120;
 
@@ -275,18 +255,15 @@
 	// i odznak v navigaci a ten má zhasnout hned při kliknutí.
 	let hidden = $derived(skryte.klice);
 
-	function hideReport(row, ev) {
-		ev?.stopPropagation();
+	function hideReport(row) {
 		skryj(row.key);
 		if (selRow?.key === row.key) {
 			selRow = null;
-			selected = null;
 		}
 	}
 
 	// Vrácení skryté položky zpět mezi ostatní.
-	function unhideReport(row, ev) {
-		ev?.stopPropagation();
+	function unhideReport(row) {
 		odkryj(row.key);
 	}
 
@@ -309,13 +286,28 @@
 	// když jsme zrovna neběželi, a vědí u něj to podstatné — ve kterém
 	// modulu to spadlo. Bez toho je „aplikace spadla" k ničemu.
 	let crashes = $state([]);
+	let crashesTs = 0;
 
 	async function loadCrashes() {
+		crashesTs = Date.now();
 		try {
 			crashes = await invoke('query_crash_reports', { limit: 40 });
 		} catch {
-			crashes = [];
+			/* zůstane předchozí seznam */
 		}
+	}
+
+	async function obnovit() {
+		await Promise.all([load(), loadCrashes()]);
+		nacteno = true;
+	}
+
+	// Protokol Windows se čte jen jednou za minutu, vlastní záznamy
+	// častěji. Skryté okno se neptá.
+	function pravidelne() {
+		if (document.hidden) return;
+		if (!nacteno || Date.now() - crashesTs >= 60000) obnovit();
+		else load();
 	}
 
 	// Podklady, které se dotahují až při exportu.
@@ -327,10 +319,17 @@
 	// ne dopředu.
 	async function gatherExtras(row) {
 		const out = { procs: [], detail: null, hw: null, drivers: null, sys: null, points: [] };
+		// Jména pro masku. Bez jména počítače a účtu se soubor neuloží.
+		out.ident = await invoke('report_ident');
+		try {
+			out.users = await invoke('query_users');
+		} catch {
+			/* přihlášený účet je i v report_ident */
+		}
 		// Okno metrik se načítá pro EXPORTOVANÝ řádek. Dřív se bralo
 		// z windowPoints, tedy z řádku, který je zrovna vybraný — export
 		// z kontextového menu jiného řádku pak nesl CPU/RAM/síť cizího
-		// incidentu, a bez výběru tvrdil, že hlídač tehdy neběžel.
+		// incidentu, a bez výběru tvrdil, že z té doby nic není.
 		try {
 			const { from, to } = oknoRadku(row);
 			out.points = await invoke('query_system_history', { from, to });
@@ -386,11 +385,18 @@
 	// máme, i to, co je v UI schované, a v podobě, která se dá přečíst
 	// bez téhle aplikace. Žádné odesílání nikam: soubor se uloží
 	// a co s ním bude dál, rozhoduje uživatel.
+	//
+	// Maskuje se stejně jako záznam o počítači (pcreport.js): celý text
+	// najednou, jen řádky zařízení a ovladačů po polích — čtyřdílnou
+	// verzi ovladače by maska vzala za IP adresu.
 	function reportText(row, x) {
+		nastavMasku(x?.users, x?.ident);
+		const casti = [];
 		const i = row.incident;
 		const rep = row.report;
 		const d = i ? parseDetail(i) : {};
 		const L = [];
+		const uzavri = () => casti.push(zamaskuj(L.splice(0).join('\n')));
 		L.push('WINSENT — ZÁZNAM O INCIDENTU');
 		L.push('='.repeat(60));
 		L.push(`Kdy:      ${fmtTs(row.ts)}  (unix ${row.ts})`);
@@ -400,6 +406,7 @@
 				.filter(Boolean)
 				.join(' + ')}`
 		);
+		L.push('Jména účtů a počítače, adresy a hesla jsou skryté. Než soubor pošleš, projdi si ho.');
 		L.push('');
 
 		if (rep) {
@@ -570,12 +577,11 @@
 				L.push(`Deska: ${h.board.manufacturer ?? ''} ${h.board.product ?? ''}  BIOS ${h.board.bios_version ?? '?'} z ${h.board.bios_date ?? '?'}`);
 			}
 			if (h.cpu_thermal) {
-				// `throttling` je jen „takt teď pod 95 % maxima" bez ohledu
-				// na zátěž — v klidu běžné úsporné řízení. Dřív tu stálo
-				// „omezení: ano" a čtenář exportu (člověk i AI) z toho četl
-				// přehřívání. O brzdění rozhoduje příznak u incidentu, ne tohle.
+				// `throttling` = takt pod maximem při zátěži nad 50 %. Přehřívání
+				// to samo neznamená (napájení, baterie), o něm rozhoduje příznak
+				// u incidentu.
 				const podMax = h.cpu_thermal.throttling
-					? ' — takt je teď pod maximem (v klidu běžné úsporné řízení, o přehřívání to nic neříká)'
+					? ' — při zátěži je takt pod maximem (samo o sobě to neznamená přehřívání)'
 					: '';
 				// Teplota jen když ji někdo hlásí, zaokrouhlená — stejně jako
 				// v záznamu o počítači (pcreport.js). „— °C" nebyl údaj, jen šum.
@@ -591,7 +597,7 @@
 			}
 			for (const v of h.volumes ?? []) {
 				L.push(
-					`Svazek ${v.letter}: ${v.label || '(bez názvu)'} ${v.fs}  volno ${Math.round(v.free_bytes / 1e9)} / ${Math.round(v.total_bytes / 1e9)} GB`
+					`Svazek ${v.letter}: ${v.fs}  volno ${Math.round(v.free_bytes / 1e9)} / ${Math.round(v.total_bytes / 1e9)} GB`
 				);
 			}
 			if (h.battery) {
@@ -599,11 +605,13 @@
 			}
 			L.push('');
 			L.push(`Zařízení (${(h.devices ?? []).length}):`);
+			uzavri();
+			const zar = jmenaZarizeni(h.devices ?? []);
 			for (const d of h.devices ?? []) {
-				L.push(
-					`  ${(d.group_name || d.name || '').padEnd(42).slice(0, 42)} ${(d.manufacturer ?? '').padEnd(24).slice(0, 24)} ${d.driver_version ?? ''} ${d.driver_date ?? ''}${d.problem_code ? `  PROBLÉM ${d.problem_code}` : ''}`
+				casti.push(
+					`  ${pad(zamaskuj(zar.jmeno(d, d.group_name || d.name)), 42)} ${pad(zamaskuj(d.manufacturer), 24)} ${d.driver_version ?? ''} ${d.driver_date ?? ''}${d.problem_code ? `  PROBLÉM ${d.problem_code}` : ''}`
 				);
-				L.push(`      ${d.class} · ${d.hardware_id}`);
+				casti.push(`      ${d.class}${zar.skryt(d) ? '' : ` · ${zamaskuj(d.hardware_id)}`}`);
 			}
 		}
 
@@ -611,9 +619,11 @@
 			L.push('');
 			L.push(`OVLADAČE (${x.drivers.drivers.length})`);
 			L.push('-'.repeat(60));
+			uzavri();
+			const zar = jmenaZarizeni(x.drivers.drivers);
 			for (const d of x.drivers.drivers) {
-				L.push(
-					`  ${(d.device ?? '').padEnd(40).slice(0, 40)} ${(d.provider ?? '').padEnd(26).slice(0, 26)} ${(d.version ?? '').padEnd(18)} ${d.date ?? ''}${d.third_party ? '  [od výrobce]' : ''}${d.problem_code ? `  PROBLÉM ${d.problem_code}` : ''}`
+				casti.push(
+					`  ${pad(zamaskuj(zar.jmeno(d, d.device)), 40)} ${pad(zamaskuj(d.provider), 26)} ${(d.version ?? '').padEnd(18)} ${d.date ?? ''}${d.third_party ? '  [od výrobce]' : ''}${d.problem_code ? `  PROBLÉM ${d.problem_code}` : ''}`
 				);
 			}
 		}
@@ -635,7 +645,8 @@
 		L.push('-'.repeat(60));
 		L.push('Vygeneroval Winsent. Údaje pocházejí z tohoto počítače;');
 		L.push('nic se nikam neodesílá — co se souborem bude dál, je na tobě.');
-		return L.join('\n');
+		uzavri();
+		return casti.join('\n');
 	}
 
 	// Stav tlačítka: sbírám → uloženo. Bez odezvy uživatel neví, jestli
@@ -649,10 +660,18 @@
 		exportState = 'busy';
 		try {
 			const extras = await gatherExtras(row);
-			const stamp = new Date(row.ts * 1000)
-				.toISOString()
-				.slice(0, 19)
-				.replace(/[:T]/g, '-');
+			// Místní čas, stejný jako v seznamu a uvnitř souboru.
+			const t = new Date(row.ts * 1000);
+			const stamp = [
+				t.getFullYear(),
+				t.getMonth() + 1,
+				t.getDate(),
+				t.getHours(),
+				t.getMinutes(),
+				t.getSeconds()
+			]
+				.map((n) => String(n).padStart(2, '0'))
+				.join('-');
 			const name = `winsent-incident-${stamp}.txt`;
 			// Ukládá se přes službu, ne stažením přes prohlížeč: jen tak
 			// víme, kam soubor spadl, a můžeme rovnou otevřít složku.
@@ -713,31 +732,38 @@
 	}
 
 	onMount(() => {
-		load();
-		loadCrashes();
+		pravidelne();
 		loadMemTotal();
 		const want = Number(new URLSearchParams(window.location.search).get('id'));
 		if (Number.isFinite(want) && want > 0) {
 			history.replaceState(null, '', '/incidents');
 			openIncident(want);
 		}
-		const t = setInterval(load, 15000);
-		return () => clearInterval(t);
+		const t = setInterval(pravidelne, 15000);
+		document.addEventListener('visibilitychange', pravidelne);
+		return () => {
+			clearInterval(t);
+			document.removeEventListener('visibilitychange', pravidelne);
+		};
 	});
 </script>
 
 <div class="page">
 	<header class="head">
 		<h1>Incidents</h1>
-		<button class="refresh" onclick={load} title="Obnovit"><RefreshCw size={15} /></button>
+		<button class="refresh" onclick={obnovit} title="Obnovit"><RefreshCw size={15} /></button>
 	</header>
 
 	{#if loadError}
-		<p class="empty">Nelze načíst incidenty: {loadError}</p>
+		<p class="stav-chyba">Nelze načíst incidenty: {loadError}</p>
+	{/if}
 	<!-- Podmínka je na VŠECHNY řádky, ne na viditelné. Když se skryly
 	     všechny, celý seznam i s kategorií skrytých zmizel a nebylo se
 	     k nim jak vrátit — skrytí není smazání a nesmí se tak chovat. -->
+	{#if !nacteno && allRows.length === 0}
+		<p class="stav-prazdno">Načítám incidenty…</p>
 	{:else if allRows.length === 0}
+		{#if !loadError}
 		<div class="empty explain">
 			<p><b>Zatím žádné incidenty — to je dobře.</b></p>
 			<p>Objeví se tu:</p>
@@ -747,14 +773,14 @@
 				<MonitorX size={14} /> <b>Modrá obrazovka</b> — pád Windows nebo náhlé vypnutí
 			</p>
 		</div>
-
+		{/if}
 	{:else}
 		<div class="cols">
 			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 				{#each timeline as row (row.key)}
 					{@const i = row.incident}
 					{@const k = i ? kindOf(i.kind) : kinds.app_crash}
-					<li>
+					<li class="polozka">
 						<button class="row" class:active={selRow?.key === row.key} onclick={() => selectRow(row)} oncontextmenu={(e) => menuIncident(e, row)}>
 							<span class="kind-ico" style:color={k.color}><k.icon size={16} /></span>
 							<span class="row-main">
@@ -762,11 +788,9 @@
 									{k.label}
 									<!-- Odkud to víme. Řádek bez našeho incidentu je
 									     pád, který zaznamenaly jen Windows — typicky
-									     proto, že hlídač tehdy neběžel. -->
+									     proto, že služba tehdy neběžela. -->
 									{#if !i}
 										<span class="src">jen ze záznamu Windows</span>
-									{:else if row.report}
-										<span class="src both">hlídač + Windows</span>
 									{/if}
 								</span>
 								<span class="row-culprit">
@@ -774,19 +798,17 @@
 								</span>
 							</span>
 							<span class="row-ts">{fmtTs(row.ts)}</span>
-							<!-- Jediná akce je skrýt. Mazat záznam pádu nedává
-							     smysl: hlášení Windows není naše a náš vlastní
-							     incident je doklad o tom, co se stalo. Skryté
-							     položky zůstanou dole v seznamu. -->
-							<span
-								class="row-del"
-								role="button"
-								tabindex="-1"
-								title="Skrýt ze seznamu (nic se nemaže)"
-								onclick={(ev) => hideReport(row, ev)}
-								onkeydown={() => {}}><EyeOff size={15} /></span
-							>
 						</button>
+						<!-- Jediná akce je skrýt. Mazat záznam pádu nedává
+						     smysl: hlášení Windows není naše a náš vlastní
+						     incident je doklad o tom, co se stalo. Skryté
+						     položky zůstanou dole v seznamu. -->
+						<button
+							class="row-del"
+							title="Skrýt ze seznamu (nic se nemaže)"
+							aria-label="Skrýt ze seznamu"
+							onclick={() => hideReport(row)}><EyeOff size={15} /></button
+						>
 					</li>
 				{/each}
 
@@ -814,7 +836,7 @@
 							<li transition:rozbal><ul class="hid-ul">
 							{#each hiddenRows as row (row.key)}
 								{@const hk = row.incident ? kindOf(row.incident.kind) : kinds.app_crash}
-								<li>
+								<li class="polozka">
 									<button
 										class="row hid"
 										class:active={selRow?.key === row.key}
@@ -828,15 +850,13 @@
 											</span>
 										</span>
 										<span class="row-ts">{fmtTs(row.ts)}</span>
-										<span
-											class="row-del"
-											role="button"
-											tabindex="-1"
-											title="Vrátit zpět do seznamu"
-											onclick={(ev) => unhideReport(row, ev)}
-											onkeydown={() => {}}><Eye size={15} /></span
-										>
 									</button>
+									<button
+										class="row-del"
+										title="Vrátit zpět do seznamu"
+										aria-label="Vrátit zpět do seznamu"
+										onclick={() => unhideReport(row)}><Eye size={15} /></button
+									>
 								</li>
 							{/each}
 							</ul></li>
@@ -846,7 +866,7 @@
 
 			<section class="detail">
 				{#if !selRow}
-					<p class="empty">Vyber položku vlevo.</p>
+					<p class="stav-prazdno">Vyber položku vlevo.</p>
 				{:else}
 					{@const selected = selRow.incident}
 					{@const rep = selRow.report}
@@ -995,9 +1015,7 @@
 					{:else}
 						<!-- Poctivě: metriky máme jen po dobu retence a hlášení
 						     Windows bývají starší. Nedomýšlí se nic. -->
-						<p class="empty small">
-							Z té doby nejsou naměřená data.
-						</p>
+						<p class="stav-prazdno">Z té doby nejsou naměřená data.</p>
 					{/if}
 					<!-- Celý incident do textového souboru. Účel je poslat to
 					     někomu, kdo tomu rozumí — člověku nebo modelu. Proto
@@ -1023,6 +1041,9 @@
 							Stáhnout záznam
 						{/if}
 					</button>
+					<p class="note">
+						V souboru zůstávají jména programů, časy a sestava počítače; jména účtů, adresy a hesla jsou skryté.
+					</p>
 				{/if}
 			</section>
 		</div>
@@ -1084,10 +1105,6 @@
 		color: var(--text-faint);
 		vertical-align: middle;
 	}
-	.src.both {
-		border-color: color-mix(in srgb, var(--ok) 45%, transparent);
-		color: var(--ok);
-	}
 	/* Věta, kvůli které sem člověk přišel — nahoře a čitelně. */
 	.story {
 		margin: 14px 0 0;
@@ -1119,10 +1136,10 @@
 		color: var(--text-faint);
 	}
 	.note {
-		margin: 12px 0 0;
+		margin: 8px 0 0;
 		font-size: var(--fs-sm);
 		line-height: 1.55;
-		color: var(--text-faint);
+		color: var(--text-dim);
 	}
 	.page {
 		display: flex;
@@ -1130,20 +1147,6 @@
 		gap: 14px;
 		height: 100%;
 		min-height: 0;
-	}
-	.head {
-		display: flex;
-		align-items: baseline;
-		gap: 12px;
-	}
-	.head h1 {
-		font-size: 1.15rem;
-		font-weight: 600;
-		letter-spacing: 0.02em;
-	}
-	.sub {
-		color: var(--text-faint);
-		font-size: var(--fs-sm);
 	}
 	.refresh {
 		margin-left: auto;
@@ -1163,9 +1166,7 @@
 
 	.cols {
 		display: grid;
-		/* Levý sloupec je širší, aby se značka zdroje („jen ze záznamu
-		   Windows") vešla na jeden řádek vedle názvu incidentu. */
-		grid-template-columns: minmax(430px, 560px) 1fr;
+		grid-template-columns: clamp(280px, 40%, 560px) minmax(0, 1fr);
 		gap: 14px;
 		min-height: 0;
 		flex: 1;
@@ -1179,12 +1180,16 @@
 		border-radius: var(--radius);
 		background: var(--surface);
 	}
+	.polozka {
+		position: relative;
+	}
 	.row {
 		width: 100%;
 		display: flex;
 		align-items: center;
 		gap: 10px;
-		padding: 9px 12px;
+		/* Vpravo místo pro oko. */
+		padding: 9px 42px 9px 12px;
 		background: none;
 		border: none;
 		border-bottom: 1px dashed var(--border);
@@ -1216,14 +1221,14 @@
 	}
 	.row-title {
 		display: flex;
+		flex-wrap: wrap;
 		align-items: center;
-		gap: 7px;
+		gap: 2px 7px;
 		font-size: var(--fs-lg);
 		font-weight: 500;
 	}
-	/* Značka se nesmí zlomit uprostřed — buď se vejde, nebo se ořízne. */
+	/* V úzkém seznamu se značka přesune pod název, nezlomí se. */
 	.row-title .src {
-		flex: none;
 		white-space: nowrap;
 	}
 	.row-culprit {
@@ -1255,6 +1260,7 @@
 		margin-bottom: 14px;
 	}
 	.d-head h2 {
+		margin: 0 0 3px;
 		font-size: 1rem;
 		font-weight: 600;
 	}
@@ -1417,8 +1423,15 @@
 		color: var(--text-faint);
 	}
 	.row-del {
+		position: absolute;
+		top: 50%;
+		right: 10px;
+		transform: translateY(-50%);
 		display: grid;
 		place-items: center;
+		background: none;
+		border: none;
+		cursor: pointer;
 		color: var(--text-faint);
 		padding: 3px;
 		border-radius: var(--radius-sm);
@@ -1434,17 +1447,9 @@
 	.empty.explain p {
 		margin: 0 0 10px;
 	}
-	.foot {
-		margin-top: 14px;
-		font-size: var(--fs-sm);
-		color: var(--text-faint);
-	}
 	.empty {
 		color: var(--text-faint);
 		font-size: var(--fs-lg);
 		padding: 18px;
-	}
-	.empty.small {
-		padding: 8px 0;
 	}
 </style>

@@ -2064,11 +2064,119 @@ fn parse_pip_outdated(text: &str) -> Option<Vec<Zastarale>> {
     Some(out)
 }
 
+/// `npm audit` / `outdated` nad projektem. Projektový .npmrc umí určit
+/// program místo gitu a u npm do verze 6 i skript, který npm načte při
+/// každém příkazu (onload-script); volba z příkazového řádku má přednost.
+fn npm_args(prikaz: &[&str], dir: &Path, tools: &[DevTool]) -> Vec<String> {
+    let mut a: Vec<String> = prikaz.iter().map(|s| s.to_string()).collect();
+    a.extend(["--prefix".into(), cesta_arg(dir), "--git=git".into()]);
+    let exe = exe_nastroje(tools, "npm");
+    let stare = tools
+        .iter()
+        .filter(|t| t.id == "npm")
+        .flat_map(|t| &t.installs)
+        .find(|i| i.exe == exe)
+        .and_then(|i| super::super::hlavni(i.version.as_deref()?))
+        .is_some_and(|v| v < 7);
+    // Novější npm volbu nezná a varovalo by.
+    if stare {
+        a.push("--onload-script=".into());
+    }
+    a
+}
+
+/// `pnpm audit` / `outdated` nad projektem bez jeho kódu: háčky
+/// z .pnpmfile.cjs a verze pnpm, kterou by si projekt nechal stáhnout
+/// (do verze 10 manage-package-manager-versions, od 11 pm-on-fail).
+/// Tvar `--config.<nastavení>` pnpm bere u každého příkazu a neznámé
+/// nastavení přejde.
+fn pnpm_args(prikaz: &[&str], dir: &Path) -> Vec<String> {
+    let mut a: Vec<String> = prikaz.iter().map(|s| s.to_string()).collect();
+    a.extend([
+        "--dir".into(),
+        cesta_arg(dir),
+        "--config.ignore-pnpmfile=true".into(),
+        "--config.manage-package-manager-versions=false".into(),
+        "--config.pm-on-fail=ignore".into(),
+    ]);
+    a
+}
+
+/// Proč pnpm nad projektem nespustit: configDependencies instaluje před
+/// každým příkazem a vypnout to nejde.
+fn pnpm_prekazka(dir: &Path) -> Option<String> {
+    let t = dir
+        .ancestors()
+        .find_map(|d| std::fs::read(d.join("pnpm-workspace.yaml")).ok())?;
+    String::from_utf8_lossy(&t).contains("configDependencies").then(|| {
+        "pnpm by u tohoto projektu nejdřív instaloval configDependencies — kontrolu pusť v terminálu."
+            .into()
+    })
+}
+
+/// „3.11“ z pyvenv.cfg: jen číslo k porovnání, cestu z něj nebereme.
+fn verze_venv(cfg: &str) -> Option<String> {
+    cfg.lines().find_map(|r| {
+        let (k, v) = r.split_once('=')?;
+        matches!(k.trim(), "version" | "version_info").then(|| rada_pythonu(v))?
+    })
+}
+
+fn rada_pythonu(v: &str) -> Option<String> {
+    let mut c = v.trim().split('.');
+    let (a, b) = (c.next()?.parse::<u32>().ok()?, c.next()?.parse::<u32>().ok()?);
+    Some(format!("{a}.{b}"))
+}
+
+/// Python z počítače, kterým přečíst balíčky projektu: nejlíp stejné
+/// řady jako jeho prostředí, jinak ten z PATH. Nikdy z projektu ani
+/// z jiného virtuálního prostředí — tam mohl přijít s cizím archivem.
+fn python_pocitace<'a>(tools: &'a [DevTool], root: &Path, rada: Option<&str>) -> Option<&'a DevInstall> {
+    let k = norm(root);
+    let vhodne: Vec<&DevInstall> = tools
+        .iter()
+        .filter(|t| t.id == "python")
+        .flat_map(|t| &t.installs)
+        .filter(|i| {
+            i.problem.is_none()
+                && i.exe.as_ref().is_some_and(|e| {
+                    !pod(&norm(e), &k)
+                        && !e.ancestors().skip(1).take(2).any(|d| d.join("pyvenv.cfg").exists())
+                })
+        })
+        .collect();
+    vhodne
+        .iter()
+        .find(|i| rada.is_some() && i.version.as_deref().and_then(rada_pythonu).as_deref() == rada)
+        .or_else(|| vhodne.iter().find(|i| i.active))
+        .or_else(|| vhodne.first())
+        .copied()
+}
+
+/// Balíčky prostředí jen jako data: pip z počítače čte jeho složku.
+fn pip_args(venv: &Path) -> Vec<String> {
+    let mut a: Vec<String> = [
+        "-m",
+        "pip",
+        "list",
+        "--outdated",
+        "--format=json",
+        "--disable-pip-version-check",
+        "--path",
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect();
+    a.push(cesta_arg(&venv.join(r"Lib\site-packages")));
+    a
+}
+
 fn cesta_arg(p: &Path) -> String {
     p.to_string_lossy().to_string()
 }
 
-/// (manifest, nástroj, argv k spuštění, poznámka místo spuštění).
+/// (manifest, nástroj, argv k spuštění, poznámka místo spuštění nebo
+/// k výsledku).
 type UlohaZdravi = (
     String,
     &'static str,
@@ -2109,11 +2217,15 @@ fn audit(id: &str) -> Result<Vec<AuditBlok>, String> {
                 let lock = man.lockfile.clone().unwrap_or_default();
                 match man.manager.as_deref() {
                     Some("pnpm") => match &pnpm {
-                        Some(p) => ulohy.push((lock, "pnpm", Some((p.clone(), vec!["audit".into(), "--json".into(), "--dir".into(), cesta_arg(ld)])), None)),
+                        Some(p) => {
+                            let nejde = pnpm_prekazka(ld);
+                            let a = nejde.is_none().then(|| (p.clone(), pnpm_args(&["audit", "--json"], ld)));
+                            ulohy.push((lock, "pnpm", a, nejde));
+                        }
                         None => ulohy.push((lock, "pnpm", None, Some("pnpm nebyl nalezen.".into()))),
                     },
                     Some("npm") | None => match &npm {
-                        Some(p) => ulohy.push((lock, "npm", Some((p.clone(), vec!["audit".into(), "--json".into(), "--prefix".into(), cesta_arg(ld)])), None)),
+                        Some(p) => ulohy.push((lock, "npm", Some((p.clone(), npm_args(&["audit", "--json"], ld, &tools))), None)),
                         None => ulohy.push((lock, "npm", None, Some("npm nebyl nalezen.".into()))),
                     },
                     Some(x) => ulohy.push((
@@ -2212,6 +2324,7 @@ fn audit(id: &str) -> Result<Vec<AuditBlok>, String> {
 }
 
 fn zastarale(id: &str) -> Result<Vec<OutdatedBlok>, String> {
+    let (root, _) = koren_projektu(id)?;
     let (m, _) = moduly(id, false)?;
     let tools = super::super::detekce(false).tools;
     let npm = exe_nastroje(&tools, "npm");
@@ -2235,23 +2348,14 @@ fn zastarale(id: &str) -> Result<Vec<OutdatedBlok>, String> {
                     ));
                     continue;
                 }
-                let d = cesta_arg(&man.dir);
                 match (man.manager.as_deref(), &pnpm, &npm) {
-                    (Some("pnpm"), Some(p), _) => ulohy.push((
-                        man.path.clone(),
-                        "pnpm",
-                        Some((
-                            p.clone(),
-                            vec![
-                                "outdated".into(),
-                                "--format".into(),
-                                "json".into(),
-                                "--dir".into(),
-                                d,
-                            ],
-                        )),
-                        None,
-                    )),
+                    (Some("pnpm"), Some(p), _) => {
+                        let nejde = pnpm_prekazka(&man.dir);
+                        let a = nejde
+                            .is_none()
+                            .then(|| (p.clone(), pnpm_args(&["outdated", "--format", "json"], &man.dir)));
+                        ulohy.push((man.path.clone(), "pnpm", a, nejde));
+                    }
                     (Some("pnpm"), None, _) => ulohy.push((
                         man.path.clone(),
                         "pnpm",
@@ -2261,10 +2365,7 @@ fn zastarale(id: &str) -> Result<Vec<OutdatedBlok>, String> {
                     (_, _, Some(n)) => ulohy.push((
                         man.path.clone(),
                         "npm",
-                        Some((
-                            n.clone(),
-                            vec!["outdated".into(), "--json".into(), "--prefix".into(), d],
-                        )),
+                        Some((n.clone(), npm_args(&["outdated", "--json"], &man.dir, &tools))),
                         None,
                     )),
                     _ => ulohy.push((
@@ -2285,29 +2386,24 @@ fn zastarale(id: &str) -> Result<Vec<OutdatedBlok>, String> {
                 if !videne.insert(norm(v)) {
                     continue;
                 }
-                let py = v.join(r"Scripts\python.exe");
-                if !py.is_file() {
+                let rada = std::fs::read_to_string(v.join("pyvenv.cfg"))
+                    .ok()
+                    .and_then(|t| verze_venv(&t));
+                let Some((i, py)) = python_pocitace(&tools, &root, rada.as_deref())
+                    .and_then(|i| Some((i, i.exe.clone()?)))
+                else {
+                    ulohy.push((man.path.clone(), "pip", None, Some("Python v počítači nebyl nalezen a ten přibalený v projektu WinSent nespouští.".into())));
                     continue;
-                }
-                ulohy.push((
-                    man.path.clone(),
-                    "pip",
-                    Some((
-                        py,
-                        [
-                            "-m",
-                            "pip",
-                            "list",
-                            "--outdated",
-                            "--format=json",
-                            "--disable-pip-version-check",
-                        ]
-                        .iter()
-                        .map(|s| s.to_string())
-                        .collect(),
+                };
+                // Jiná řada Pythonu může mít jiné nejnovější verze.
+                let ma = i.version.as_deref().and_then(rada_pythonu);
+                let note = match (&rada, &ma) {
+                    (Some(r), Some(m)) if r != m => Some(format!(
+                        "Porovnáno Pythonem {m} z počítače, prostředí projektu má {r}."
                     )),
-                    None,
-                ));
+                    _ => None,
+                };
+                ulohy.push((man.path.clone(), "pip", Some((py, pip_args(v))), note));
             }
             "cargo" => cargo = true,
             _ => {}
@@ -2356,7 +2452,7 @@ fn zastarale(id: &str) -> Result<Vec<OutdatedBlok>, String> {
                 tool,
                 items,
                 error: None,
-                note: None,
+                note,
             },
             Err(e) => OutdatedBlok {
                 manifest,
@@ -2448,7 +2544,7 @@ pub async fn check_dev_project_audit(id: String) -> Result<Vec<AuditBlok>, Strin
     crate::v_poolu(move || audit(&id)).await?
 }
 
-/// Zastaralé balíčky projektu (npm/pnpm outdated, pip ve venv). Jde na síť.
+/// Zastaralé balíčky projektu (npm/pnpm outdated, pip nad jeho venv). Jde na síť.
 #[tauri::command]
 pub async fn check_dev_project_outdated(id: String) -> Result<Vec<OutdatedBlok>, String> {
     crate::v_poolu(move || zastarale(&id)).await?
@@ -2611,6 +2707,58 @@ mod tests {
         );
         assert_eq!(d[5].2.as_deref(), Some("^2.0"));
         assert_eq!(pep503("Foo_Bar.baz"), "foo-bar-baz");
+    }
+
+    #[test]
+    fn z_projektu_se_nic_nespousti() {
+        use super::super::super::tests::inst;
+        let root = tmp("cizi");
+        let venv = root.join(".venv");
+        std::fs::create_dir_all(venv.join("Scripts")).unwrap();
+        std::fs::write(venv.join("pyvenv.cfg"), "home = C:\\Zlo\nversion = 3.11.4\n").unwrap();
+        let cizi = tmp("cizi-venv");
+        std::fs::create_dir_all(cizi.join("Scripts")).unwrap();
+        std::fs::write(cizi.join("pyvenv.cfg"), "").unwrap();
+        let py = |p: &Path, v: &str, active: bool| DevInstall {
+            active,
+            ..inst(v, &p.to_string_lossy(), None, Some(v))
+        };
+        let nastroj = |installs: Vec<DevInstall>| {
+            vec![DevTool { id: "python".into(), category: "lang".into(), name: "Python".into(), installs }]
+        };
+        let z_projektu = venv.join(r"Scripts\python.exe");
+        let z_jineho = cizi.join(r"Scripts\python.exe");
+        let mut vse = vec![py(&z_projektu, "3.11.4", true), py(&z_jineho, "3.11.4", true)];
+        assert!(python_pocitace(&nastroj(vse.clone()), &root, Some("3.11")).is_none());
+        vse.push(py(Path::new(r"C:\Py312\python.exe"), "3.12.1", true));
+        vse.push(py(Path::new(r"C:\Py311\python.exe"), "3.11.9", false));
+        let t = nastroj(vse);
+        let verze = |r: Option<&str>| python_pocitace(&t, &root, r).unwrap().version.clone().unwrap();
+        assert_eq!(verze(Some("3.11")), "3.11.9");
+        assert_eq!(verze(Some("3.9")), "3.12.1");
+        assert_eq!(verze(None), "3.12.1");
+        assert_eq!(verze_venv("home = x\nversion_info = 3.10.2.final.0\n").as_deref(), Some("3.10"));
+        assert_eq!(verze_venv("home = x"), None);
+        assert!(pip_args(&venv).ends_with(&["--path".into(), cesta_arg(&venv.join(r"Lib\site-packages"))]));
+
+        // Háčky a vlastní pnpm projektu jsou vypnuté u obou příkazů.
+        let a = pnpm_args(&["audit", "--json"], &root);
+        assert!(a.contains(&"--config.ignore-pnpmfile=true".to_string()));
+        assert_eq!(pnpm_prekazka(&root), None);
+        std::fs::write(root.join("pnpm-workspace.yaml"), "configDependencies:\n  x: 1.0.0\n").unwrap();
+        assert!(pnpm_prekazka(&root.join(".venv")).is_some());
+
+        // Volbu starého npm nové npm nedostane.
+        let npm = |v: &str| {
+            let mut t = nastroj(vec![inst("n", r"C:\nodejs\npm.cmd", None, Some(v))]);
+            t[0].id = "npm".into();
+            npm_args(&["audit", "--json"], &root, &t)
+        };
+        assert!(npm("6.14.18").contains(&"--onload-script=".to_string()));
+        assert_eq!(npm("11.2.0").last().unwrap(), "--git=git");
+        for d in [root, cizi] {
+            let _ = std::fs::remove_dir_all(d);
+        }
     }
 
     #[test]

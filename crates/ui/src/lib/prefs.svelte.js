@@ -24,7 +24,7 @@ const DEFAULTS = {
 	// k náhledu.
 	showSystemStartup: false,
 
-	// Nulové hodnoty v seznamu Tasks: „0.0 %" (výchozí, jako Správce
+	// Nulové hodnoty v seznamu Tasks: „0,0 %" (výchozí, jako Správce
 	// úloh), nebo pomlčka — pak jsou na první pohled vidět jen procesy,
 	// které něco dělají. Jen zobrazení; řazení i součty jdou dál
 	// z čísel.

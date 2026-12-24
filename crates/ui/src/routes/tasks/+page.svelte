@@ -1,9 +1,11 @@
 <script>
 	import { invoke } from '@tauri-apps/api/core';
 	import { zatezSystemu } from '$lib/sysload.js';
-	import { colorForLoad, colorForTemp, barvaTermoText, barvaBunky, jeNula, fmtMem, fmtBps } from '$lib/barvy.js';
+	import { colorForLoad, colorForTemp, barvaTermoText, barvaBunky, jeNula, cislo, fmtMem, fmtBps } from '$lib/barvy.js';
 	import { prefs } from '$lib/prefs.svelte.js';
-	import { openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { itemMenu, openMenu, akceKopirovat, oddelovac } from '$lib/itemmenu.svelte.js';
+	import { dialog } from '$lib/dialog.js';
+	import { pocet } from '$lib/widgets/pomoc.js';
 	import { onMount } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { page } from '$app/state';
@@ -29,6 +31,7 @@
 		ArrowUp,
 		HardDrive,
 		Lock,
+		Search,
 		ChevronRight
 	} from 'lucide-svelte';
 
@@ -65,6 +68,8 @@
 	let procs = [];
 	let error = $state('');
 	let historyLoaded = false;
+	let historieBezi = false;
+	let historieZnovu = 0;
 
 	// Metrika grafu — procentní režimy mají gradient, Síť/Disk dvě série.
 	let mode = $state('sys');
@@ -323,6 +328,8 @@
 
 	// Věta pod prázdnou tabulkou.
 	let emptyWhy = $derived.by(() => {
+		// Řádky jsou, jen je schoval filtr.
+		if (displayRows.length) return `filtru „${filter.trim()}“ nic neodpovídá`;
 		if (!daemon.alive) return 'služba neběží';
 		if (!health) return 'načítám procesy…';
 		// Sampler ještě nestihl první vzorek — po startu služby je to
@@ -493,8 +500,8 @@
 		const vel = !znamé.length
 			? '? GB'
 			: znamé.length < mods.length
-				? `nejméně ${totalGb.toFixed(0)} GB`
-				: `${totalGb.toFixed(0)} GB`;
+				? `nejméně ${cislo(totalGb)} GB`
+				: `${cislo(totalGb)} GB`;
 		const speed = mods[0]?.configured_mts || mods[0]?.speed_mts || '?';
 		const typ = mods[0]?.mem_type ? ` ${mods[0].mem_type}` : '';
 		return `${vel}${typ} (${mods.length}×) @ ${speed} MT/s`;
@@ -775,8 +782,11 @@
 	function refreshTable() {
 		cekaVzorek = hybeSe;
 		if (hybeSe) return;
+		// Přeřazený řádek prohlížeč přesune a fokus klávesnice tím ztratí.
+		const f = document.activeElement;
 		displayRows = sortRows(buildRows());
 		regroup();
+		if (f?.closest('tbody')) tick().then(() => f !== document.activeElement && f.isConnected && f.focus({ preventScroll: true }));
 	}
 
 	// Jen přeřadit to, co už je na obrazovce (klik na hlavičku sloupce,
@@ -872,10 +882,8 @@
 			diskSeries = nextSeries;
 			diskTot = push(diskTot, tot);
 
-			if (!historyLoaded) {
-				historyLoaded = true;
-				loadHistory(s, now);
-			}
+			// Nepovede-li se, zkusí se s některým z dalších vzorků znovu.
+			if (!historyLoaded && !historieBezi && now >= historieZnovu) loadHistory(s, now);
 		} catch (e) {
 			system = null;
 			error = String(e);
@@ -1008,8 +1016,10 @@
 	}
 
 	async function loadHistory(s, now) {
+		historieBezi = true;
 		try {
 			const points = await invoke('query_system_history', { from: now - 86400, to: now - 1 });
+			historyLoaded = true;
 			if (!points.length) return;
 			const total = Math.max(s.mem_total_mb, 1);
 			const hTs = [], hCpu = [], hMem = [], hSys = [], hGpu = [], hDown = [], hUp = [];
@@ -1063,7 +1073,9 @@
 			}
 			diskTot = [...hTs.slice(0, end).map((t) => totByTs.get(t) ?? 0), ...diskTot];
 		} catch {
-			// historie není fatální
+			historieZnovu = now + 5;
+		} finally {
+			historieBezi = false;
 		}
 	}
 
@@ -1136,15 +1148,13 @@
 		for (const k of keys) if (!iconUrls[k]) fetchIcon(k);
 	}
 
-	const fmtPct = (v) => (v == null ? '—' : `${v.toFixed(1)} %`);
-
 	// GPU procesu: pomlčka JEN tam, kde hodnota opravdu není — počítač
 	// čítače GPU nemá (pak chybí i celkové GPU), nebo je vzorek historie
 	// z doby před jejich ukládáním. Dřív se pomlčka psala i za nulu,
 	// zatímco CPU vedle ukazovalo „0,0 %"; pomlčka v aplikaci znamená
 	// „neměří se", takže to vypadalo, že u většiny aplikací GPU chybí.
 	const gpuMeri = $derived(histProcs != null || system?.gpu_pct != null);
-	const fmtGpu = (v) => (!gpuMeri || v == null ? '—' : `${v.toFixed(1)} %`);
+	const fmtGpu = (v) => (!gpuMeri || v == null ? '—' : `${cislo(v, 1)} %`);
 	// VRAM procesu v MB; pomlčka = čítač není, nebo náhled historie.
 	const fmtVram = (mb) => (mb == null ? '—' : fmtMem(mb * 1024 * 1024));
 
@@ -1163,8 +1173,8 @@
 				? { text: '—', barva: 'var(--text-faint)' }
 				: { text, barva: barvaBunky(text, pct) };
 		return [
-			b(`${r.sys_pct.toFixed(1)} %`, r.sys_pct),
-			b(`${r.cpu_pct.toFixed(1)} %`, r.cpu_pct),
+			b(`${cislo(r.sys_pct, 1)} %`, r.sys_pct),
+			b(`${cislo(r.cpu_pct, 1)} %`, r.cpu_pct),
 			b(fmtGpu(r.gpu_pct), r.gpu_pct),
 			b(fmtVram(r.vram_mb), vram),
 			b(fmtMem(r.ws_bytes), pamet),
@@ -1294,6 +1304,7 @@
 			clearInterval(t3);
 			zniceno = true;
 			clearTimeout(staticsTimer);
+			clearTimeout(toastCas);
 			document.removeEventListener('visibilitychange', probuzeni);
 		};
 	});
@@ -1309,6 +1320,15 @@
 	let killPlan = $state(null); // { plan, target } | { deny, target }
 	let killBusy = $state(false);
 	let killToast = $state(null);
+	let toastCas = null;
+	// Nová hláška běží celou dobu; časovač předchozí ji nesmí zhasnout.
+	function ukazToast(kind, text) {
+		clearTimeout(toastCas);
+		killToast = { kind, text };
+		toastCas = setTimeout(() => (killToast = null), 4000);
+	}
+	// Zavřít jde, jen dokud ukončení neběží.
+	const zavriKill = $derived(killBusy ? null : () => (killPlan = null));
 
 	// Kontextové menu procesu.
 	//
@@ -1402,6 +1422,36 @@
 			}
 		};
 	}
+
+	// Tlačítko „⋯" v řádku: stejná nabídka jako pravý klik. Klávesnice
+	// souřadnice nemá, bere se proto místo tlačítka; fokus jde do nabídky
+	// a po zavření zpátky.
+	let navrat = null;
+	async function menuTlacitkem(e, p, tree, g = null) {
+		const btn = e.currentTarget;
+		const klavesnici = e.detail === 0;
+		const r = btn.getBoundingClientRect();
+		menuProc(
+			{
+				preventDefault: () => e.preventDefault(),
+				stopPropagation: () => e.stopPropagation(),
+				clientX: r.left,
+				clientY: r.bottom
+			},
+			p,
+			tree,
+			g
+		);
+		if (!klavesnici) return;
+		await tick();
+		navrat = btn;
+		document.querySelector('[role="menu"] button:not(:disabled)')?.focus({ preventScroll: true });
+	}
+	$effect(() => {
+		if (itemMenu.open || !navrat) return;
+		navrat.focus({ preventScroll: true });
+		navrat = null;
+	});
 
 	function menuProc(e, p, tree, g = null) {
 		if (!p) return;
@@ -1498,26 +1548,24 @@
 				};
 			} else killPlan = { deny: r, target: p, tree };
 		} catch (e) {
-			killToast = { kind: 'deny', text: String(e) };
+			ukazToast('deny', String(e));
 		}
 		killBusy = false;
 	}
 
 	async function confirmKill() {
 		if (!killPlan?.plan || killBusy) return;
+		const { plan, target } = killPlan;
 		killBusy = true;
 		try {
-			const r = await invoke('execute_plan', { planId: killPlan.plan.plan_id });
-			killToast =
-				r.verdict === 'allow' && r.outcome === 'ok'
-					? { kind: 'ok', text: `${killPlan.target.name} ukončen` }
-					: { kind: 'deny', text: r.deny_reason ?? `nepodařilo se (${r.outcome})` };
+			const r = await invoke('execute_plan', { planId: plan.plan_id });
+			if (r.verdict === 'allow' && r.outcome === 'ok') ukazToast('ok', `${target.name} ukončen`);
+			else ukazToast('deny', r.deny_reason ?? `nepodařilo se (${r.outcome})`);
 		} catch (e) {
-			killToast = { kind: 'deny', text: String(e) };
+			ukazToast('deny', String(e));
 		}
 		killBusy = false;
 		killPlan = null;
-		setTimeout(() => (killToast = null), 4000);
 	}
 </script>
 
@@ -1528,10 +1576,17 @@
 	<div
 		class="kill-backdrop"
 		role="presentation"
-		onclick={() => (killPlan = null)}
-		onkeydown={() => {}}
+		onclick={() => zavriKill?.()}
 	>
-		<div class="kill-dialog" role="dialog" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
+		<!-- svelte-ignore a11y_click_events_have_key_events -->
+		<div
+			class="kill-dialog"
+			role="dialog"
+			tabindex="-1"
+			aria-label="Ukončení procesu"
+			use:dialog={zavriKill}
+			onclick={(e) => e.stopPropagation()}
+		>
 			{#if killPlan.deny}
 				<h2>Nelze ukončit</h2>
 				<p class="k-target">{killPlan.target.name} (pid {killPlan.target.pid})</p>
@@ -1552,9 +1607,7 @@
 					<!-- Strom kořene sahá i mimo skupinu (hra pod Steamem, terminál
 					     pod editorem) — to musí být vidět dřív než seznam kroků. -->
 					<p class="k-cizi">
-						+ {killPlan.cizi.size}
-						{killPlan.cizi.size === 1 ? 'proces' : killPlan.cizi.size < 5 ? 'procesy' : 'procesů'}
-						z jiných aplikací: {killPlan.ciziJmena.join(', ')}
+						+ {pocet(killPlan.cizi.size, 'proces', 'procesy', 'procesů')} z jiných aplikací: {killPlan.ciziJmena.join(', ')}
 					</p>
 				{/if}
 				<ul class="k-steps">
@@ -1569,7 +1622,7 @@
 				{/if}
 				<p class="k-warn">Neuložená data se ztratí. Ukončení nejde vzít zpět.</p>
 				<div class="k-actions">
-					<button class="k-btn" onclick={() => (killPlan = null)}>Zrušit</button>
+					<button class="k-btn" disabled={killBusy} onclick={zavriKill}>Zrušit</button>
 					<button class="k-btn danger" disabled={killBusy} onclick={confirmKill}>
 						{killBusy
 							? 'ukončuji…'
@@ -1595,13 +1648,26 @@
 	/>
 {/snippet}
 
+{#snippet hlava(klic, text, trida, napoveda = undefined)}
+	<th
+		class={trida}
+		class:serazeno={sortKey === klic}
+		aria-sort={sortKey === klic && text ? (sortDir === 1 ? 'ascending' : 'descending') : undefined}
+	>
+		<button title={napoveda} aria-label={text ? undefined : 'Řadit podle Sys'} onclick={() => setSort(klic)}>
+			{text}
+			{#if text && sortKey === klic}{arrow}{/if}
+		</button>
+	</th>
+{/snippet}
+
 <div class="tasks">
 	<!-- ── Hlavní časový graf ── -->
 	<section class="card chart-card">
 		<header class="card-head">
 			<div class="head-left">
 				<span class="label-tech">// systém</span>
-				<div class="seg" use:posuvne={{ druh: 'plocha' }}>
+				<div class="seg" use:posuvne>
 					{#each modes as m (m.id)}
 						<button class:active={mode === m.id} onclick={() => (mode = m.id)}>
 							{m.label}
@@ -1622,7 +1688,7 @@
 				{:else if system}
 					<span class="readout" class:sel={mode === 'sys'}><span class="k">SYS</span><span class="v w-pct"><Num value={sys.at(-1)} suffix=" %" /></span></span>
 					<span class="readout" class:sel={mode === 'cpu'}><span class="k">CPU</span><span class="v w-pct"><Num value={system.cpu_pct} suffix=" %" /></span></span>
-					<span class="readout" class:sel={mode === 'ram'}><span class="k">RAM</span><span class="v w-ram"><Num value={system.mem_used_mb / 1024} suffix=" GB" /> / {(system.mem_total_mb / 1024).toFixed(1)} GB</span></span>
+					<span class="readout" class:sel={mode === 'ram'}><span class="k">RAM</span><span class="v w-ram"><Num value={system.mem_used_mb / 1024} suffix=" GB" /> / {cislo(system.mem_total_mb / 1024, 1)} GB</span></span>
 					<span class="readout" class:sel={mode === 'gpu'}><span class="k">GPU</span><span class="v w-pct"><Num value={system.gpu_pct} suffix=" %" /></span></span>
 					<span class="readout" class:sel={mode === 'disk'}><span class="k">DISK</span><span class="v w-bps"><Num value={diskTot.at(-1)} format={fmtBps} /></span></span>
 					<span class="readout" class:sel={mode === 'net'}><span class="k">↓</span><span class="v net-down w-bps"><Num value={system.net_rx_bps} format={fmtBps} /></span></span>
@@ -1650,7 +1716,7 @@
 					{#snippet dole()}{@render sekce()}{/snippet}
 				</SadaGrafu>
 			{:else}
-				<p class="err">{statics ? 'žádné disky' : 'načítám disky…'}</p>
+				<p class="stav-prazdno">{statics ? 'Žádné disky.' : 'Načítám disky…'}</p>
 			{/if}
 		{:else if mode === 'temp'}
 			{#if grafyTeplot.length}
@@ -1668,7 +1734,11 @@
 					{#snippet dole()}{@render sekce(osaTeplot)}{/snippet}
 				</SadaGrafu>
 			{:else}
-				<p class="err">{daemon.alive ? 'žádná součástka zatím teplotu nehlásí' : 'služba neběží — graf čeká na data'}</p>
+				{#if daemon.alive}
+					<p class="stav-prazdno">Žádná součástka zatím teplotu nehlásí.</p>
+				{:else}
+					<p class="stav-chyba">Služba neběží, graf čeká na data.</p>
+				{/if}
 			{/if}
 		{:else if mode === 'prehled' && (daemon.alive || ts.length > 0)}
 			<SadaGrafu
@@ -1700,7 +1770,7 @@
 			{@render sekce()}
 			</div>
 		{:else}
-			<p class="err">{error || 'služba neběží — graf čeká na data'}</p>
+			<p class="stav-chyba">{error || 'Služba neběží, graf čeká na data.'}</p>
 		{/if}
 	</section>
 
@@ -1799,7 +1869,7 @@
 					<span class="label-tech">cache L1/L2/L3</span>
 					<span class="tile-val value-mono">
 						{statics
-							? `${(statics.l1_kb / 1024).toFixed(1)} / ${(statics.l2_kb / 1024).toFixed(0)} / ${(statics.l3_kb / 1024).toFixed(0)} MB`
+							? `${cislo(statics.l1_kb / 1024, 1)} / ${cislo(statics.l2_kb / 1024)} / ${cislo(statics.l3_kb / 1024)} MB`
 							: '—'}
 					</span>
 				</div>
@@ -1841,7 +1911,7 @@
 						</div>
 						<div class="tile">
 							<span class="label-tech">celkem</span>
-							<span class="tile-val value-mono">{(system.mem_total_mb / 1024).toFixed(1)} GB</span>
+							<span class="tile-val value-mono">{cislo(system.mem_total_mb / 1024, 1)} GB</span>
 						</div>
 						<div class="tile">
 							<span class="label-tech">využití</span>
@@ -1859,7 +1929,7 @@
 							<div class="tile">
 								<span class="label-tech">{m.slot || `slot ${mi + 1}`}</span>
 								<!-- 0 = deska velikost nehlásí, ne „0 GB". -->
-								<span class="tile-val value-mono">{m.size_mb ? `${(m.size_mb / 1024).toFixed(0)} GB` : '?'}</span>
+								<span class="tile-val value-mono">{m.size_mb ? `${cislo(m.size_mb / 1024)} GB` : '?'}</span>
 								<span class="mod-sub label-tech">
 									{m.configured_mts || m.speed_mts || '?'} MT/s
 									{m.clock_mhz ? ` · ${m.clock_mhz} MHz` : ''}
@@ -1888,14 +1958,14 @@
 						<!-- Podřádky % podle ŽIVÉHO adaptéru jako enginy: historie
 						     je nenese a bez nich by se při zámku času řada zmenšila. -->
 						{#if system?.gpu?.fan_pct != null}
-							<span class="mod-sub label-tech">{dGpu.fan_pct != null ? `${dGpu.fan_pct.toFixed(0)} %` : '—'}</span>
+							<span class="mod-sub label-tech">{dGpu.fan_pct != null ? `${cislo(dGpu.fan_pct)} %` : '—'}</span>
 						{/if}
 					</div>
 					<div class="tile">
 						<span class="label-tech">vram</span>
 						<span class="tile-val value-mono" style:color={dVramPct != null ? colorForLoad(dVramPct) : null}>
 							{#if dGpu.vram_used_mb != null}
-								<Num value={dGpu.vram_used_mb / 1024} suffix=" GB" /> / {((dGpu.vram_total_mb ?? system?.gpu?.vram_total_mb ?? 0) / 1024).toFixed(0)} GB
+								<Num value={dGpu.vram_used_mb / 1024} suffix=" GB" /> / {cislo((dGpu.vram_total_mb ?? system?.gpu?.vram_total_mb ?? 0) / 1024)} GB
 							{:else}—{/if}
 						</span>
 					</div>
@@ -1903,7 +1973,7 @@
 						<span class="label-tech">sdílená paměť</span>
 						<span class="tile-val value-mono">
 							{#if dGpu.shared_used_mb != null}
-								<Num value={dGpu.shared_used_mb / 1024} suffix=" GB" />{dGpu.shared_total_mb ? ` / ${(dGpu.shared_total_mb / 1024).toFixed(0)} GB` : ''}
+								<Num value={dGpu.shared_used_mb / 1024} suffix=" GB" />{dGpu.shared_total_mb ? ` / ${cislo(dGpu.shared_total_mb / 1024)} GB` : ''}
 							{:else}—{/if}
 						</span>
 					</div>
@@ -1922,7 +1992,7 @@
 							{/if}
 						</span>
 						{#if system?.gpu?.power_w != null && system?.gpu?.power_pct != null}
-							<span class="mod-sub label-tech">{dGpu.power_pct != null ? `${dGpu.power_pct.toFixed(0)} % limitu` : '—'}</span>
+							<span class="mod-sub label-tech">{dGpu.power_pct != null ? `${cislo(dGpu.power_pct)} % limitu` : '—'}</span>
 						{/if}
 					</div>
 					<div class="tile">
@@ -1974,7 +2044,7 @@
 						<span class="tile-val value-mono" style:color={barvaTermoText(t)}>
 							<Num value={t} decimals={0} suffix=" °C" />
 						</span>
-						<span class="mod-sub label-tech">24 h: {min.toFixed(0)}–{max.toFixed(0)} °C</span>
+						<span class="mod-sub label-tech">24 h: {cislo(min)}–{cislo(max)} °C</span>
 					</div>
 				{/each}
 				{#if !teploty.cpu}
@@ -2015,17 +2085,15 @@
 						● stav z {fmtClock(histProcs.ts)} — zámek zrušíš klikem mimo graf
 					</span>
 				{/if}
-				<input
-					class="filter value-mono"
-					type="text"
-					placeholder="hledat název nebo PID…"
-					bind:value={filter}
-				/>
+				<div class="filter">
+					<Search size={14} />
+					<input placeholder="hledat název nebo PID…" bind:value={filter} />
+				</div>
 				<!-- Přepínač: seskupené aplikace / plochý seznam procesů.
 				     Přepnutí přerovná hned — aplikace a procesy se řadí
 				     podle jiných čísel a čekat na další reorder by
 				     znamenalo pár sekund viditelně špatného pořadí. -->
-				<div class="seg" use:posuvne={{ druh: 'plocha' }}>
+				<div class="seg" use:posuvne>
 					<button
 						class:active={viewMode === 'apps'}
 						onclick={() => {
@@ -2067,61 +2135,23 @@
 				</colgroup>
 				<thead>
 					<tr>
-						<th
-							class="t-dot"
-							class:serazeno={sortKey === 'sys_pct'}
-							onclick={() => setSort('sys_pct')}
-							title="Barva tečky = nejvytíženější složka (CPU, GPU, paměť, VRAM). Klik řadí podle SYS."
-						></th>
-						<th class="t-name" class:serazeno={sortKey === 'name'} onclick={() => setSort('name')}>
-							{viewMode === 'apps' ? 'Aplikace' : 'Proces'} {#if sortKey === 'name'}{arrow}{/if}
-						</th>
-						<th class="t-pub" class:serazeno={sortKey === 'publisher'} onclick={() => setSort('publisher')}>
-							Vydavatel {#if sortKey === 'publisher'}{arrow}{/if}
-						</th>
-						<!-- PID má proces, ne aplikace. V seskupeném pohledu je
-						     buňka u víceprocesových aplikací prázdná, takže
-						     řadit podle ní nedává smysl — hlavička je tam
-						     mrtvá, aby nesvítila šipka u ničeho. -->
-						<th
-							class="t-num"
-							class:dead={viewMode === 'apps'}
-							class:serazeno={sortKey === 'pid' && viewMode !== 'apps'}
-							onclick={() => viewMode !== 'apps' && setSort('pid')}
-						>
-							PID {#if sortKey === 'pid' && viewMode !== 'apps'}{arrow}{/if}
-						</th>
-						<th class="t-num" class:serazeno={sortKey === 'sys_pct'} onclick={() => setSort('sys_pct')}>
-							Sys {#if sortKey === 'sys_pct'}{arrow}{/if}
-						</th>
-						<th class="t-num" class:serazeno={sortKey === 'cpu_pct'} onclick={() => setSort('cpu_pct')}>
-							CPU {#if sortKey === 'cpu_pct'}{arrow}{/if}
-						</th>
-						<th class="t-num" class:serazeno={sortKey === 'gpu_pct'} onclick={() => setSort('gpu_pct')} title="Využití GPU procesem">
-							GPU {#if sortKey === 'gpu_pct'}{arrow}{/if}
-						</th>
-						<th
-							class="t-num"
-							class:serazeno={sortKey === 'vram_mb'}
-							onclick={() => setSort('vram_mb')}
-							title="Paměť grafické karty, kterou proces drží. Sdílená se počítá u každého procesu, takže součet může být vyšší než skutečnost. V historii není."
-						>
-							VRAM {#if sortKey === 'vram_mb'}{arrow}{/if}
-						</th>
-						<th class="t-num" class:serazeno={sortKey === 'ws_bytes'} onclick={() => setSort('ws_bytes')}>
-							Paměť {#if sortKey === 'ws_bytes'}{arrow}{/if}
-						</th>
-						<th
-							class="t-num"
-							class:serazeno={sortKey === 'disk_bps'}
-							onclick={() => setSort('disk_bps')}
-							title="Všechno čtení a zápis procesu, nejen na disk"
-						>
-							I/O {#if sortKey === 'disk_bps'}{arrow}{/if}
-						</th>
-						<th class="t-num" class:serazeno={sortKey === 'threads'} onclick={() => setSort('threads')}>
-							Vlákna {#if sortKey === 'threads'}{arrow}{/if}
-						</th>
+						{@render hlava('sys_pct', '', 't-dot', 'Barva tečky = nejvytíženější složka (CPU, GPU, paměť, VRAM). Klik řadí podle SYS.')}
+						{@render hlava('name', viewMode === 'apps' ? 'Aplikace' : 'Proces', 't-name')}
+						{@render hlava('publisher', 'Vydavatel', 't-pub')}
+						<!-- PID má proces, ne aplikace: v seskupeném pohledu podle
+						     něj řadit nejde. -->
+						{#if viewMode === 'apps'}
+							<th class="t-num dead">PID</th>
+						{:else}
+							{@render hlava('pid', 'PID', 't-num')}
+						{/if}
+						{@render hlava('sys_pct', 'Sys', 't-num')}
+						{@render hlava('cpu_pct', 'CPU', 't-num')}
+						{@render hlava('gpu_pct', 'GPU', 't-num', 'Využití GPU procesem')}
+						{@render hlava('vram_mb', 'VRAM', 't-num', 'Paměť grafické karty, kterou proces drží. Sdílená se počítá u každého procesu, takže součet může být vyšší než skutečnost. V historii není.')}
+						{@render hlava('ws_bytes', 'Paměť', 't-num')}
+						{@render hlava('disk_bps', 'I/O', 't-num', 'Všechno čtení a zápis procesu, nejen na disk')}
+						{@render hlava('threads', 'Vlákna', 't-num')}
 					</tr>
 				</thead>
 				<tbody>
@@ -2157,12 +2187,21 @@
 										{/if}
 										{#if !single}
 											<span class="count label-tech">{g.children.length}×</span>
-											<span class="caret" class:open={open && zavirana !== g.key}><ChevronRight size={14} strokeWidth={2.25} /></span>
+											<button
+												class="caret"
+												class:open={open && zavirana !== g.key}
+												aria-label="Procesy aplikace"
+												aria-expanded={open && zavirana !== g.key}
+												onclick={(e) => {
+													e.stopPropagation();
+													toggleGroup(g.key, e.currentTarget.closest('tr'));
+												}}><ChevronRight size={14} strokeWidth={2.25} /></button>
 										{/if}
 									</span>
 								</td>
 								<td class="t-pub" title={g.publisher ?? ''}>
 									{#if g.publisher}<span class="pub label-tech">{g.publisher}</span>{/if}
+									<button class="dalsi" aria-label="Akce" onclick={(e) => menuTlacitkem(e, g.children[0], !single, g)}>⋯</button>
 								</td>
 								<td class="t-num value-mono">{single ? g.children[0].pid : ''}</td>
 								{#each bunky(g, true) as b, i (i)}
@@ -2189,7 +2228,9 @@
 											     se ukončit nesmí, a ten musí být vidět. -->
 											{#if p.ukonceni?.windows}<SystemBadge compact title={NEUKONCOVAT} />{/if}
 										</td>
-										<td class="t-pub"></td>
+										<td class="t-pub">
+											<button class="dalsi" aria-label="Akce" onclick={(e) => menuTlacitkem(e, p, false)}>⋯</button>
+										</td>
 										<td class="t-num value-mono">{p.pid}</td>
 										{#each bunky(p, false) as b, i (i)}
 											<td class="t-num value-mono" style:color={b.barva}>{b.text}</td>
@@ -2235,6 +2276,7 @@
 								</td>
 								<td class="t-pub" title={p.publisher ?? ''}>
 									{#if p.publisher}<span class="pub label-tech">{p.publisher}</span>{/if}
+									<button class="dalsi" aria-label="Akce" onclick={(e) => menuTlacitkem(e, p, false)}>⋯</button>
 								</td>
 								<td class="t-num value-mono">{p.pid}</td>
 								{#each bunky(p, false) as b, i (i)}
@@ -2302,31 +2344,6 @@
 	.graf-obal {
 		position: relative;
 	}
-	.seg {
-		display: inline-flex;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		overflow: hidden;
-	}
-	.seg button {
-		border: 0;
-		background: transparent;
-		color: var(--text-faint);
-		font-family: var(--font-mono);
-		font-size: var(--fs-2xs);
-		text-transform: uppercase;
-		letter-spacing: 0.06em;
-		padding: 0.28rem 0.7rem;
-		cursor: default;
-	}
-	.seg button:hover {
-		color: var(--text-dim);
-		background: var(--surface);
-	}
-	.seg button.active {
-		color: var(--accent);
-		background: var(--surface-hover);
-	}
 
 	.readouts {
 		display: flex;
@@ -2387,11 +2404,6 @@
 		color: var(--net-up);
 	}
 
-	.err {
-		margin: 0.6rem 0;
-		color: var(--danger);
-		font-size: var(--fs-lg);
-	}
 	.past-badge {
 		color: var(--warn);
 	}
@@ -2401,20 +2413,7 @@
 		gap: 1rem;
 	}
 	.filter {
-		width: 190px;
-		padding: 0.28rem 0.6rem;
-		border: 1px solid var(--border);
-		border-radius: var(--radius);
-		background: var(--surface);
-		color: var(--text);
-		font-size: var(--fs-xs);
-		outline: none;
-	}
-	.filter:focus {
-		border-color: var(--border-strong);
-	}
-	.filter::placeholder {
-		color: var(--text-faint);
+		width: 210px;
 	}
 
 	/* ── detail sekce ── */
@@ -2543,8 +2542,10 @@
 		overflow-y: auto;
 		min-height: 0;
 		margin: 0 -1rem;
+		container: tabulka / inline-size;
 	}
 	table {
+		--mezera: 1rem;
 		width: 100%;
 		/* separate: bordery drží u buněk i při sticky hlavičce — jinak
 		   se tečkovaná linka při scrollu na místech ztrácela */
@@ -2559,7 +2560,9 @@
 	thead th {
 		position: sticky;
 		top: 0;
-		background: #1a1b21;
+		/* Nad tlačítkem „⋯" v řádcích. */
+		z-index: 1;
+		background: var(--raised);
 		text-align: left;
 		font-family: var(--font-mono);
 		font-size: var(--fs-2xs);
@@ -2567,12 +2570,30 @@
 		letter-spacing: 0.08em;
 		font-weight: 400;
 		color: var(--text-faint);
-		padding: 0.45rem 1rem;
+		padding: 0;
 		white-space: nowrap;
+	}
+	/* Tlačítko vyplní celou hlavičku, klikat jde všude jako dřív. */
+	thead th button {
+		display: block;
+		width: 100%;
+		padding: 0.45rem var(--mezera);
+		border: 0;
+		background: none;
+		color: inherit;
+		font: inherit;
+		letter-spacing: inherit;
+		text-transform: inherit;
+		text-align: inherit;
+		cursor: pointer;
+	}
+	thead th.t-dot button {
+		position: absolute;
+		inset: 0;
 	}
 	/* Sloupec, podle kterého v tomhle pohledu nelze řadit. */
 	thead th.dead {
-		cursor: default;
+		padding: 0.45rem var(--mezera);
 		opacity: 0.5;
 	}
 	thead th.dead:hover {
@@ -2588,7 +2609,7 @@
 		color: var(--text);
 	}
 	td {
-		padding: 0.34rem 1rem;
+		padding: 0.34rem var(--mezera);
 		border-bottom: 1px solid var(--border);
 		color: var(--text-dim);
 		white-space: nowrap;
@@ -2635,6 +2656,10 @@
 		color: var(--text-faint);
 		transition: transform 130ms ease-out;
 		flex-shrink: 0;
+		padding: 0;
+		border: 0;
+		background: none;
+		cursor: pointer;
 	}
 	.caret.open {
 		transform: rotate(90deg);
@@ -2664,11 +2689,34 @@
 		white-space: nowrap;
 		text-overflow: ellipsis;
 	}
+	/* Bez stropu by sloupec roztáhl nejdelší název a tabulka by přetekla. */
+	td.t-pub {
+		position: relative;
+		max-width: 0;
+	}
 	.pub {
 		color: var(--text-faint);
 		text-transform: none;
 		letter-spacing: 0.01em;
-		opacity: 0.8;
+	}
+	.dalsi {
+		position: absolute;
+		top: 50%;
+		right: 4px;
+		transform: translateY(-50%);
+		padding: 0 6px;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-sm);
+		background: var(--panel-solid);
+		color: var(--text);
+		font: inherit;
+		line-height: 1.3;
+		cursor: pointer;
+		opacity: 0;
+	}
+	tr:hover .dalsi,
+	.dalsi:focus-visible {
+		opacity: 1;
 	}
 	/* Zámek kritického procesu — Lucide ikona, žlutě. */
 	:global(.lock-ico) {
@@ -2714,6 +2762,40 @@
 	th.t-num {
 		text-align: right;
 	}
+	/* Užší okno: čísla musí zůstat vidět bez posouvání do strany.
+	   Místo pouští nejdřív mezery, pak vlákna a text vydavatele (jeho
+	   sloupec drží tlačítko „⋯"), nakonec VRAM. */
+	@container tabulka (max-width: 1340px) {
+		table {
+			--mezera: 0.45rem;
+		}
+		.t-name {
+			max-width: max(170px, min(520px, 100cqw - 720px));
+		}
+		tr > :last-child {
+			padding-right: 1rem;
+		}
+	}
+	@container tabulka (max-width: 1000px) {
+		.t-name {
+			max-width: max(170px, 100cqw - 590px);
+		}
+		tr > :nth-child(11),
+		col:nth-child(11),
+		.pub,
+		.t-pub :global(button:not(.dalsi)) {
+			display: none;
+		}
+	}
+	@container tabulka (max-width: 760px) {
+		.t-name {
+			max-width: max(150px, 100cqw - 480px);
+		}
+		tr > :nth-child(8),
+		col:nth-child(8) {
+			display: none;
+		}
+	}
 	.empty {
 		text-align: center;
 		padding: 2rem 0;
@@ -2741,14 +2823,14 @@
 	.kill-backdrop {
 		position: fixed;
 		inset: 0;
-		background: rgba(0, 0, 0, 0.55);
+		background: var(--backdrop);
 		display: grid;
 		place-items: center;
 		z-index: 100;
 	}
 	.kill-dialog {
 		width: min(560px, 92vw);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius-lg);
 		padding: 20px 22px;
@@ -2839,7 +2921,7 @@
 		bottom: 22px;
 		left: 50%;
 		transform: translateX(-50%);
-		background: #16171c;
+		background: var(--panel-solid);
 		border: 1px solid var(--border-strong);
 		border-radius: var(--radius);
 		padding: 9px 16px;

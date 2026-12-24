@@ -77,8 +77,9 @@ pub fn plan(action: &Action) -> Vec<PlanStep> {
 
 /// Zápis startup položky (v6, SPEC kap. 7) — NIKDY mazání hodnoty:
 /// Run/složky přes StartupApproved, úlohy přes Enabled, služby přes
-/// start typ. Volá se jen po `Verdict::Allow`.
-fn apply_startup(id: &str, on: bool) -> Result<String, String> {
+/// start typ. Volá se jen po `Verdict::Allow`. `sid` = účet, který
+/// přepíná.
+fn apply_startup(id: &str, on: bool, sid: Option<&str>) -> Result<String, String> {
     let Some((source, name)) = id.split_once('|') else {
         return Err("neplatný identifikátor".into());
     };
@@ -103,7 +104,7 @@ fn apply_startup(id: &str, on: bool) -> Result<String, String> {
             // SYSTEM, takže HKEY_CURRENT_USER je hive SYSTEMU — zápis by
             // se povedl, ověření by ho přečetlo zpátky a nikdo by
             // nepoznal, že se ve skutečnosti nic nezměnilo.
-            let (root, sub) = user_scope(machine, sub)?;
+            let (root, sub) = user_scope(machine, sub, sid)?;
             win_sys::registry::write_binary(root, &sub, name, &data).map_err(|e| e.to_string())?;
             Ok(format!(
                 "StartupApproved {name} = {}",
@@ -126,13 +127,13 @@ fn apply_startup(id: &str, on: bool) -> Result<String, String> {
 }
 
 /// Aktuální stav startup položky (fáze ověření — čte se ZNOVU z OS).
-fn read_startup_state(id: &str) -> Option<bool> {
+fn read_startup_state(id: &str, sid: Option<&str>) -> Option<bool> {
     let (source, name) = id.split_once('|')?;
     match source {
         "run_user" | "run_machine" | "run_machine32" | "folder_user" | "folder_common" => {
             let (machine, sub) =
                 collector_boot::Source::parse(source).and_then(collector_boot::approved_key)?;
-            let (root, sub) = user_scope(machine, sub).ok()?;
+            let (root, sub) = user_scope(machine, sub, sid).ok()?;
             // Chybí-li hodnota, položka je povolená.
             Some(
                 win_sys::registry::read_binary(root, &sub, name)
@@ -170,8 +171,9 @@ pub struct ExecOutcome {
 }
 
 /// Fáze 3 — PROVEDENÍ: kroky v pořadí, transakčně. Selhání uprostřed
-/// → STOP + rollback už provedených kroků (undo stack, LIFO).
-pub fn execute(action: &Action) -> ExecOutcome {
+/// → STOP + rollback už provedených kroků (undo stack, LIFO). `sid` je
+/// účet klienta — uživatelské položky se přepínají jen v jeho registru.
+pub fn execute(action: &Action, sid: Option<&str>) -> ExecOutcome {
     match action {
         Action::TestToggle { key, on } => {
             let mut lock = TOGGLES.lock().expect("toggle lock");
@@ -215,7 +217,7 @@ pub fn execute(action: &Action) -> ExecOutcome {
             rolled_back: false,
             detail: format!("proces {pid} ověřen, žádná mutace"),
         },
-        Action::StartupToggle { id, on } => match apply_startup(id, *on) {
+        Action::StartupToggle { id, on } => match apply_startup(id, *on, sid) {
             Ok(detail) => ExecOutcome {
                 ok: true,
                 rolled_back: false,
@@ -245,7 +247,7 @@ pub fn execute(action: &Action) -> ExecOutcome {
 
 /// Fáze 4 — OVĚŘENÍ: výsledek proti živému stavu. NIKDY se mlčky
 /// netvářit, že akce proběhla (SPEC 17.4).
-pub fn verify(action: &Action) -> bool {
+pub fn verify(action: &Action, sid: Option<&str>) -> bool {
     match action {
         Action::TestToggle { key, on } => toggle_state(key) == Some(*on),
         // TestOp nemá trvalý stav — úspěch hlásí execute, orchestrátor
@@ -253,7 +255,7 @@ pub fn verify(action: &Action) -> bool {
         Action::TestOp { .. } => true,
         Action::CheckProc { .. } => true,
         // Přečíst ZNOVU z OS — nikdy se netvářit, že zápis prošel.
-        Action::StartupToggle { id, on } => read_startup_state(id) == Some(*on),
+        Action::StartupToggle { id, on } => read_startup_state(id, sid) == Some(*on),
         Action::KillProc { .. }
         | Action::DeleteFiles { .. }
         | Action::UninstallApp { .. }
@@ -289,14 +291,36 @@ mod tests {
             key: "test:t1".into(),
             on: true,
         };
-        assert!(execute(&a).ok);
-        assert!(verify(&a));
+        assert!(execute(&a, None).ok);
+        assert!(verify(&a, None));
         let back = Action::TestToggle {
             key: "test:t1".into(),
             on: false,
         };
-        assert!(execute(&back).ok);
-        assert!(verify(&back));
+        assert!(execute(&back, None).ok);
+        assert!(verify(&back, None));
+    }
+
+    // Uživatelská položka jen v registru toho, kdo přepíná: bez účtu
+    // nikam, s účtem do jeho HKU\<SID>, položky počítače do HKLM.
+    #[test]
+    fn uzivatelska_polozka_jen_se_znamym_uctem() {
+        let sub = r"SOFTWARE\Neco";
+        assert!(user_scope(false, sub, None).is_err());
+        assert!(user_scope(false, sub, Some("S-1-5-21-0-0-0-1")).is_err(), "nenačtený registr");
+        let (root, s) = user_scope(true, sub, None).expect("HKLM");
+        assert_eq!((root, s.as_str()), (win_sys::registry::HKEY_LOCAL_MACHINE, sub));
+        if let Some(sid) = win_sys::consent::user_hives().into_iter().next() {
+            let (root, s) = user_scope(false, sub, Some(&sid)).expect("HKU");
+            assert_eq!(root, win_sys::registry::HKEY_USERS);
+            assert_eq!(s, format!(r"{sid}\{sub}"));
+        }
+        let a = Action::StartupToggle {
+            id: "run_user|Cokoli".into(),
+            on: true,
+        };
+        assert!(!execute(&a, None).ok);
+        assert!(!verify(&a, None));
     }
 
     #[test]
@@ -305,7 +329,7 @@ mod tests {
             target: "demo".into(),
             fail_at: Some(2),
         };
-        let out = execute(&a);
+        let out = execute(&a, None);
         assert!(!out.ok);
         assert!(out.rolled_back, "krok 1 proběhl → musí se vrátit");
     }
@@ -316,25 +340,29 @@ mod tests {
             target: "demo".into(),
             fail_at: Some(1),
         };
-        let out = execute(&a);
+        let out = execute(&a, None);
         assert!(!out.ok);
         assert!(!out.rolled_back);
     }
 }
 
 /// Kam zapsat/odkud číst StartupApproved. Uživatelské položky patří do
-/// hive přihlášeného uživatele — služba běží jako SYSTEM, takže její
+/// hive toho, kdo přepíná (`sid`); bez něj se nezapisuje nikam — služba běží jako SYSTEM, takže její
 /// `HKEY_CURRENT_USER` je hive SYSTEMU. Zápis do ní by se „povedl",
 /// ověření by si ho přečetlo zpátky a nikdo by nepoznal, že se ve
 /// skutečnosti nic nezměnilo.
 fn user_scope(
     machine: bool,
     sub: &str,
+    sid: Option<&str>,
 ) -> Result<(win_sys::registry::RegKey, String), String> {
     if machine {
         return Ok((win_sys::registry::HKEY_LOCAL_MACHINE, sub.to_string()));
     }
-    let sid = collector_boot::user_hive()
-        .ok_or_else(|| "hive přihlášeného uživatele se nepodařilo najít".to_string())?;
+    let sid = sid.ok_or_else(|| "nejde zjistit, který účet položku přepíná".to_string())?;
+    // Odhlášený účet registr načtený nemá — zápis by založil prázdný klíč.
+    if win_sys::registry::enum_subkeys(win_sys::registry::HKEY_USERS, sid).is_empty() {
+        return Err("registr účtu není načtený".into());
+    }
     Ok((win_sys::registry::HKEY_USERS, format!(r"{sid}\{sub}")))
 }

@@ -7,7 +7,7 @@
 	import { CircleCheck, TriangleAlert, CircleX, CircleHelp, Eye, EyeOff, Moon } from 'lucide-svelte';
 	import SadaGrafu from '$lib/SadaGrafu.svelte';
 	import { Osa } from '$lib/osa.svelte.js';
-	import { barvaStavu, barvaTeploty, barvaZaplneni, tempTrida } from '$lib/barvy.js';
+	import { barvaStavu, barvaTeploty, barvaZaplneni } from '$lib/barvy.js';
 	import { cislo, dobaBehu, druhTeploty, fmtDisk, mezTeploty, radkyAta, radkyNvme, stavDisku } from '$lib/smart.js';
 
 	let { d, volumes = [] } = $props();
@@ -254,7 +254,7 @@
 				<div class="dl">
 					<span class="label-tech">{nazev}</span>
 					<b class="mono">{hodnota}</b>
-					<span class="pod">{pod}</span>
+					{#if pod}<span class="pod">{pod}</span>{/if}
 				</div>
 			{/each}
 		</div>
@@ -356,10 +356,10 @@
 						{#each radky as r (r.id ?? r.nazev)}
 							<tr class={r.stav}>
 								{#if ata}<td class="mono id">{r.id}</td>{/if}
-								<td class="l" title={r.popis}>
+								<td class="l" title={r.popis || null}>
 									{#if r.stav !== 'ok'}<TriangleAlert size={13} />{/if}
 									{r.nazev}
-									<span class="vysvetli">{r.popis}</span>
+									{#if r.popis}<span class="vysvetli">{r.popis}</span>{/if}
 								</td>
 								{#if ata}
 									<td class="mono">{r.hodnota}</td>
@@ -468,8 +468,8 @@
 	}
 	.kruh {
 		position: relative;
-		width: 92px;
-		height: 92px;
+		width: 100px;
+		height: 100px;
 		flex: none;
 	}
 	.kruh svg {
@@ -498,8 +498,9 @@
 		font-weight: 500;
 	}
 	.kruh .label-tech {
-		font-size: 0.54rem;
-		letter-spacing: 0.04em;
+		font-size: var(--fs-3xs);
+		letter-spacing: 0;
+		color: var(--text-dim);
 	}
 	.teplo {
 		flex: 1 1 240px;

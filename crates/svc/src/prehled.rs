@@ -423,8 +423,36 @@ pub fn zive(pamet: &[Kbelik], now: i64) -> (u32, Vec<(String, Cil)>) {
     ((now - od).max(1) as u32, v)
 }
 
-/// Jména adres z reverzního DNS; None = zkoušeno, jméno není.
-pub type DnsCache = HashMap<std::net::IpAddr, Option<String>>;
+/// Výsledek reverzního DNS. Neúspěch platí jen na čas: po probuzení se
+/// ptá dřív, než naběhne Wi-Fi, a adresy by zůstaly beze jména napořád.
+pub struct DnsJmeno {
+    pub jmeno: Option<String>,
+    /// Do kdy se znovu neptá; None = napořád.
+    do_kdy: Option<std::time::Instant>,
+}
+
+impl DnsJmeno {
+    pub fn new(p: win_sys::rdns::Preklad, ted: std::time::Instant) -> DnsJmeno {
+        use win_sys::rdns::Preklad;
+        let (jmeno, za) = match p {
+            Preklad::Jmeno(j) => (Some(j), None),
+            Preklad::NeniZaznam => (None, Some(6 * 3600)),
+            Preklad::Docasne => (None, Some(600)),
+        };
+        DnsJmeno {
+            jmeno,
+            do_kdy: za.map(|s| ted + std::time::Duration::from_secs(s)),
+        }
+    }
+
+    /// Platí ještě, nebo se má adresa přeložit znovu?
+    pub fn plati(&self, ted: std::time::Instant) -> bool {
+        self.do_kdy.is_none_or(|d| ted < d)
+    }
+}
+
+/// Jména adres z reverzního DNS. Co v ní není, se ještě nezkoušelo.
+pub type DnsCache = HashMap<std::net::IpAddr, DnsJmeno>;
 
 /// Protějšek pro UI. Neznámou adresu dá přeložit na pozadí.
 pub fn cil_se_jmenem(
@@ -434,12 +462,12 @@ pub fn cil_se_jmenem(
 ) -> core_types::proc::NetCilRow {
     let ip: Option<std::net::IpAddr> = c.adresa.parse().ok();
     let jmeno = ip.and_then(|ip| match cache.get(&ip) {
-        Some(j) => j.clone(),
-        None => {
+        Some(j) if j.plati(std::time::Instant::now()) => j.jmeno.clone(),
+        _ => {
             if collector_net::stoji_za_preklad(ip) {
                 preloz(ip);
             } else {
-                cache.insert(ip, None);
+                cache.insert(ip, DnsJmeno { jmeno: None, do_kdy: None });
             }
             None
         }
@@ -490,6 +518,36 @@ pub fn pridej_aplikace(
 mod tests {
     use super::*;
     use win_sys::etw::NetKey;
+
+    // Krátký výpadek DNS nesmí nechat adresu beze jména do restartu.
+    #[test]
+    fn neuspesny_preklad_se_zopakuje() {
+        use std::time::{Duration, Instant};
+        use win_sys::rdns::Preklad;
+        let ted = Instant::now();
+        let za = |min: u64| ted + Duration::from_secs(min * 60);
+        let j = DnsJmeno::new(Preklad::Jmeno("a.example".into()), ted);
+        assert!(j.plati(za(100_000)));
+        let d = DnsJmeno::new(Preklad::Docasne, ted);
+        assert!(d.plati(za(9)) && !d.plati(za(11)));
+        let n = DnsJmeno::new(Preklad::NeniZaznam, ted);
+        assert!(n.plati(za(300)) && !n.plati(za(361)));
+
+        let ip: std::net::IpAddr = "8.8.8.8".parse().unwrap();
+        let cil = || Cil { adresa: "8.8.8.8".into(), port: 443, rx: 0, tx: 0 };
+        let dotazu = std::cell::Cell::new(0);
+        let mut cache = DnsCache::new();
+        let zeptej = |cache: &mut DnsCache| {
+            cil_se_jmenem(cil(), cache, |_| dotazu.set(dotazu.get() + 1)).jmeno
+        };
+        assert_eq!(zeptej(&mut cache), None);
+        cache.insert(ip, DnsJmeno::new(Preklad::Docasne, ted));
+        zeptej(&mut cache);
+        assert_eq!(dotazu.get(), 1, "čerstvý neúspěch se neopakuje");
+        cache.insert(ip, DnsJmeno { jmeno: None, do_kdy: Some(ted) });
+        zeptej(&mut cache);
+        assert_eq!(dotazu.get(), 2, "prošlý se zkusí znovu");
+    }
 
     fn raw(pid: u32, ip: &str, rx: u64, tx: u64) -> (NetKey, (u64, u64)) {
         (

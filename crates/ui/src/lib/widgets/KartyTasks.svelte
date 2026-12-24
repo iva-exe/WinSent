@@ -13,7 +13,7 @@
 	import { ikony, bezIkony, chciIkonu } from './ikony.svelte.js';
 	import { barvaZateze, bps, velikost, doba } from './pomoc.js';
 	import { zatezSystemu } from '$lib/sysload.js';
-	import { barvaBunky, fmtMem, fmtBps, ROZPOCET } from '$lib/barvy.js';
+	import { barvaBunky, cislo, fmtMem, fmtBps, ROZPOCET } from '$lib/barvy.js';
 
 	// Rozměry přicházejí v jednotkách mřížky: šířka ve sloupcích,
 	// výška v řádcích (řádek je nízký, viz registr.js). Obsah se podle
@@ -126,11 +126,11 @@
 	// i tady musí mít totéž číslo (dřív GPU bez desetin a paměť
 	// desítkově, takže „1.6 GB" vedle tamních „1.50 GB").
 	function hodnotaZrouta(a) {
-		if (podle === 'sys') return `${a.sys.toFixed(1)} %`;
-		if (podle === 'cpu') return `${a.cpu.toFixed(1)} %`;
+		if (podle === 'sys') return `${cislo(a.sys, 1)} %`;
+		if (podle === 'cpu') return `${cislo(a.cpu, 1)} %`;
 		if (podle === 'ram') return fmtMem(a.ram);
 		if (podle === 'disk') return fmtBps(a.disk);
-		return `${a.gpu.toFixed(1)} %`;
+		return `${cislo(a.gpu, 1)} %`;
 	}
 	// Barva jako buňka tabulky v Tasks: pod 55 % výchozí, výš do
 	// oranžové a červené, nula zešedne. Paměť podle podílu z celku,
@@ -160,7 +160,7 @@
 		if (!s) return [];
 		const out = [];
 		if (s.thermal_throttle) out.push('procesor se přehřívá a zpomaluje');
-		if (s.disk_qlen >= 2) out.push(`fronta disku ${s.disk_qlen.toFixed(1)}`);
+		if (s.disk_qlen >= 2) out.push(`fronta disku ${cislo(s.disk_qlen, 1)}`);
 		if (s.disk_lat_ms >= 20) out.push(`latence disku ${s.disk_lat_ms.toFixed(0)} ms`);
 		return out;
 	});
@@ -171,8 +171,8 @@
 		{#if s}<Num value={s.cpu_pct} format={(v) => v.toFixed(0) + ' %'} />{:else}—{/if}
 	</span>
 	<span class="w-sub">
-		{s?.cpu_clock_mhz ? `${(s.cpu_clock_mhz / 1000).toFixed(2)} GHz` : ''}
-		{#if s?.cpu_clock_max_mhz}<span class="w-dim"> / {(s.cpu_clock_max_mhz / 1000).toFixed(1)}</span>{/if}
+		{s?.cpu_clock_mhz ? `${cislo(s.cpu_clock_mhz / 1000, 2)} GHz` : ''}
+		{#if s?.cpu_clock_max_mhz}<span class="w-dim"> / {cislo(s.cpu_clock_max_mhz / 1000, 1)}</span>{/if}
 		<!-- Teplota jako u grafiky (jen z PawnIO, jinak se nepíše nic). -->
 		{#if s?.cpu_temp_c != null}· {Math.round(s.cpu_temp_c)} °C{/if}
 	</span>
@@ -182,7 +182,7 @@
 		{#if memPct != null}<Num value={memPct} format={(v) => v.toFixed(0) + ' %'} />{:else}—{/if}
 	</span>
 	<span class="w-sub">
-		{s ? `${(s.mem_used_mb / 1024).toFixed(1)} z ${(s.mem_total_mb / 1024).toFixed(0)} GB` : ''}
+		{s ? `${cislo(s.mem_used_mb / 1024, 1)} z ${(s.mem_total_mb / 1024).toFixed(0)} GB` : ''}
 	</span>
 	{#if siroka}<MiniGraf values={ramPct} vyska={34} zatez />{/if}
 {:else if typ === 'gpu'}
@@ -194,7 +194,7 @@
 		</span>
 		<span class="w-sub">
 			{#if s.gpu?.vram_used_mb != null && s.gpu?.vram_total_mb}
-				{(s.gpu.vram_used_mb / 1024).toFixed(1)} / {(s.gpu.vram_total_mb / 1024).toFixed(0)} GB VRAM
+				{cislo(s.gpu.vram_used_mb / 1024, 1)} / {(s.gpu.vram_total_mb / 1024).toFixed(0)} GB VRAM
 			{/if}
 			{#if s.gpu?.temp_c != null}· {Math.round(s.gpu.temp_c)} °C{/if}
 		</span>
@@ -316,7 +316,7 @@
 	     MB by totéž „0.5 %" nebo „52 MB" bylo jednou bílé, jednou oranžové.
 	     Bez vzorku zůstává pomlčka ztlumená jako dřív. -->
 	<span class="w-big" style:color={u ? (u.cpu_pct > ROZPOCET.cpu_pct ? 'var(--warn)' : null) : 'var(--text-dim)'}>
-		{u ? `${u.cpu_pct.toFixed(2)} %` : '—'}
+		{u ? `${cislo(u.cpu_pct, 2)} %` : '—'}
 	</span>
 	<span class="w-sub">
 		{#if u}<span style:color={u.ws_bytes > ROZPOCET.ws_bytes ? 'var(--warn)' : null}>služba {fmtMem(u.ws_bytes)}</span> · databáze {velikost(u.db_bytes)}{/if}

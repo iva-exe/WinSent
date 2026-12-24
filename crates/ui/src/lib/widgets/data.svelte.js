@@ -213,13 +213,14 @@ export function odebirej(klice) {
 		if (!SADY[k]) continue;
 		const s = stav.get(k) ?? { pocet: 0, timer: null, bezi: false };
 		s.pocet += 1;
+		// Dřív než tik(): ten si záznam čte z mapy.
+		stav.set(k, s);
 		if (s.pocet === 1) {
 			if (k === 'cleanup') overenyReport = null;
 			s.timer = setInterval(() => tik(k), SADY[k].interval);
 			tik(k);
 			if (k === 'system') doplnHistorii();
 		}
-		stav.set(k, s);
 	}
 	return () => {
 		for (const k of klice) {

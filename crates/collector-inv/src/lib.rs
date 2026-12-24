@@ -60,6 +60,8 @@ pub struct AppEntry {
     pub version: Option<String>,
     /// InstallDate „YYYYMMDD“ → unix (půlnoc), když jde naparsovat.
     pub install_ts: Option<i64>,
+    /// SID účtu, když je program nainstalovaný jen pro něj.
+    pub ucet: Option<String>,
     pub paths: Vec<PathEntry>,
     /// Nápověda pro ikonu: DisplayIcon spec („cesta,index“) nebo cesta
     /// k .exe z UninstallString — svc z ní doplní ikonu i aplikacím,
@@ -91,9 +93,14 @@ pub fn scan() -> Vec<AppEntry> {
             publisher: None,
             version: None,
             install_ts: None,
+            ucet: u.ucet.clone(),
             paths: Vec::new(),
             icon_hint: None,
         });
+        // Stejné jméno i pro celý počítač → nepatří jednomu účtu.
+        if u.ucet.is_none() {
+            entry.ucet = None;
+        }
         entry.publisher = entry.publisher.take().or(u.publisher);
         entry.version = entry.version.take().or(u.version);
         entry.install_ts = entry.install_ts.take().or(u.install_ts);
@@ -182,6 +189,7 @@ pub fn scan() -> Vec<AppEntry> {
                 publisher: p.publisher.clone(),
                 version: p.version.clone(),
                 install_ts: parse_install_date(p.install_date.as_deref()),
+                ucet: None,
                 paths,
                 icon_hint: None,
             },
@@ -221,6 +229,7 @@ pub fn scan() -> Vec<AppEntry> {
                 publisher: pkg.publisher,
                 version: pkg.version,
                 install_ts: None,
+                ucet: None,
                 icon_hint: pkg.install_path,
                 paths,
             },
@@ -241,10 +250,15 @@ pub fn scan() -> Vec<AppEntry> {
     }
 
     // Pojistka pro všechny zdroje naráz: kořen disku ani společná složka
-    // nikdy není místo jednoho programu.
+    // nikdy není místo jednoho programu. Síťové cesty z registru jdou
+    // pryč taky: služba by se na ně hlásila účtem počítače.
     for app in apps.values_mut() {
-        app.paths
-            .retain(|p| p.role == "registry" || !win_sys::fspath::spolecna_slozka(&p.path));
+        app.paths.retain(|p| {
+            p.role == "registry"
+                || (!win_sys::fspath::spolecna_slozka(&p.path)
+                    && win_sys::fspath::je_mistni_cesta(&p.path))
+        });
+        app.icon_hint = app.icon_hint.take().filter(|i| mistni_ikona(i));
     }
 
     let mut list: Vec<AppEntry> = apps.into_values().collect();
@@ -256,8 +270,30 @@ pub fn scan() -> Vec<AppEntry> {
     list
 }
 
+/// Smí služba po téhle ikoně sáhnout? `spec` je `cesta[,index]`, i
+/// s uvozovkami a `%PROMĚNNOU%`. Holé jméno (`shell32.dll`) síť není.
+pub fn mistni_ikona(spec: &str) -> bool {
+    let cesta = match spec.rsplit_once(',') {
+        Some((c, i)) if i.trim().parse::<i32>().is_ok() => c,
+        _ => spec,
+    };
+    let cesta = cesta.trim().trim_matches('"').trim();
+    if !cesta.contains(['\\', '/']) {
+        return !cesta.contains(':');
+    }
+    // `%SystemRoot%\…` — zbytek se posuzuje za hodnotou proměnné.
+    let plna = cesta
+        .strip_prefix('%')
+        .and_then(|z| z.split_once('%'))
+        .and_then(|(v, zbytek)| Some(format!("{}{zbytek}", std::env::var(v).ok()?)));
+    let plna = plna.as_deref().unwrap_or(cesta);
+    !plna.contains('%') && win_sys::fspath::je_mistni_cesta(plna)
+}
+
 /// Záznam z Uninstall registru.
 struct UninstallEntry {
+    /// SID, když záznam leží v registru jednoho účtu.
+    ucet: Option<String>,
     /// Název podklíče (u MSI je to ProductCode `{GUID}`).
     key_name: String,
     display_name: String,
@@ -298,14 +334,16 @@ fn uninstall_entries() -> Vec<UninstallEntry> {
     // v seznamu programů úplně chyběly; naměřeno 16 kusů na jednom
     // stroji. Do hive přihlášeného uživatele se jde přes HKEY_USERS —
     // stejně, jako to o pár desítek řádků níž dělá `registry_branches`.
-    let mut roots: Vec<(RegKey, String)> = vec![
+    let mut roots: Vec<(RegKey, String, Option<String>)> = vec![
         (
             HKEY_LOCAL_MACHINE,
             r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall".to_string(),
+            None,
         ),
         (
             HKEY_LOCAL_MACHINE,
             r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall".to_string(),
+            None,
         ),
     ];
     for sid in enum_subkeys(HKEY_USERS, "") {
@@ -320,11 +358,12 @@ fn uninstall_entries() -> Vec<UninstallEntry> {
             roots.push((
                 HKEY_USERS,
                 format!(r"{sid}\SOFTWARE{w}\Microsoft\Windows\CurrentVersion\Uninstall"),
+                Some(sid.clone()),
             ));
         }
     }
     let mut out = Vec::new();
-    for (root, base) in roots {
+    for (root, base, ucet) in roots {
         let base = base.as_str();
         for sub in enum_subkeys(root, base) {
             let key = format!("{base}\\{sub}");
@@ -340,6 +379,7 @@ fn uninstall_entries() -> Vec<UninstallEntry> {
             }
             let install_ts = parse_install_date(read_string(root, &key, "InstallDate").as_deref());
             out.push(UninstallEntry {
+                ucet: ucet.clone(),
                 key_name: sub,
                 display_name: name,
                 publisher: read_string(root, &key, "Publisher"),
@@ -483,7 +523,11 @@ fn heuristic_paths(app: &mut AppEntry, profiles: &[String], programdata: &str) {
     };
     let mut found_dirs: Vec<String> = Vec::new();
     let mut try_push = |path: String, found: &mut Vec<String>| {
-        if std::path::Path::new(&path).is_dir() {
+        // Odkaz v profilu může vést na síť; ptát se smí až na ověřený cíl.
+        if std::fs::symlink_metadata(&path).is_ok()
+            && win_sys::fspath::je_mistni_cesta(&path)
+            && std::path::Path::new(&path).is_dir()
+        {
             let role = role_of(&path);
             found.push(path.clone());
             push_unique(
@@ -669,6 +713,9 @@ fn push_unique(paths: &mut Vec<PathEntry>, entry: PathEntry) {
 /// Velikost adresáře rekurzivně (on-demand, SPEC 5.2 „lazy“).
 /// Symlinky/junctiony se nenásledují (smyčky, dvojí počítání).
 pub fn dir_size(path: &str) -> u64 {
+    if !win_sys::fspath::je_mistni_cesta(path) {
+        return 0;
+    }
     let mut total = 0u64;
     let mut stack = vec![std::path::PathBuf::from(path)];
     let mut visited = 0u32;
@@ -698,6 +745,18 @@ pub fn dir_size(path: &str) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Ikona z registru uživatele nesmí službu poslat na síť.
+    #[test]
+    fn ikona_jen_z_mistniho_disku() {
+        assert!(mistni_ikona(r#""C:\Windows\explorer.exe",-1"#));
+        assert!(mistni_ikona(r"%SystemRoot%\System32\shell32.dll,4"));
+        assert!(mistni_ikona("shell32.dll,4"));
+        assert!(!mistni_ikona(r"\\server\x\u.exe,0"));
+        assert!(!mistni_ikona("//server/x/u.exe"));
+        assert!(!mistni_ikona(r"%NENI_TAKOVA%\x.ico"));
+        assert!(!mistni_ikona(r"C:\a\%NENI%\x.ico"));
+    }
 
     #[test]
     fn collapse_keeps_covering_roots() {

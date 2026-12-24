@@ -14,6 +14,8 @@ pub struct ScanApp {
     pub publisher: Option<String>,
     pub version: Option<String>,
     pub install_ts: Option<i64>,
+    /// SID účtu, když je program nainstalovaný jen pro něj.
+    pub ucet: Option<String>,
     pub paths: Vec<ScanPath>,
 }
 
@@ -26,7 +28,15 @@ pub struct ScanPath {
 
 /// Nahradí inventář výsledkem skenu: upsert aplikací i cest (velikosti
 /// se zachovávají), aplikace a cesty mimo sken zmizí (odinstalované).
-pub fn replace_inventory(conn: &mut Connection, apps: &[ScanApp]) -> Result<(), rusqlite::Error> {
+///
+/// `odhlasene` = účty (SID), jejichž registr teď není načtený. Jejich
+/// programy sken vidět nemohl, proto zůstanou — po startu počítače by
+/// jinak zmizely všechny, které jsou nainstalované jen pro uživatele.
+pub fn replace_inventory(
+    conn: &mut Connection,
+    apps: &[ScanApp],
+    odhlasene: &[String],
+) -> Result<(), rusqlite::Error> {
     let now = now_unix();
     let tx = conn.transaction()?;
     {
@@ -34,19 +44,21 @@ pub fn replace_inventory(conn: &mut Connection, apps: &[ScanApp]) -> Result<(), 
         tx.execute_batch(
             "CREATE TEMP TABLE IF NOT EXISTS scan_paths (path TEXT PRIMARY KEY) ;
              CREATE TEMP TABLE IF NOT EXISTS scan_keys  (key  TEXT PRIMARY KEY) ;
-             DELETE FROM scan_paths; DELETE FROM scan_keys;",
+             CREATE TEMP TABLE IF NOT EXISTS scan_mimo  (sid  TEXT PRIMARY KEY) ;
+             DELETE FROM scan_paths; DELETE FROM scan_keys; DELETE FROM scan_mimo;",
         )?;
         let mut upsert_app = tx.prepare_cached(
             "INSERT INTO app (identity_key, kind, display_name, publisher, version,
-                              install_date, first_seen, last_seen)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+                              install_date, first_seen, last_seen, ucet)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7, ?8)
              ON CONFLICT(identity_key) DO UPDATE SET
                  kind = excluded.kind,
                  display_name = excluded.display_name,
                  publisher = excluded.publisher,
                  version = excluded.version,
                  install_date = excluded.install_date,
-                 last_seen = excluded.last_seen",
+                 last_seen = excluded.last_seen,
+                 ucet = excluded.ucet",
         )?;
         let mut get_id = tx.prepare_cached("SELECT id FROM app WHERE identity_key = ?1")?;
         let mut upsert_path = tx.prepare_cached(
@@ -66,6 +78,7 @@ pub fn replace_inventory(conn: &mut Connection, apps: &[ScanApp]) -> Result<(), 
                 app.version,
                 app.install_ts,
                 now,
+                app.ucet,
             ])?;
             let app_id: i64 = get_id.query_row(params![app.identity_key], |r| r.get(0))?;
             tx.execute("DELETE FROM scan_paths", [])?;
@@ -91,9 +104,15 @@ pub fn replace_inventory(conn: &mut Connection, apps: &[ScanApp]) -> Result<(), 
             for app in apps {
                 mark.execute(params![app.identity_key])?;
             }
+            let mut mimo =
+                tx.prepare_cached("INSERT OR IGNORE INTO scan_mimo (sid) VALUES (?1)")?;
+            for sid in odhlasene {
+                mimo.execute(params![sid])?;
+            }
         }
         tx.execute(
-            "DELETE FROM app WHERE identity_key NOT IN (SELECT key FROM scan_keys)",
+            "DELETE FROM app WHERE identity_key NOT IN (SELECT key FROM scan_keys)
+             AND (ucet IS NULL OR ucet NOT IN (SELECT sid FROM scan_mimo))",
             [],
         )?;
     }
@@ -123,11 +142,15 @@ pub fn list_apps(conn: &Connection) -> Result<Vec<AppRow>, rusqlite::Error> {
             path_count: r.get::<_, i64>(6)?.max(0) as u32,
             // Instalační adresář v registru je, ale na disku není —
             // typicky ručně smazaná hra, po které zbyl jen záznam.
-            // Kontroluje se jen existence (levné), ne obsah.
+            // Kontroluje se jen existence (levné), ne obsah. Síťové cesty
+            // se služba neptá, viz `je_mistni_cesta`.
             missing_install: match r.get::<_, Option<String>>(7)? {
                 Some(paths) if !paths.is_empty() => paths
                     .split('|')
-                    .all(|p| !p.trim().is_empty() && !std::path::Path::new(p.trim()).exists()),
+                    .all(|p| {
+                        let p = p.trim();
+                        win_sys::fspath::je_mistni_cesta(p) && !std::path::Path::new(p).exists()
+                    }),
                 _ => false,
             },
             // Doplní služba — store do registru nesahá.
@@ -216,6 +239,7 @@ mod tests {
             publisher: None,
             version: Some("1.0".into()),
             install_ts: None,
+            ucet: None,
             paths: paths
                 .into_iter()
                 .map(|p| ScanPath {
@@ -226,9 +250,9 @@ mod tests {
                 })
                 .collect(),
         };
-        replace_inventory(&mut conn, &[app(vec!["C:\\A", "C:\\B"])]).unwrap();
+        replace_inventory(&mut conn, &[app(vec!["C:\\A", "C:\\B"])], &[]).unwrap();
         set_path_size(&conn, "app:test", "C:\\A", 12345, 1).unwrap();
-        replace_inventory(&mut conn, &[app(vec!["C:\\A"])]).unwrap();
+        replace_inventory(&mut conn, &[app(vec!["C:\\A"])], &[]).unwrap();
 
         let map = app_map(&conn, "app:test").unwrap();
         assert_eq!(map.len(), 1, "C:\\B měla zmizet");
@@ -238,8 +262,41 @@ mod tests {
         let paths = install_paths(&conn).unwrap();
         assert_eq!(paths, vec![("app:test".to_string(), "C:\\A".to_string())]);
 
-        replace_inventory(&mut conn, &[]).unwrap();
+        replace_inventory(&mut conn, &[], &[]).unwrap();
         assert!(list_apps(&conn).unwrap().is_empty(), "odinstalace maže");
         assert!(install_paths(&conn).unwrap().is_empty());
+    }
+
+    // Program nainstalovaný jen pro uživatele přežije sken, při kterém
+    // jeho majitel nebyl přihlášený; po přihlášení se pozná odinstalace.
+    #[test]
+    fn program_odhlaseneho_uctu_zustane() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::migrations::run(&conn).unwrap();
+        let app = |klic: &str, ucet: Option<&str>| ScanApp {
+            identity_key: klic.into(),
+            kind: "desktop".into(),
+            display_name: klic.into(),
+            publisher: None,
+            version: None,
+            install_ts: None,
+            ucet: ucet.map(str::to_string),
+            paths: Vec::new(),
+        };
+        let klice = |c: &Connection| -> Vec<String> {
+            list_apps(c).unwrap().into_iter().map(|a| a.identity_key).collect()
+        };
+        let (a, b) = ("S-1-5-21-1-1-1-1001", "S-1-5-21-1-1-1-1002");
+        replace_inventory(
+            &mut conn,
+            &[app("app:a", Some(a)), app("app:b", Some(b)), app("app:vsem", None)],
+            &[],
+        )
+        .unwrap();
+        // Po startu počítače: přihlášený je jen účet B, program odebral.
+        replace_inventory(&mut conn, &[], &[a.to_string()]).unwrap();
+        assert_eq!(klice(&conn), ["app:a"]);
+        replace_inventory(&mut conn, &[], &[]).unwrap();
+        assert!(klice(&conn).is_empty());
     }
 }
