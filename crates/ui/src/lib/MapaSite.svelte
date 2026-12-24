@@ -146,7 +146,7 @@
 			return {
 				id: 'anycast',
 				jmeno: sit,
-				pozn: 'Tyhle sítě mají jednu IP adresu na stovkách serverů po celém světě naráz a ozve se ten nejblíž k tobě. Který to byl, z adresy poznat nejde, takže na mapě není kam je dát.',
+				pozn: 'Jedna adresa tu patří serverům po celém světě, takže ji nejde umístit na mapu.',
 				bod: null,
 				sit
 			};
@@ -154,7 +154,7 @@
 		const cc = zeme.get(s.adresa);
 		const stred = cc && data.stredy[cc];
 		if (!stred)
-			return { id: 'nezname', jmeno: 'Neznámá poloha', pozn: 'Tyhle adresy v tabulce zemí nejsou.', bod: null };
+			return { id: 'nezname', jmeno: 'Neznámá poloha', pozn: 'Zemi těchhle adres se nepodařilo zjistit.', bod: null };
 		return { id: cc, cc, jmeno: jmenoZeme(cc), pozn: 'město neznáme, bod je uprostřed země', bod: promitni(...stred) };
 	}
 
@@ -482,7 +482,7 @@
 	<div class="legenda label-tech">
 		<span><i class="rx"></i> staženo</span>
 		<span><i class="tx"></i> odesláno</span>
-		<span title="Zem se hledá v tabulce přibalené v aplikaci, adresy se nikam neposílají. Město je známé jen u sítí, které ho mají v jménu serveru.">
+		<span title="Země se hledá jen v počítači. Na jméno serveru se Winsent ptá tvého DNS serveru a město je známé jen u některých.">
 			poloha je odhad
 		</span>
 		{#if chyba}<span class="chyba">{chyba}</span>

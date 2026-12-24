@@ -82,7 +82,7 @@
 	}
 
 	function kindLabel(k) {
-		return k === 'ethernet' ? 'kabel' : k === 'wifi' ? 'WiFi' : k === 'virtual' ? 'virtuální' : 'jiný';
+		return k === 'ethernet' ? 'kabel' : k === 'wifi' ? 'Wi-Fi' : k === 'virtual' ? 'virtuální' : 'jiný';
 	}
 
 	function speed(mbps) {
@@ -100,7 +100,7 @@
 	<header class="head">
 		<h1>Connection</h1>
 		<span class="label-tech">
-			{physical.filter((a) => a.up).length} aktivních · {report?.adapters?.length ?? 0} adaptérů
+			adaptéry: {report?.adapters?.length ?? 0} · připojené: {physical.filter((a) => a.up).length}
 		</span>
 	</header>
 
@@ -200,8 +200,7 @@
 				{/if}
 			{:else}
 				<p class="nowifi">
-					<WifiOff size={15} /> Tenhle počítač nemá WiFi adaptér — sekce sítí se proto
-					neukazuje.
+					<WifiOff size={15} /> Tenhle počítač nemá Wi-Fi adaptér.
 				</p>
 			{/if}
 

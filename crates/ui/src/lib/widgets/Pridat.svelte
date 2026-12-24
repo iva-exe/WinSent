@@ -38,7 +38,7 @@
 		<span class="label-tech">// přidat dlaždici</span>
 		<input
 			bind:value={hledani}
-			placeholder="hledat widget…"
+			placeholder="hledat dlaždici…"
 			spellcheck="false"
 			autocomplete="off"
 		/>

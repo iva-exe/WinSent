@@ -1,11 +1,11 @@
 // Co znamená port protějšku — lidsky. Port říká, jakou službu program
 // použil, ne co přenášel; víc o obsahu Winsent neví a vědět nechce.
 const PORTY = {
-	20: 'FTP — soubory',
-	21: 'FTP — soubory',
+	20: 'soubory (FTP)',
+	21: 'soubory (FTP)',
 	22: 'SSH',
 	25: 'odesílání pošty',
-	53: 'DNS — hledání adres',
+	53: 'hledání adres (DNS)',
 	80: 'web (HTTP)',
 	110: 'pošta (POP3)',
 	123: 'přesný čas (NTP)',
@@ -14,7 +14,7 @@ const PORTY = {
 	445: 'sdílené složky',
 	465: 'odesílání pošty',
 	587: 'odesílání pošty',
-	853: 'DNS — hledání adres',
+	853: 'hledání adres (DNS)',
 	993: 'pošta (IMAP)',
 	995: 'pošta (POP3)',
 	1883: 'MQTT',

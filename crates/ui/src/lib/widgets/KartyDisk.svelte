@@ -175,15 +175,12 @@
 	{:else if cleanup?.running}
 		<span class="w-empty">Analyzuji obsah disků…</span>
 	{:else}
-		<span class="w-empty">Služba analýzu spustí sama krátce po startu.</span>
+		<span class="w-empty">Analýza se spustí sama krátce po startu.</span>
 	{/if}
 {:else if typ === 'duplicity'}
 	{#if cleanup?.report}
 		<span class="w-big">{velikost(dupNavic)}</span>
-		<span class="w-sub">nejméně tolik drží kopie téhož</span>
-		<span class="w-sub">
-			{dupSkupiny.length} největších skupin · úklid je v Disks & Files
-		</span>
+		<span class="w-sub">nejméně tolik zabírají duplicity</span>
 	{:else}
 		<span class="w-empty">Analýza duplicit ještě neproběhla.</span>
 	{/if}
@@ -204,7 +201,7 @@
 				{/if}
 			</li>
 		{/each}
-		{#if !indexy.length}<li class="w-empty">Stav indexů se ještě nenačetl.</li>{/if}
+		{#if !indexy.length}<li class="w-empty">Stav hledání se ještě nenačetl.</li>{/if}
 	</ul>
 	{#if cleanup?.report?.finished_ts}
 		<span class="w-sub">poslední analýza {pred(cleanup.report.finished_ts)}</span>

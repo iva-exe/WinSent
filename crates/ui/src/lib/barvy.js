@@ -55,7 +55,7 @@ export function colorForLoad(v) {
 // zešedlá, ať se oko zastaví u řádků, které něco dělají.
 //
 // Nula tak, jak ji tabulka napíše: „0.0 %", „0.0 MB", „0 kB/s", „0".
-const NULA = /^0(\.0+)?( |$)/;
+const NULA = /^0([.,]0+)?( |$)/;
 /// Je tenhle text tabulky nula? (Pro volbu „nula jako pomlčka".)
 export const jeNula = (text) => NULA.test(text);
 /// `null` = nechat výchozí barvu buňky. `pct` je zátěž přímo, u paměti
@@ -198,24 +198,51 @@ export function barvaSignalu(pct) {
 // proces má mít v Tasks, na Home i v Incidentech totéž číslo. Dřív
 // Home psal „1.6 GB" (desítkově) a Tasks u téže aplikace „1.50 GB".
 
-/// Paměť v bajtech, binárně: „512.0 MB", „1.50 GB".
-export function fmtMem(bytes) {
-	const mb = bytes / (1024 * 1024);
-	return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
+/// Číslo s českou desetinnou čárkou a pevným počtem míst. Ne přes
+/// toLocaleString: v Tasks jich jsou tisíce za sekundu.
+export function cislo(v, mist = 0) {
+	return v == null || !Number.isFinite(v) ? '—' : v.toFixed(mist).replace('.', ',');
 }
 
-/// Přenesený objem: „1.50 GB", „3.2 MB", „12 kB" — na rozdíl od paměti
-/// bývá i v kilobajtech a „0.0 MB" by lhalo.
+/// Soubory, složky a databáze — po 1024 jako Průzkumník: „1,2 GB", „340 MB".
+export function fmtSoubor(b) {
+	if (b == null) return '—';
+	if (b < 1024) return `${b} B`;
+	const j = ['kB', 'MB', 'GB', 'TB'];
+	let v = b / 1024;
+	let i = 0;
+	while (v >= 999.5 && i < 3) {
+		v /= 1024;
+		i++;
+	}
+	return `${cislo(v, i >= 2 && v < 100 ? 1 : 0)} ${j[i]}`;
+}
+
+/// Rychlost linky v Mb/s, jak ji hlásí karta: „2,5 Gb/s", „867 Mb/s".
+export function fmtLinka(mbps) {
+	if (!mbps) return '—';
+	if (mbps < 1000) return `${mbps} Mb/s`;
+	return `${cislo(mbps / 1000, mbps % 1000 ? 1 : 0)} Gb/s`;
+}
+
+/// Paměť v bajtech, binárně: „512,0 MB", „1,50 GB".
+export function fmtMem(bytes) {
+	const mb = bytes / (1024 * 1024);
+	return mb >= 1024 ? `${cislo(mb / 1024, 2)} GB` : `${cislo(mb, 1)} MB`;
+}
+
+/// Přenesený objem: „1,50 GB", „3,2 MB", „12 kB" — na rozdíl od paměti
+/// bývá i v kilobajtech a „0,0 MB" by lhalo.
 export function fmtObjem(bytes) {
 	if (bytes >= 1024 * 1024) return fmtMem(bytes);
 	return bytes > 0 && bytes < 1024 ? '<1 kB' : `${(bytes / 1024).toFixed(0)} kB`;
 }
 
-/// Rychlost přenosu: „3.2 MB/s", „120 kB/s".
+/// Rychlost přenosu: „3,2 MB/s", „120 kB/s".
 export function fmtBps(v) {
 	if (v == null) return '—';
 	const mb = v / (1024 * 1024);
-	return mb >= 1 ? `${mb.toFixed(1)} MB/s` : `${(v / 1024).toFixed(0)} kB/s`;
+	return mb >= 1 ? `${cislo(mb, 1)} MB/s` : `${(v / 1024).toFixed(0)} kB/s`;
 }
 
 // Rozpočet samotného Winsentu (Nastavení → spotřeba nástroje). Nad ním

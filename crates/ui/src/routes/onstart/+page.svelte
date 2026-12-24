@@ -318,12 +318,12 @@
 				lastSig = podpis(items);
 				toast = {
 					kind: 'ok',
-					text: `${item.name}: ${want ? 'zapnuto' : 'vypnuto'} (${r.duration_ms} ms)`
+					text: `${item.name}: ${want ? 'zapnuto' : 'vypnuto'}`
 				};
 			} else {
 				toast = {
 					kind: 'deny',
-					text: r.deny_reason ?? `nepodařilo se (${r.outcome ?? 'chyba'})`
+					text: r.deny_reason ?? `${item.name}: přepnutí se nepovedlo`
 				};
 				load();
 			}
@@ -346,7 +346,7 @@
 
 <div class="page">
 	<header class="head">
-		<h1>Po spuštění</h1>
+		<h1>On start</h1>
 		<div class="seg" use:posuvne>
 			<button class:active={segment === 'all'} onclick={() => (segment = 'all')}>
 				Vše <i>{visibleItems.length}</i>
@@ -466,7 +466,7 @@
 									     nenabízet. Důvod chodí ze služby. -->
 									<span
 										class="locked sysitem"
-										title="Patří Windows{i.system_reason ? ` — ${i.system_reason}` : ''}. Winsent startovací položky systému nepřepíná."
+										title="Patří Windows{i.system_reason ? ` — ${i.system_reason}` : ''}. Winsent ji nepřepíná."
 									>
 										<ShieldCheck size={16} />
 									</span>
@@ -502,9 +502,7 @@
 			{/each}
 		</div>
 		<p class="foot">
-			Přepnutí nic nemaže — Windows si vypnutou položku jen poznamená (stejně jako Správce
-			úloh), takže jde kdykoli vrátit. Každá změna projde bezpečnostní vrstvou a zapíše se
-			do historie zásahů.
+			Vypnutí nic nemaže, položku jde kdykoli zase zapnout.
 		</p>
 	{/if}
 </div>

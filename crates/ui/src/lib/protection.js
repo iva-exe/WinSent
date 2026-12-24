@@ -41,14 +41,14 @@ export function ochranaRadky(report) {
 					d && name.toLowerCase().includes('defender')
 						? d[1] != null
 							? ` · definice ${d[1] === 0 ? 'dnešní' : `staré ${d[1]} d`}` +
-								(d[2] != null ? ` · rychlý sken před ${d[2]} d` : '')
+								(d[2] != null ? ` · rychlá kontrola před ${d[2]} d` : '')
 							: ''
 						: '';
 				rows.push({
 					icon: ShieldCheck,
 					name,
 					state: enabled ? 'běží' : 'vypnutý',
-					detail: (enabled ? (fresh ? 'aktuální definice' : 'ZASTARALÉ definice') : '') + extra,
+					detail: (enabled ? (fresh ? 'aktuální definice' : 'zastaralé definice') : '') + extra,
 					tone: enabled && fresh ? 'ok' : 'warn'
 				});
 			}
@@ -57,7 +57,7 @@ export function ochranaRadky(report) {
 				icon: ShieldCheck,
 				name: 'Antivirus',
 				state: 'nenalezen',
-				detail: 'Security Center žádný nehlásí',
+				detail: 'Windows žádný nehlásí',
 				tone: 'warn'
 			});
 		}
@@ -110,7 +110,7 @@ export function ochranaRadky(report) {
 					: fwVse
 						? 'zapnutý'
 						: `zapnutý (${fwOn.join(', ')})`,
-			detail: fw.map(([n, v]) => `${n}: ${v == null ? '—' : v ? 'ano' : 'NE'}`).join(' · '),
+			detail: fw.map(([n, v]) => `${n}: ${v == null ? '—' : v ? 'ano' : 'ne'}`).join(' · '),
 			tone: fwOff.length ? 'warn' : fwVse ? 'ok' : 'dim'
 		});
 
@@ -121,7 +121,7 @@ export function ochranaRadky(report) {
 			state: p.secure_boot == null ? 'není k dispozici' : p.secure_boot ? 'zapnutý' : 'vypnutý',
 			detail:
 				p.secure_boot == null
-					? 'stroj bootuje přes legacy BIOS — Secure Boot na něm neexistuje'
+					? 'počítač startuje ve starším režimu BIOS, který Secure Boot nemá'
 					: '',
 			tone: p.secure_boot == null ? 'dim' : p.secure_boot ? 'ok' : 'warn'
 		});
@@ -136,8 +136,8 @@ export function ochranaRadky(report) {
 			detail: p.tpm
 				? p.tpm[1]
 					? `specifikace ${p.tpm[1]}`
-					: 'čip v počítači je, ale Windows o něm přes WMI nic neřekly'
-				: 've stromu zařízení žádný čip není',
+					: 'čip v počítači je, ale Windows neuvádějí jeho stav'
+				: 'Windows žádný čip nevidí',
 			tone: p.tpm?.[0] && p.tpm?.[1] ? 'ok' : 'dim'
 		});
 
@@ -145,7 +145,7 @@ export function ochranaRadky(report) {
 		rows.push({
 			icon: UserCheck,
 			name: 'Řízení uživatelských účtů (UAC)',
-			state: p.uac_enabled ? 'zapnuté' : 'VYPNUTÉ',
+			state: p.uac_enabled ? 'zapnuté' : 'vypnuté',
 			detail: p.uac_enabled
 				? p.uac_admin_prompt === 0
 					? 'výzvy jsou potlačené — správce se nikdy neptá'
@@ -184,12 +184,12 @@ export function ochranaRadky(report) {
 				icon: RefreshCw,
 				name: 'Aktualizace Windows',
 				state: svcOff
-					? 'VYPNUTÉ'
+					? 'vypnuté'
 					: days == null
 						? 'nezjištěno'
 						: days === 0
 							? 'kontrolováno dnes'
-							: `kontrolováno před ${days} dny`,
+							: `kontrolováno před ${days} ${days === 1 ? 'dnem' : 'dny'}`,
 				detail: [
 					o.update_disabled_by_policy ? 'zakázané zásadou' : null,
 					o.update_service_start === 4 ? 'služba zakázaná' : null,

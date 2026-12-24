@@ -28,7 +28,7 @@
 		values2 = null,
 		mode = 'sys',
 		pinned = null,
-		labels = ['download', 'upload'],
+		labels = ['stahování', 'odesílání'],
 		// Incidenty na časové ose: [{ ts, kind }] — trojúhelníček dole
 		// (zásek žlutě, pád/BSOD červeně) + tečkovaná svislice.
 		markers = [],
@@ -575,7 +575,7 @@
 	}
 
 	function build() {
-		const faint = cssVar('--text-faint') || '#5c5c63';
+		const faint = cssVar('--text-faint') || '#88888f';
 		const grid = 'rgba(255,255,255,0.07)';
 		const netDown = cssVar('--net-down') || '#7cc0ff';
 		const netUp = cssVar('--net-up') || '#c4a7ff';

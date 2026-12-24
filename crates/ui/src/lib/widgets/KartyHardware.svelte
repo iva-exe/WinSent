@@ -103,7 +103,7 @@
 			{/each}
 		</ul>
 	{:else}
-		<span class="w-empty">Tenhle stroj teplotu nehlásí ani z jedné součástky.</span>
+		<span class="w-empty">Žádná součástka teplotu nehlásí.</span>
 	{/if}
 {:else if typ === 'moduly'}
 	{@const mods = data.sysInfo?.ram_modules ?? []}

@@ -72,7 +72,7 @@
 	const DRUH = {
 		stall: 'zásek systému',
 		app_crash: 'pád aplikace',
-		bsod: 'BSOD'
+		bsod: 'modrá obrazovka / náhlé vypnutí'
 	};
 	// Skryté incidenty se na přehled nedostanou — uživatel je schoval
 	// právě proto, aby mu nesvítily. Že nějaké jsou, se ale zamlčet
@@ -243,7 +243,7 @@
 		{/if}
 	{:else if skryto}
 		<span class="w-mid">Nic nového.</span>
-		<span class="w-sub">{skryto} incidentů máš skrytých — jsou v sekci Incidents</span>
+		<span class="w-sub">skryté incidenty: {skryto}</span>
 	{:else}
 		<span class="w-mid">Žádný incident.</span>
 		<span class="w-sub">systém jede čistě</span>

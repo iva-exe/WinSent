@@ -133,7 +133,7 @@
 		<h1>Users</h1>
 		<span class="label-tech">
 			{users.length}
-			{users.length === 1 ? 'účet' : 'účtů'} · {admins} se správcovskými právy
+			{users.length === 1 ? 'účet' : users.length > 1 && users.length < 5 ? 'účty' : 'účtů'} · {admins} se správcovskými právy
 		</span>
 		{#if report?.current_user}
 			<span class="me label-tech">přihlášen: {report.current_user}</span>
@@ -184,7 +184,7 @@
 								     Microsoft bývá nastavený úplně běžně. -->
 								<span
 									class="fact muted"
-									title="Windows u tohohle účtu heslo nevyžadují. Neznamená to, že žádné nemá — u účtů propojených s účtem Microsoft bývá tenhle příznak nastavený běžně."
+									title="Neznamená to, že účet heslo nemá. U účtů Microsoft je to běžné."
 								>
 									heslo není vyžadováno
 								</span>
@@ -215,8 +215,7 @@
 					<span class="sect-n">{report.foreign_admins.length}</span>
 				</h2>
 				<p class="note">
-					Ve skupině „{report.admin_group}" jsou i tihle — firemní účty a skupiny, které
-					v místní databázi účtů nejsou. Práva správce tu mají stejná.
+					Ve skupině „{report.admin_group}" jsou i firemní účty a skupiny. Mají tu stejná práva správce.
 				</p>
 				{#each report.foreign_admins as f (f.sid)}
 					<article class="item">
@@ -236,9 +235,7 @@
 			{/if}
 
 			<p class="note">
-				Seznam jsou účty vedené na tomhle počítači — ne všichni, kdo se sem kdy přihlásili.
-				Winsent účty jen čte: zakládat je a měnit práva umí Windows samy a mají na to
-				nástroje, které tomu rozumí líp.
+				Účty se zakládají a mění ve Windows, dostaneš se tam pravým klikem na účet.
 			</p>
 		</div>
 	{:else}

@@ -16,7 +16,7 @@ async function refresh() {
 		const pong = await invoke('ping_daemon');
 		daemon.alive = true;
 		daemon.uptime_s = pong.uptime_s;
-		daemon.detail = `uptime ${formatUptime(pong.uptime_s)} · protokol v${pong.protocol_version}`;
+		daemon.detail = `běží ${formatUptime(pong.uptime_s)}`;
 	} catch (e) {
 		daemon.alive = false;
 		daemon.uptime_s = 0;

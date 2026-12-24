@@ -108,6 +108,7 @@
 </script>
 
 <script>
+	import { cislo } from '$lib/barvy.js';
 	// Animované číslo — hodnota plyne místo skoku. Používá se napříč
 	// aplikací u všech proměnných KROMĚ řádků v listu procesů (tam by
 	// stovky animací škodily výkonu).
@@ -138,7 +139,7 @@
 	$effect(() => () => zastav(anim));
 
 	const text = $derived(
-		value == null ? '—' : format ? format(zobrazeno) : `${zobrazeno.toFixed(decimals)}${suffix}`
+		value == null ? '—' : format ? format(zobrazeno) : `${cislo(zobrazeno, decimals)}${suffix}`
 	);
 </script>
 

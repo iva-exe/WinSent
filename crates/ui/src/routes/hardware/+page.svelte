@@ -124,9 +124,9 @@
 
 	function hours(h) {
 		if (h == null) return null;
-		if (h >= 8760) return (h / 8760).toFixed(1) + ' roku provozu';
-		if (h >= 24) return Math.round(h / 24) + ' dní provozu';
-		return h + ' h provozu';
+		if (h >= 8760) return (h / 8760).toFixed(1) + ' roku';
+		if (h >= 24) return Math.round(h / 24) + ' dní';
+		return h + ' h';
 	}
 
 	function driver(d) {
@@ -257,7 +257,7 @@
 					run: () => invoke('search_web', { query: `${model} BIOS update` })
 				},
 				{
-					label: 'Výpadek proudu při ní může zničit desku',
+					label: 'Pozor: výpadek proudu při aktualizaci může zničit desku',
 					icon: 'info',
 					disabled: true
 				}
@@ -537,11 +537,8 @@
 			<h1>Hardware</h1>
 			<!-- Počítají se kusy hardwaru, ne řádky ze systému. Číslo
 			     v závorce říká, kolik zařízení z toho Windows udělaly. -->
-			<span class="total label-tech" title="V systému {hw?.devices?.length ?? 0} zařízení">
+			<span class="total label-tech" title="Windows z nich dělají {hw?.devices?.length ?? 0} položek">
 				{deviceCount} zařízení
-				{#if (hw?.devices?.length ?? 0) > deviceCount}
-					<i>({hw.devices.length} položek systému)</i>
-				{/if}
 			</span>
 			{#if problems.length}
 				<button class="alarm" onclick={jumpToProblem}>
@@ -616,7 +613,6 @@
 									{#if sys?.cpu_temp_c != null}
 										<dd>
 											{Math.round(sys.cpu_temp_c)} °C
-											<span class="note-v">zdroj: PawnIO</span>
 										</dd>
 									{:else if hw?.cpu_thermal?.celsius != null}
 										<dd>
@@ -627,9 +623,7 @@
 										<dd class="dim">
 											—
 											<span class="note-v">
-												Windows teplotu jádra nevydávají; Winsent ji umí přečíst přes
-												ovladač PawnIO na procesorech AMD Ryzen a Intel Core 2. generace
-												a novějších (PawnIO nabídne i LibreHardwareMonitor) — viz Nastavení
+												potřebuje ovladač PawnIO (viz Settings) a procesor AMD Ryzen nebo Intel Core od 2. generace
 											</span>
 										</dd>
 									{/if}
@@ -647,9 +641,7 @@
 								>
 							{/if}
 							{#if hw?.cpu_thermal?.throttling}
-								<span class="pill warn">běží pod maximem</span>
 							{:else}
-								<span class="pill ok">jede naplno</span>
 							{/if}
 						</div>
 					{:else if r.kind === 'ram'}
@@ -671,7 +663,7 @@
 									<div>
 										<dt>{m.slot || `Modul ${i + 1}`}</dt>
 										<dd>
-											{m.size_mb ? `${(m.size_mb / 1024).toFixed(0)} GB` : 'velikost ?'}{m.mem_type ? ` ${m.mem_type}` : ''} @ {m.configured_mts || '—'} MT/s
+											{m.size_mb ? `${(m.size_mb / 1024).toFixed(0)} GB` : 'neznámá velikost'}{m.mem_type ? ` ${m.mem_type}` : ''} @ {m.configured_mts || '—'} MT/s
 											<!-- MT/s jsou přenosy, takt je jejich polovina (DDR =
 											     dva přenosy za takt). Ukazují se obě čísla, protože
 											     jiné nástroje ukazují jedno nebo druhé a „1600"
@@ -725,8 +717,8 @@
 								{/if}
 								{#if !live}
 									<div class="wide">
-										<dt>Telemetrie</dt>
-										<dd class="dim">zatížení ani teplotu tahle karta přes ovladač nehlásí</dd>
+										<dt>Zatížení</dt>
+										<dd class="dim">tahle karta ho nehlásí, ani teplotu</dd>
 									</div>
 								{/if}
 								{#if hwid(r.dev)}
@@ -831,7 +823,7 @@
 								{/if}
 							</dl>
 						</div>
-						<div class="side"><span class="pill quiet">v pořádku</span></div>
+						<div class="side"></div>
 					{:else if r.kind === 'battery'}
 						<div class="ico"><BatteryCharging size={20} /></div>
 						<div class="info">
@@ -875,7 +867,7 @@
 									opotřebení {Math.round(hw.battery.wear_pct)} %
 								</span>
 							{:else}
-								<span class="pill dim">kapacity nehlásí</span>
+								<span class="pill dim">opotřebení nehlásí</span>
 							{/if}
 						</div>
 					{/if}
@@ -902,7 +894,6 @@
 					</div>
 					<div class="side">
 						{#if d.primary}<span class="pill dim">hlavní</span>{/if}
-						<span class="pill ok">připojená</span>
 					</div>
 				</article>
 			{/each}

@@ -198,7 +198,7 @@
 				<button class:active={segment === 'oem'} onclick={() => (segment = 'oem')}>
 					Od výrobců <i>{counts.oem}</i>
 				</button>
-				<button class:active={segment === 'old'} onclick={() => (segment = 'old')}>
+				<button class:active={segment === 'old'} onclick={() => (segment = 'old')} title="Ovladače od výrobců starší než 5 let. Nemusí to být chyba, novější nemusí existovat.">
 					Zastaralé od výrobců <i>{counts.old}</i>
 				</button>
 				<button class:active={segment === 'problem'} onclick={() => (segment = 'problem')}>
@@ -298,7 +298,7 @@
 							<!-- Doinstalovaný ovladač není nic špatného — je to
 							     obvykle ten správný od výrobce. Jen se hodí vědět,
 							     že nepřišel s Windows. -->
-							<span class="pill dim">od výrobce</span>
+							<span class="pill dim" title="Nebyl součástí Windows, doinstaloval se později. U grafiky, zvuku i sítě je to běžné.">od výrobce</span>
 						{:else}
 							<span class="pill quiet">z Windows</span>
 						{/if}
@@ -309,13 +309,7 @@
 			{/each}
 
 			<p class="note">
-				Winsent ovladače jen čte. Instalovat ani vracet je neumí — od toho je Windows Update,
-				který to má vyzkoušené na milionech strojů a v případě problému se umí vrátit zpátky.
-				„Od výrobce" znamená, že ovladač doinstaloval někdo zvenčí (soubor <code>oem*.inf</code>);
-				u grafiky, zvukovky nebo síťovky je to obvyklé a správné. Novější ovladač stahuj
-				jen ze stránek výrobce zařízení — weby a programy, které nabízejí „aktualizovat
-				všechny ovladače", bývají past. Stáří je zvednutý prst,
-				ne poplach: ovladač čipsetu z roku 2019 může být poslední, který kdy vyšel. Počítá se jen u ovladačů od výrobců — Windows dávají všem svým vestavěným jedno a totéž datum 21. 6. 2006 bez ohledu na to, kdy vznikly.
+				Novější ovladač stahuj jen ze stránek výrobce zařízení. Programy na „aktualizaci všech ovladačů" bývají past.
 			</p>
 		</div>
 	{:else}

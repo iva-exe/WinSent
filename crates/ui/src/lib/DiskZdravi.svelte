@@ -27,7 +27,7 @@
 	const dlazdice = $derived(
 		[
 			['V provozu', d.power_on_hours == null ? null : `${cislo(d.power_on_hours)} h`, dobaBehu(d.power_on_hours)],
-			['Zapnutí', d.zapnuti == null ? null : cislo(d.zapnuti), 'kolikrát'],
+			['Zapnutí', d.zapnuti == null ? null : cislo(d.zapnuti), ''],
 			['Zapsáno', d.zapsano == null ? null : fmtDisk(d.zapsano), 'za celý život'],
 			['Přečteno', d.precteno == null ? null : fmtDisk(d.precteno), 'za celý život'],
 			['Nečekaná vypnutí', d.nahla_vypnuti == null ? null : cislo(d.nahla_vypnuti), 'bez proudu'],

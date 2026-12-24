@@ -94,7 +94,7 @@
 		config: { label: 'Konfigurace', icon: Settings2 },
 		cache: { label: 'Mezipaměť', icon: Archive },
 		logs: { label: 'Logy', icon: ScrollText },
-		registry: { label: 'Registry', icon: BookKey }
+		registry: { label: 'Registr', icon: BookKey }
 	};
 
 	// Role cesty v mapě a co o ní ví sdílená klasifikace souborů (táž
@@ -111,8 +111,8 @@
 	const sources = {
 		msi: 'MSI',
 		msix: 'MSIX',
-		registry: 'Registry',
-		heuristic: 'Heuristika'
+		registry: 'Registr',
+		heuristic: 'Odhad'
 	};
 
 	// Počet běžících procesů per identity_key (spojení s živým během).
@@ -423,7 +423,7 @@
 				},
 				run
 					? {
-							label: `Zobrazit ${run} běžících procesů`,
+							label: `Zobrazit běžící procesy (${run})`,
 							icon: 'cpu',
 							run: () => goto(`/tasks?q=${encodeURIComponent(a.display_name)}`)
 						}
@@ -664,7 +664,7 @@
 				Programy <i>{counts.desktop}</i>
 			</button>
 			<button class:active={segment === 'msix'} onclick={() => (segment = 'msix')}>
-				Aplikace <i>{counts.msix}</i>
+				Ze Storu <i>{counts.msix}</i>
 			</button>
 			<button class:active={segment === 'running'} onclick={() => (segment = 'running')}>
 				Běžící <i>{counts.running}</i>
@@ -697,14 +697,14 @@
 			class:spinning={rescanning}
 			onclick={rescan}
 			disabled={rescanning}
-			title={rescanning ? 'Skenuji inventář…' : 'Přeskenovat inventář'}
+			title={rescanning ? 'Obnovuji seznam…' : 'Obnovit seznam'}
 		>
 			<RefreshCw size={15} />
 		</button>
 	</header>
 
 	{#if loadError}
-		<p class="empty">Nelze načíst inventář: {loadError}</p>
+		<p class="empty">Nelze načíst programy: {loadError}</p>
 	{:else}
 		<div class="cols">
 			<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
@@ -714,7 +714,7 @@
 				{#if !groupedList.length}
 					<li class="empty-row label-tech">
 						{#if !apps.length}
-							načítám inventář…
+							načítám programy…
 						{:else if filter.trim()}
 							hledání „{filter.trim()}" nic nenašlo
 						{:else}
@@ -775,7 +775,7 @@
 									</span>
 								{/if}
 								{#if run > 0}
-									<span class="run-dot" title="{run} běžících procesů">{run}</span>
+									<span class="run-dot" title="běžící procesy: {run}">{run}</span>
 								{/if}
 								<span class="row-ver mono">{a.version ?? ''}</span>
 							</button>
@@ -791,7 +791,7 @@
 					     pokyn. -->
 					<div class="d-none-sel">
 						<AppsIcon size={30} />
-						<p>Vyber aplikaci vlevo — uvidíš, kde všude na disku žije.</p>
+						<p>Vyber aplikaci vlevo.</p>
 					</div>
 				{:else}
 					{@const ks = klas(selected)}
@@ -824,7 +824,7 @@
 										onclick={() => gotoRunning(selected.identity_key)}
 										title="Ukázat v Tasks"
 									>
-										{running.get(selected.identity_key)} procesů běží
+										běžící procesy: {running.get(selected.identity_key)}
 										<ExternalLink size={12} />
 									</button>
 								{/if}
@@ -877,7 +877,7 @@
 					{/if}
 
 					{#if map.length === 0}
-						<p class="empty">Mapa souborů je prázdná (portable aplikace bez stop?).</p>
+						<p class="empty">K téhle aplikaci se nenašly žádné soubory.</p>
 					{:else}
 						<ul class="map">
 							{#each map as p (p.path)}
@@ -916,8 +916,7 @@
 							{/each}
 						</ul>
 						<p class="legend">
-							štítek = zdroj informace · <span class="lg-guess">tečkovaně</span> = odhad
-							(heuristika) — MSI/MSIX je jistota, registry vysoká jistota
+							<span class="lg-guess">tečkovaně</span> = odhad, cesta nemusí k aplikaci patřit
 						</p>
 					{/if}
 					{/if}
@@ -953,10 +952,7 @@
 						</p>
 					{/if}
 					<p class="d-note">
-						Odinstalátor je od výrobce aplikace — jeho okno a dialogy jsou jeho, ne naše.
-						Otevře se pod tvým účtem, stejně jako když ho spustíš z Ovládacích panelů; může
-						se zeptat na oprávnění správce. Winsent po něm jen zkontroluje, co zbylo — bod
-						obnovení nedělá, ten si Windows u instalací zakládají samy.
+						Otevře se odinstalátor od výrobce a může se zeptat na oprávnění správce. Winsent nevytváří bod obnovení, jen potom ukáže, co zbylo.
 					</p>
 					<div class="d-actions">
 						<button class="d-btn" onclick={() => (uninstPlan = null)}>Zrušit</button>
@@ -988,10 +984,7 @@
 						{/each}
 					</ul>
 					<p class="d-note">
-						Program na disku není — zbyl po něm jen zápis v registru, kvůli kterému se
-						pořád ukazuje v seznamu nainstalovaných. Smaže se ten zápis a složky, ve
-						kterých nic není. Kdyby v nich cokoliv zbylo, služba to odmítne. Vrátit zpět
-						to nejde, ale nepřijdeš o žádná data — žádná tam nejsou.
+						Program na disku není, zbyl po něm jen zápis v registru. Smaže se zápis a prázdné složky, o data nepřijdeš. Vrátit zpět to nejde.
 					</p>
 					<div class="d-actions">
 						<button class="d-btn" onclick={() => (purgePlan = null)}>Zrušit</button>
@@ -1018,8 +1011,7 @@
 				{:else if purgeRun.phase === 'done'}
 					<h2>Hotovo</h2>
 					<p class="d-note">
-						Po programu <b>{purgeRun.app.display_name}</b> už v registru nic není a seznam
-						je srovnaný s realitou.
+						Záznam po programu <b>{purgeRun.app.display_name}</b> je smazaný.
 					</p>
 					<div class="d-actions">
 						<button class="d-btn primary" onclick={() => (purgeRun = null)}>Zavřít</button>
@@ -1037,12 +1029,11 @@
 							{#if purgeRun.phase === 'scan'}
 								<RefreshCw size={14} class="ico-spin" />
 							{:else}·{/if}
-							přeskenovávám seznam programů
+							obnovuji seznam programů
 						</li>
 					</ul>
 					<p class="d-note">
-						Zavřít to nejde — seznam programů čte databázi, ne registr, takže dokud se
-						nepřeskenuje, ukazoval by smazanou položku dál. Chvilku to trvá.
+						Chvilku to trvá, okno pak půjde zavřít.
 					</p>
 				{/if}
 			</div>
@@ -1059,8 +1050,7 @@
 					ho na hlavním panelu; může čekat na potvrzení oprávnění správce.
 				</p>
 				<p class="d-why">
-					Až skončí, projdeme všechny cesty aplikace a ukážeme, co po ní zbylo. Poznáme to
-					sami — a když ne, klikni na Hotovo.
+					Až skončí, Winsent ukáže, co po aplikaci zbylo. Když se okno samo nezmění, klikni na Hotovo.
 				</p>
 				<div class="d-actions">
 					<button class="d-btn" onclick={finishUninstall}>Hotovo, zkontroluj</button>
@@ -1083,26 +1073,21 @@
 					     práci udělají až po potvrzení ve svém okně. Hlásit
 					     tady „selhalo" znamenalo posílat člověka pořád
 					     dokola dělat něco, co se nikdy nepokazilo. -->
-					<h2>Odinstalaci převzal launcher</h2>
+					<h2>Dokonči odinstalaci v jiném programu</h2>
 					<p class="d-note">
-						{uninstResult.app.display_name} spravuje jiný program (Steam, Epic Games a podobně).
-						Winsent mu odinstalaci předal — dokonči ji v jeho okně. Až bude hotovo, zmizí
-						aplikace ze seznamu sama při dalším skenu.
+						{uninstResult.app.display_name} spravuje jiný program (třeba Steam nebo Epic Games). Dokonči odinstalaci v jeho okně, aplikace pak ze seznamu sama zmizí.
 					</p>
 				{:else if uninstResult.stillInstalled}
 					<h2>{uninstResult.app.display_name} je pořád nainstalovaná</h2>
 					<p class="d-note">
-						V registru je dál — odinstalátor nejspíš skončil dřív, než odinstalaci dokončil
-						(zavřený nebo zrušený). Můžeš to zkusit znovu.
+						Odinstalátor nejspíš skončil předčasně. Můžeš to zkusit znovu.
 					</p>
 				{:else}
 					<h2>{uninstResult.app.display_name} odinstalováno</h2>
 				{/if}
 				{#if uninstResult.leftovers.length}
 					<p class="d-note">
-						Na disku zůstalo {uninstResult.leftovers.length} položek. Často jsou to tvoje data —
-						profily, nastavení, uložené pozice ve hře. Projdi si je a smaž jen to, co opravdu
-						nechceš.
+						Na disku zůstaly tyhle položky ({uninstResult.leftovers.length}). Často jsou to tvoje data, třeba nastavení nebo uložené hry. Smaž jen to, co nechceš.
 					</p>
 					<ul class="d-steps">
 						{#each uninstResult.leftovers as p (p)}
@@ -1128,7 +1113,7 @@
 						{/each}
 					</ul>
 				{:else if !uninstResult.stillInstalled}
-					<p class="d-note">Na disku po ní nic nezbylo — všechny známé cesty jsou pryč.</p>
+					<p class="d-note">Na známých místech po ní nic nezbylo.</p>
 				{/if}
 				<div class="d-actions">
 					<button class="d-btn" onclick={() => (uninstResult = null)}>Zavřít</button>

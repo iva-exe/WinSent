@@ -114,7 +114,7 @@ const SEZNAM = [
 	w('graf', 'Živý průběh', 'Tasks', '/tasks', ChartLine, 'posledních pár minut systému, CPU, RAM, GPU nebo sítě', KartyTasks, ['system'], [4, 4], { min: [2, 3] }),
 	w('jadra', 'Jádra', 'Tasks', '/tasks', Grid3x3, 'zátěž jednotlivých jader', KartyTasks, ['system'], [2, 2]),
 	w('zrouti', 'Žrouti', 'Tasks', '/tasks', Flame, 'kdo právě bere nejvíc, s přepínačem metriky', KartyTasks, ['procs', 'system'], [2, 4], { min: [2, 3] }),
-	w('seka', 'Proč to seká', 'Tasks', '/tasks', Gauge, 'hard faulty, fronta disku, throttling', KartyTasks, ['system'], [1, 2]),
+	w('seka', 'Proč to seká', 'Tasks', '/tasks', Gauge, 'nedostatek paměti, vytížený disk, přehřívání', KartyTasks, ['system'], [1, 2]),
 	w('uptime', 'Běh systému', 'Tasks', '/tasks', Clock, 'jak dlouho běží a kolik toho drží', KartyTasks, ['system'], [1, 2]),
 	w('diskrychlost', 'Disky teď', 'Tasks', '/tasks', HardDrive, 'čtení a zápis na fyzických discích', KartyTasks, ['system', 'sysInfo'], [2, 2]),
 	w('samotny', 'Winsent sám', 'Tasks', '/tasks', Database, 'co spotřebuje samotný Winsent', KartyTasks, ['samotny'], [1, 2]),
@@ -135,7 +135,7 @@ const SEZNAM = [
 	w('smart', 'Zdraví disků', 'Disks & Files', '/files', Gauge, 'stav, životnost a odsloužené hodiny', KartyDisk, ['volumes'], [2, 2]),
 	w('velke', 'Co zabírá místo', 'Disks & Files', '/files', FolderTree, 'největší složky a soubory', KartyDisk, ['cleanup'], [2, 4], { min: [2, 3] }),
 	w('duplicity', 'Duplicity', 'Disks & Files', '/files', Copy, 'kolik místa drží kopie téhož', KartyDisk, ['cleanup'], [1, 2]),
-	w('indexy', 'Stav indexů', 'Vyhledávání', '/search', FileSearch, 'na kterých discích už hledání funguje', KartyDisk, ['cleanup', 'volumes'], [2, 3], {
+	w('indexy', 'Připravenost hledání', 'Vyhledávání', '/search', FileSearch, 'na kterých discích už hledání funguje', KartyDisk, ['cleanup', 'volumes'], [2, 3], {
 		// Bez seznamu indexování by každý svazek vyšel jako „hledat se
 		// dá jen v NTFS" — nepravda, proto jsou hlavní obě sady.
 		hlavni: ['cleanup', 'volumes']
@@ -143,10 +143,10 @@ const SEZNAM = [
 
 	// -- Programs -----------------------------------------------------
 	w('naposledy', 'Naposledy otevřené', 'Vyhledávání', '/search', Clock4, 'zkratka na to, co jsi otevíral z hledání', KartyProgramy, [], [2, 4], { min: [2, 2] }),
-	w('inventar', 'Inventář', 'Programs', '/programs', Blocks, 'kolik je nainstalováno a kolik běží', KartyProgramy, ['apps', 'system'], [2, 2]),
+	w('inventar', 'Nainstalované programy', 'Programs', '/programs', Blocks, 'kolik je nainstalováno a kolik běží', KartyProgramy, ['apps', 'system'], [2, 2]),
 	w('duchove', 'Duchové po programech', 'Programs', '/programs', Ghost, 'zápisy bez souborů na disku', KartyProgramy, ['apps'], [1, 2]),
 	w('nove', 'Nově přibylo', 'Programs', '/programs', PackagePlus, 'co se nainstalovalo naposledy', KartyProgramy, ['apps'], [2, 3]),
-	w('sken', 'Inventář aplikací', 'Programs', '/programs', RotateCw, 'kdy proběhl sken a ruční přeskenování', KartyProgramy, [], [1, 2]),
+	w('sken', 'Obnovení seznamu programů', 'Programs', '/programs', RotateCw, 'kdy se seznam naposledy obnovil', KartyProgramy, [], [1, 2]),
 
 	// -- Security, incidenty, start, účty -----------------------------
 	w('ochrana', 'Ochrana v kostce', 'Security', '/security', Shield, 'antivirus, firewall, UAC, šifrování', KartyBezpeci, ['security'], [2, 4], { min: [2, 2] }),
@@ -162,10 +162,10 @@ const SEZNAM = [
 	w('audit', 'Co Winsent udělal', 'Historie', '/history', History, 'provedené a zamítnuté akce', KartyBezpeci, ['audit'], [2, 3]),
 
 	// -- Síť ----------------------------------------------------------
-	w('prenos', 'Přenos teď', 'Network', '/network', ArrowDownUp, 'download a upload v reálném čase', KartySit, ['system'], [1, 2]),
+	w('prenos', 'Přenos teď', 'Network', '/network', ArrowDownUp, 'aktuální stahování a odesílání', KartySit, ['system'], [1, 2]),
 	w('stahuje', 'Kdo teď stahuje', 'Network', '/network', Router, 'aplikace podle stahování', KartySit, ['network'], [2, 4], { min: [2, 2] }),
 	w('spojeni', 'Aktivní spojení', 'Network', '/network', Network, 'kolik jich je a kolik aplikací je drží', KartySit, ['network'], [1, 2]),
-	w('porty', 'Naslouchající porty', 'Network', '/network', Ear, 'otevřené brány mimo tento počítač', KartySit, ['network'], [2, 3]),
+	w('porty', 'Naslouchající porty', 'Network', '/network', Ear, 'porty dostupné i mimo tento počítač', KartySit, ['network'], [2, 3]),
 	w('linka', 'Linka', 'Connection', '/connection', Wifi, 'kterou kartou jsi připojený', KartySit, ['connection'], [2, 2]),
 	w('adresa', 'Adresa v síti', 'Connection', '/connection', Globe, 'IP, brána a DNS', KartySit, ['connection'], [2, 2]),
 	w('signal', 'Signál WiFi', 'Connection', '/connection', Signal, 'síla připojené sítě', KartySit, ['connection'], [1, 2]),

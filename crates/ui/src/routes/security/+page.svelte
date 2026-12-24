@@ -78,16 +78,17 @@
 		'Řízení uživatelských účtů (UAC)':
 			'Ptá se, než program změní systém. Vypnuté UAC znamená, že se ptát nikdo nebude.',
 		'Šifrování disku (BitLocker)':
-			'Bez šifrování si obsah disku přečte kdokoliv, kdo ho vyndá z počítače. Na stolním počítači doma to spousta lidí vědomě nemá.',
-		Antivirus: 'Žádný antivirus systém nehlásí — Windows Defender bývá vypnutý, když je nainstalovaný jiný.',
+			'Bez šifrování si obsah disku přečte kdokoliv, kdo ho vyndá z počítače.',
+		Antivirus: 'Počítač teď nic nehlídá. Zapni ochranu v aplikaci Zabezpečení Windows.',
+		'Dva antiviry naráz': 'Navzájem se brzdí a můžou se rušit. Nech jen jeden.',
 		'Aktualizace Windows':
-			'Záplaty zavírají díry, kterými se do systému dostávají útoky. Winsent odsud nic neinstaluje ani nemění — jen ukazuje, kdy systém naposledy kontroloval.'
+			'Záplaty zavírají díry, kterými se do systému dostávají útoky.'
 	};
 
 	// Vysvětlivka k antiviru je společná bez ohledu na jeho jméno.
 	function explainFor(name) {
 		if (explain[name]) return explain[name];
-		return 'Sleduje soubory a procesy a zasahuje, když najde něco škodlivého. Důležité je hlavně to, že běží a má aktuální definice.';
+		return 'Sleduje soubory a programy a zasáhne, když najde něco škodlivého.';
 	}
 
 	// ── Oprávnění seskupená podle schopnosti ──
@@ -319,7 +320,7 @@
 	<header class="head">
 		<h1>Security</h1>
 		<span class="label-tech">
-			{permCount} aplikací · {permGroups.length} kategorií
+			{permCount} oprávnění
 		</span>
 		{#if osLine}
 			<span class="os-line label-tech">{osLine}</span>
@@ -366,10 +367,6 @@
 			<!-- ── 2. Oprávnění aplikací ── -->
 			<div class="split">
 				<h2><Camera size={17} /> Kdo má přístup k čemu</h2>
-				<p>
-					Oprávnění po kategoriích — kategorie jsou zavřené, klikni na ni pro rozbalení. U každé aplikace je
-					vidět, kdy schopnost použila naposledy a kolik času ji držela za posledních 30 dnů.
-				</p>
 			</div>
 			{#each permGroups as g (g.cap)}
 				{@const capIsOpen = capOpen(g.cap)}
@@ -410,7 +407,7 @@
 											? 'Starší verze mají jiné nastavení — rozklikni'
 											: 'Starší verze téže aplikace'}
 									>
-										{p.versions.length - 1} starších verzí
+										starší verze: {p.versions.length - 1}
 										{#if p.mixed}· liší se{/if}
 										<ChevronRight class="vers-caret" size={12} strokeWidth={2.25} />
 									</button>
@@ -435,7 +432,7 @@
 								<!-- Win32: deklarace bez vynucení. Nikdy zelená. -->
 								<span
 									class="p-state warn"
-									title="Klasická aplikace se ke kameře či mikrofonu může dostat i mimo tohle nastavení (přes ovladač). Windows to na rozdíl od balených aplikací tvrdě nevynucují."
+									title="Klasický program může tohle nastavení obejít, Windows ho u něj nevynucují."
 								>
 									<TriangleAlert size={12} /> odepřeno · nevynuceno
 								</span>
@@ -484,9 +481,7 @@
 			{/each}
 
 			<p class="note">
-				Stav ochrany i oprávnění jsou fakta přečtená ze systému — Winsent nic nehodnotí ani
-				neskenuje. U klasických aplikací Windows „odepřeno" tvrdě nevynucují; jantarová barva
-				říká přesně tohle, protože falešný pocit ochrany je horší než žádný.
+				Oranžové „odepřeno": klasický program může zákaz obejít.
 			</p>
 		</div>
 	{/if}

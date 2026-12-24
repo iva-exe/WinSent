@@ -180,13 +180,13 @@
 			items: [
 				r.proc_count
 					? {
-							label: `Zobrazit ${r.proc_count} procesů`,
+							label: `Zobrazit ${procLabel(r.proc_count)}`,
 							icon: 'cpu',
 							run: () => gotoRunning(r.identity_key)
 						}
 					: null,
 				{
-					label: 'Najít v Programech',
+					label: 'Najít v Programs',
 					icon: 'app',
 					run: () => goto(`/programs?q=${encodeURIComponent(r.app_name)}`)
 				},
@@ -276,7 +276,7 @@
 	<header class="head">
 		<h1>Network</h1>
 		<span class="label-tech">
-			{totals.apps} aplikací · {totals.est} aktivních · {totals.listen} naslouchá
+			{totals.apps} aplikací · {totals.est} spojení · {totals.listen} naslouchá
 		</span>
 		{#if bps(totals.rx) || bps(totals.tx)}
 			<span class="head-rates">
@@ -415,12 +415,6 @@
 								{:else}
 									{selected.proc_count ? procLabel(selected.proc_count) : 'teď neběží nebo nemá spojení'}
 								{/if}
-								· {selected.conns.length}
-								{selected.conns.length === 1
-									? 'záznam'
-									: selected.conns.length < 5
-										? 'záznamy'
-										: 'záznamů'}
 								{#if bps(selected.rx_bps)}
 									· <span class="down">↓ {bps(selected.rx_bps)}</span>{/if}
 								{#if bps(selected.tx_bps)}
@@ -458,8 +452,7 @@
 					{#if listeningPorts.length}
 						<h3 class="label-tech">// na čem naslouchá ({listeningPorts.length})</h3>
 						<p class="d-note">
-							Otevřená brána dovnitř — jiné programy nebo počítače se sem mohou připojit.
-							U aplikací je to běžné (místní služby, synchronizace); je to informace, ne poplach.
+							Jiné programy nebo počítače se sem můžou připojit. U aplikací je to běžné.
 						</p>
 						<table>
 							<thead>

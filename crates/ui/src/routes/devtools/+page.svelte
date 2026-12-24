@@ -400,14 +400,6 @@
 			{/each}
 		</div>
 		{#if stranka.zalozka === 'nastroje'}
-			{#if dto}
-				<span class="sub">
-					{pocet(pocetNastroju, 'nástroj', 'nástroje', 'nástrojů')} · sken {fmtCas(dto.scanned_ts)}
-					{#if kAktualizaci}
-						· <span class="sub-warn">{kAktualizaci} k aktualizaci</span>
-					{/if}
-				</span>
-			{/if}
 			<div class="filter">
 				<Search size={14} />
 				<input placeholder="hledat nástroj…" bind:value={filter} />
@@ -425,15 +417,13 @@
 				class="refresh"
 				onclick={() => nacist(true)}
 				disabled={skenuje}
-				title={skenuje ? 'Hledám nástroje…' : 'Obnovit — znovu najít nástroje a jejich verze'}
+				title={skenuje ? 'Hledám nástroje…' : 'Obnovit'}
 			>
 				{#if skenuje}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
 			</button>
 		{:else if stranka.zalozka === 'projekty'}
-			{#if projekty.dto}
-				<span class="sub">
-					sken {fmtCas(projekty.dto.scanned_ts)} · index {projekty.dto.volumes.join(' ') || '—'}
-				</span>
+			{#if projekty.dto?.volumes.length}
+				<span class="sub">disky {projekty.dto.volumes.join(' ')}</span>
 			{/if}
 			<div class="filter">
 				<Search size={14} />
@@ -443,14 +433,11 @@
 				class="refresh"
 				onclick={obnovitZalozku}
 				disabled={projekty.nacita}
-				title={projekty.nacita ? 'Hledám projekty…' : 'Obnovit — znovu najít projekty a přečíst stav gitu'}
+				title={projekty.nacita ? 'Hledám projekty…' : 'Obnovit'}
 			>
 				{#if projekty.nacita}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
 			</button>
 		{:else if stranka.zalozka === 'knihovny'}
-			{#if knihovny.dto}
-				<span class="sub">sken {fmtCas(knihovny.dto.scanned_ts)}</span>
-			{/if}
 			<div class="filter">
 				<Search size={14} />
 				<input placeholder="hledat balíček…" bind:value={knihovny.filter} />
@@ -459,19 +446,19 @@
 					class="refresh"
 					onclick={obnovitZalozku}
 					disabled={knihovny.nacita}
-					title={knihovny.nacita ? 'Čtu seznamy…' : 'Obnovit — znovu přečíst seznamy a velikosti'}
+					title={knihovny.nacita ? 'Načítám…' : 'Obnovit'}
 				>
 					{#if knihovny.nacita}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
 				</button>
 			{:else}
 			{#if systemove.dto}
-				<span class="sub">systém {systemove.dto.native_arch} · sken {fmtCas(systemove.dto.scanned_ts)}</span>
+				<span class="sub">systém {systemove.dto.native_arch}</span>
 			{/if}
 					<button
 						class="refresh push"
 						onclick={obnovitZalozku}
 						disabled={systemove.nacita}
-						title="Obnovit — znovu přečíst registr a verze knihoven"
+						title="Obnovit"
 					>
 						{#if systemove.nacita}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
 					</button>
@@ -519,7 +506,7 @@
 						{:else if filter.trim() && pocetNastroju}
 							hledání „{filter.trim()}" nic nenašlo
 						{:else}
-							žádný vývojářský nástroj jsem nenašel
+							žádný vývojářský nástroj se nenašel
 						{/if}
 					</li>
 				{/if}
@@ -563,11 +550,10 @@
 							<Wrench size={30} />
 							{#if dto && !pocetNastroju}
 								<p>
-									V počítači jsem nenašel žádný ze sledovaných nástrojů (Git, Node.js, Python, Java,
-									Rust, .NET, C/C++…).
+									Žádný ze sledovaných nástrojů (Git, Node.js, Python, Java, Rust, .NET, C/C++…) tu není.
 								</p>
 							{:else}
-								<p>Vyber nástroj vlevo — uvidíš jeho verze, umístění a kde se používá.</p>
+								<p>Vyber nástroj vlevo.</p>
 							{/if}
 						</div>
 					{:else}
@@ -705,8 +691,7 @@
 							{/each}
 						</ul>
 						<p class="legend">
-							aktivní = verze, kterou spustí nový terminál · aktualizační příkaz je vždy od
-							správce, který instalaci spravuje; v konzoli čeká na řádku a spustí se až Enterem
+							aktivní = verze, kterou spustí nový terminál
 						</p>
 						</DevSekce>
 						<DevSekce
@@ -716,7 +701,7 @@
 						>
 						{#if !projekty.dto}
 							<p class="pr-empty">
-								{projekty.nacita ? 'hledám projekty v indexu souborů…' : projekty.chyba || ''}
+								{projekty.nacita ? 'hledám projekty…' : projekty.chyba || ''}
 							</p>
 						{:else if !projektyVybraneho.length}
 							<p class="pr-empty">Žádný nalezený projekt ho nepoužívá.</p>

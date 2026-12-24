@@ -8,7 +8,7 @@ import { slide } from 'svelte/transition';
 import { cubicOut } from 'svelte/easing';
 
 const MS = 200;
-const klid = () => document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches;
+export const klid = () => document.hidden || matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 /// `od` = výška, ze které se roste: místo, které už zabírá „načítám…“.
 export function rozbal(node, { ms = MS, od = 0 } = {}) {

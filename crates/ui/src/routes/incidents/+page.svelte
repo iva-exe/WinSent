@@ -34,17 +34,17 @@
 		// Pád aplikace je nepříjemnost, BSOD je porucha celého stroje —
 		// barvy to musí odlišit, jinak vypadá všechno stejně vážně.
 		app_crash: { label: 'Pád aplikace', icon: Zap, color: 'var(--warn)' },
-		bsod: { label: 'BSOD / tvrdý pád', icon: MonitorX, color: 'var(--danger)' }
+		bsod: { label: 'Modrá obrazovka / náhlé vypnutí', icon: MonitorX, color: 'var(--danger)' }
 	};
 	const kindOf = (k) => kinds[k] ?? { label: k, icon: TriangleAlert, color: 'var(--warn)' };
 
 	// Lidský popis příčiny záseku.
 	const causes = {
-		paging: 'paging — nedostatek RAM (hard faulty)',
-		io: 'saturace disku (fronta / latence)',
-		thermal: 'teplotní omezení CPU',
-		cpu: 'saturace CPU',
-		unknown: 'neznámá příčina (typicky ovladač/DPC)'
+		paging: 'nedostatek paměti RAM',
+		io: 'přetížený disk',
+		thermal: 'přehřátý procesor se zpomalil',
+		cpu: 'přetížený procesor',
+		unknown: 'neznámá příčina, často ovladač'
 	};
 
 	// Hodnota u top procesu záseku. Služba ji ukládá jako holé číslo
@@ -374,7 +374,7 @@
 				dumpPath: d.dump ?? ""
 			});
 		} catch (e) {
-			out.dumps = `Výpisy se nepodařilo přečíst: `;
+			out.dumps = `Výpisy se nepodařilo přečíst: ${e}`;
 		}
 		return out;
 	}
@@ -396,7 +396,7 @@
 		L.push(`Kdy:      ${fmtTs(row.ts)}  (unix ${row.ts})`);
 		L.push(`Druh:     ${i ? kindOf(i.kind).label : 'Pád aplikace'}`);
 		L.push(
-			`Zdroje:   ${[i ? 'hlídač Winsent' : null, rep ? 'protokol Windows' : null]
+			`Zdroje:   ${[i ? 'Winsent' : null, rep ? 'protokol Windows' : null]
 				.filter(Boolean)
 				.join(' + ')}`
 		);
@@ -413,7 +413,7 @@
 		}
 
 		if (i) {
-			L.push('CO VIDĚL HLÍDAČ');
+			L.push('CO ZAZNAMENAL WINSENT');
 			L.push('-'.repeat(60));
 			L.push(`Viník:      ${i.culprit ?? 'nezjištěn'}`);
 			if (i.identity_key) L.push(`Identita:   ${i.identity_key}`);
@@ -468,8 +468,7 @@
 				);
 			}
 		} else {
-			L.push('Z té doby nejsou naměřená data — hlídač tehdy neběžel,');
-			L.push('nebo jsou vzorky za hranicí retence.');
+			L.push('Z té doby nejsou naměřená data.');
 		}
 		if (rep?.raw) {
 			L.push('');
@@ -729,8 +728,7 @@
 
 <div class="page">
 	<header class="head">
-		<h1>Incidenty</h1>
-		<span class="sub">záseky · pády aplikací · BSOD — s nahranou časovou osou</span>
+		<h1>Incidents</h1>
 		<button class="refresh" onclick={load} title="Obnovit"><RefreshCw size={15} /></button>
 	</header>
 
@@ -742,17 +740,11 @@
 	{:else if allRows.length === 0}
 		<div class="empty explain">
 			<p><b>Zatím žádné incidenty — to je dobře.</b></p>
+			<p>Objeví se tu:</p>
 			<p>
-				Winsent na pozadí nepřetržitě nahrává stav systému. Když se něco pokazí, objeví se
-				to tady i s kontextem, který jinde nenajdeš:
-			</p>
-			<p>
-				<Timer size={14} /> <b>Zásek systému</b> — celé PC přestane reagovat; hlídač to změří
-				a určí viníka (disk / RAM / CPU / přehřátí).<br />
-				<Zap size={14} /> <b>Pád aplikace</b> — proces skončil chybou; uvidíš exit kód
-				a co se dělo 5 minut předtím.<br />
-				<MonitorX size={14} /> <b>Modrá obrazovka</b> — po restartu se přečte minidump
-				a bugcheck se přeloží do lidské řeči.
+				<Timer size={14} /> <b>Zásek systému</b> — celý počítač přestane reagovat<br />
+				<Zap size={14} /> <b>Pád aplikace</b> — program skončil chybou<br />
+				<MonitorX size={14} /> <b>Modrá obrazovka</b> — pád Windows nebo náhlé vypnutí
 			</p>
 		</div>
 
@@ -790,7 +782,7 @@
 								class="row-del"
 								role="button"
 								tabindex="-1"
-								title="Skrýt ze seznamu (nic se nemaže — najdeš ho dole ve Skrytých)"
+								title="Skrýt ze seznamu (nic se nemaže)"
 								onclick={(ev) => hideReport(row, ev)}
 								onkeydown={() => {}}><EyeOff size={15} /></span
 							>
@@ -801,7 +793,7 @@
 					{#if timeline.length === 0}
 						<li class="list-empty">
 							<p><b>Všechno je skryté.</b></p>
-							<p>Nic se nesmazalo — níž ve „Skrytých položkách" je ikonou oka vrátíš zpět.</p>
+							<p>Vrátíš je ikonou oka níž ve Skrytých položkách.</p>
 						</li>
 					{/if}
 
@@ -896,7 +888,7 @@
 						{/if}
 						{#if selected.kind === 'app_crash'}
 							<div class="d-item">
-								<span class="d-label">Exit kód</span>
+								<span class="d-label">Kód ukončení</span>
 								<span class="d-value mono"
 									>0x{(d.exit_code ?? 0).toString(16).toUpperCase().padStart(8, '0')}</span
 								>
@@ -917,7 +909,7 @@
 						{/if}
 						{#if selected.kind === 'bsod'}
 							<div class="d-item">
-								<span class="d-label">Bugcheck</span>
+								<span class="d-label">Kód chyby</span>
 								<span class="d-value mono"
 									>{d.bugcheck != null
 										? '0x' + d.bugcheck.toString(16).toUpperCase().padStart(8, '0')
@@ -926,21 +918,21 @@
 							</div>
 							{#if d.dump}
 								<div class="d-item wide">
-									<span class="d-label">Minidump</span>
+									<span class="d-label">Soubor s výpisem paměti</span>
 									<span class="d-value mono small">{d.dump}</span>
 								</div>
 							{/if}
 						{/if}
 						{#if selected.etl_path}
 							<div class="d-item wide">
-								<span class="d-label">Černá skříňka</span>
+								<span class="d-label">Podrobný záznam</span>
 								<span class="d-value mono small">{selected.etl_path}</span>
 							</div>
 						{/if}
 					</div>
 
 					{#if d.top?.length}
-						<h3 class="sec">Top procesy v okně</h3>
+						<h3 class="sec">Nejnáročnější procesy</h3>
 						<ul class="top">
 							{#each d.top as t (t.pid)}
 								{@const text = hodnotaTop(d.cause, t.value)}
@@ -1004,8 +996,7 @@
 						<!-- Poctivě: metriky máme jen po dobu retence a hlášení
 						     Windows bývají starší. Nedomýšlí se nic. -->
 						<p class="empty small">
-							Z té doby už nemáme naměřená data — hlídač tehdy neběžel,
-							nebo jsou vzorky za hranicí retence.
+							Z té doby nejsou naměřená data.
 						</p>
 					{/if}
 					<!-- Celý incident do textového souboru. Účel je poslat to
@@ -1032,20 +1023,11 @@
 							Stáhnout záznam
 						{/if}
 					</button>
-					<p class="foot">
-						Ikonou oka v seznamu položku schováš — nic se nemaže, najdeš ji dole
-						ve Skrytých položkách a odtud ji vrátíš zpět.
-					</p>
 				{/if}
 			</section>
 		</div>
 	{/if}
-	<p class="page-note">
-		Seznam spojuje dva zdroje: co viděl hlídač na vlastní oči a co si o pádu uložily samy
-		Windows. Pád, který zachytily oba, je jeden řádek — u ostatních je napsáno, odkud
-		informace je. Modul, ve kterém pád nastal, říká, KDE se to stalo, ne proč; když je to
-		systémová knihovna, obvykle to neznamená chybu Windows.
-	</p>
+	<p class="page-note">Modul říká, kde pád nastal, ne proč. Systémová knihovna obvykle neznamená chybu Windows.</p>
 </div>
 
 <style>

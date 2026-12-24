@@ -546,7 +546,7 @@
 			<div class="legenda label-tech">
 				<span><i class="rx"></i> staženo</span>
 				<span><i class="tx"></i> odesláno</span>
-				<span title="Co si posílají ostatní zařízení mezi sebou, z tohohle počítače vidět není. Přepínače a přístupové body mezi zařízeními Windows nevidí, proto v grafu nejsou.">
+				<span title="Co si posílají ostatní zařízení mezi sebou, odtud vidět není. Přepínače a některé přístupové body v grafu chybí.">
 					provoz tohohle počítače{doma ? ', k internetu celá domácnost' : ''}
 				</span>
 				{#if zarizeni.length > strop}<span>dalších {zarizeni.length - strop} jen v seznamu</span>{/if}
@@ -620,7 +620,7 @@
 					</button>
 				</header>
 				{#if sit.kategorie === 0}
-					<p class="varuj"><TriangleAlert size={13} /> Windows má tuhle síť za veřejnou, proto se sama neprohledává.</p>
+					<p class="varuj"><TriangleAlert size={13} /> Windows mají tuhle síť za veřejnou, proto se sama neprohledává.</p>
 				{/if}
 				{#if chyba}<p class="chyba">{chyba}</p>{/if}
 				<div class="seg" use:posuvne>

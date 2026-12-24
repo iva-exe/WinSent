@@ -36,7 +36,7 @@
 	<div class="cols">
 		<ul class="list" use:posuvne={{ vyber: '.row.active', druh: 'radek' }}>
 			{#if !kategorie.length}
-				<li class="empty-row label-tech">čtu registr a verze knihoven…</li>
+				<li class="empty-row label-tech">načítám…</li>
 			{:else}
 				<li class="grp-head label-tech">Kategorie</li>
 			{/if}
@@ -101,8 +101,7 @@
 						{/each}
 					</ul>
 					<p class="legend">
-						x64 / arm64 = pro 64bitové programy (System32) · x86 = pro 32bitové programy (SysWOW64) —
-						i na 64bitových Windows je potřeba obojí · zdroj: registr a verze souborů, nic se nespouští
+						x64 / arm64 = pro 64bitové programy · x86 = pro 32bitové programy, potřeba bývá obojí
 					</p>
 					</DevSekce>
 				{:else}

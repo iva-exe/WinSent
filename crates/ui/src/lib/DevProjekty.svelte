@@ -229,7 +229,7 @@
 			subtitle: `PID ${p.pid}`,
 			hledat: [p.name],
 			items: [
-				{ label: 'Zobrazit v Procesech', icon: 'cpu', run: () => doProcesu(p) },
+				{ label: 'Ukázat v Tasks', icon: 'cpu', run: () => doProcesu(p) },
 				akceKopirovat(p.name),
 				p.detail && akceKopirovat(p.detail, 'Kopírovat cestu v projektu')
 			]
@@ -318,7 +318,7 @@
 						<span class="p-ico"><GitCompare size={18} /></span>
 						<span class="row-main">
 							<span class="row-title">Přehled gitu</span>
-							<span class="row-pub">neodeslané commity, změny a větve ve všech repozitářích</span>
+							<span class="row-pub">všechny repozitáře najednou</span>
 						</span>
 					</button>
 				</li>
@@ -326,13 +326,13 @@
 			{#if !skupiny.length}
 				<li class="empty-row label-tech">
 					{#if !projekty.dto}
-						hledám projekty v indexu souborů…
+						hledám projekty…
 					{:else if projekty.rezim !== 'vse' && projekty.dto.projects.length}
 						filtru „{REZIMY.find((r) => r.id === projekty.rezim)?.label}" nic neodpovídá
 					{:else if projekty.filter.trim() && projekty.dto.projects.length}
 						hledání „{projekty.filter.trim()}" nic nenašlo
 					{:else}
-						žádný projekt jsem nenašel
+						žádný projekt se nenašel
 					{/if}
 				</li>
 			{/if}
@@ -370,7 +370,7 @@
 									{:else}
 										<span class="mono p-br">{vetev(p.git)}</span>
 										{#if p.git.dirty}
-											<span class="dirty-dot" title="Neuložené změny: {zmenyText(p.git)}"></span>
+											<span class="dirty-dot" title="Změny bez commitu: {zmenyText(p.git)}"></span>
 										{/if}
 									{/if}
 								</span>
@@ -389,13 +389,13 @@
 						<div class="d-title">
 							<h2>Přehled gitu</h2>
 							<span class="d-meta">
-								jen čtení · napřed/pozadu je vůči poslednímu fetch, WinSent nic nestahuje
+								↑ neodeslané · ↓ nestažené, podle posledního fetch
 							</span>
 						</div>
 						<button
 							class="refresh"
 							disabled={gitPrehled.nacita}
-							title="Znovu přečíst větve všech repozitářů"
+							title="Obnovit"
 							onclick={() => nacistGitPrehled(true)}
 						>
 							{#if gitPrehled.nacita}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
@@ -409,7 +409,7 @@
 					{:else}
 						<div class="pg-sum">
 							<span class:hot={prehledSouhrn.napred}><b class="mono">{prehledSouhrn.napred}</b> s neodeslanými commity</span>
-							<span class:hot={prehledSouhrn.zmeny}><b class="mono">{prehledSouhrn.zmeny}</b> s neuloženými změnami</span>
+							<span class:hot={prehledSouhrn.zmeny}><b class="mono">{prehledSouhrn.zmeny}</b> se změnami bez commitu</span>
 							<span><b class="mono">{prehledSouhrn.bezUpstreamu}</b> s větví bez upstreamu</span>
 						</div>
 						<DevSekce id="projekty:prehled" title="Repozitáře" count={prehledRepa.length}>
@@ -452,11 +452,10 @@
 						<FolderSearch size={30} />
 						{#if projekty.dto && !projekty.dto.projects.length}
 							<p>
-								V indexu souborů jsem nenašel žádný projekt (Cargo.toml, package.json, pom.xml,
-								.git…).
+								Nenašel se žádný projekt (složka s Cargo.toml, package.json, pom.xml, .git…).
 							</p>
 						{:else}
-							<p>Vyber projekt vlevo — uvidíš stav gitu, soubory a historii.</p>
+							<p>Vyber projekt vlevo.</p>
 						{/if}
 						{#if projekty.dto?.notes?.length}
 							{#each projekty.dto.notes as n, i (i)}
@@ -508,7 +507,7 @@
 									<button
 										class="refresh"
 										disabled={nacitaTenhle}
-										title="Znovu přečíst stav gitu (jen čtení, nic se nestahuje)"
+										title="Obnovit"
 										onclick={() => nacistDetail(vybrany.id, true)}
 									>
 										{#if nacitaTenhle}<LoaderCircle size={15} class="spin" />{:else}<RefreshCw size={15} />{/if}
@@ -556,7 +555,7 @@
 											{#if s.ahead != null}
 												<span
 													class="ab"
-													title="Vůči stavu z posledního fetch — WinSent nic nestahuje"
+													title="Podle posledního fetch"
 												>
 													<span class:hot={s.ahead}>↑{s.ahead}</span>
 													<span class:hot={s.behind}>↓{s.behind}</span>
@@ -569,7 +568,7 @@
 									<dt>Pracovní složka</dt>
 									<dd class="counts">
 										{#if !s.dirty}
-											<span class="ok">čistá — nic neuloženého</span>
+											<span class="ok">beze změn</span>
 										{:else}
 											{#if s.staged}<span class="cnt" style:--c="var(--ok)">{s.staged} připraveno</span>{/if}
 											{#if s.modified}<span class="cnt" style:--c="var(--warn)">{s.modified} změněno</span>{/if}
@@ -640,7 +639,7 @@
 							<ul class="pr-list">
 								{#each proc.list as p (p.pid)}
 									<li>
-										<button class="pr-row" title="Ukázat v Procesech" onclick={() => doProcesu(p)} oncontextmenu={(e) => menuProcesu(e, p)}>
+										<button class="pr-row" title="Ukázat v Tasks" onclick={() => doProcesu(p)} oncontextmenu={(e) => menuProcesu(e, p)}>
 											<!-- Ikona procesu (node.exe, cargo.exe…) od hostitele;
 											     bez ní ikona aktivity jako dřív, nikdy prázdno. -->
 											<AppIcon
@@ -670,7 +669,7 @@
 						<button
 							class="refresh mini"
 							disabled={modNacita}
-							title="Znovu přečíst manifesty a nainstalované verze (jen čtení souborů)"
+							title="Obnovit"
 							onclick={() => nacistModuly(vybrany.id, true)}
 						>
 							{#if modNacita}<LoaderCircle size={12} class="md-spin" />{:else}<RefreshCw size={12} />{/if}
@@ -688,8 +687,7 @@
 						</p>
 					{:else if !mod.manifests.length}
 						<p class="p-load">
-							Žádné závislosti v souborech, kterým rozumím (package.json, Cargo.toml, requirements.txt,
-							pyproject.toml, pom.xml, build.gradle).
+							Žádné závislosti v podporovaných souborech (package.json, Cargo.toml, requirements.txt, pyproject.toml, pom.xml, build.gradle).
 						</p>
 					{:else}
 						<div class="mods">
@@ -736,7 +734,7 @@
 							{/each}
 						</div>
 						{#if mod.truncated}
-							<p class="legend">velký projekt — prošla se jen část složek (strop počtu složek a manifestů)</p>
+							<p class="legend">velký projekt — prošla se jen část složek</p>
 						{/if}
 					{/if}
 					</DevSekce>
@@ -765,7 +763,7 @@
 						<button
 							class="zd-btn"
 							disabled={bezi('sizes')}
-							title="Spočítá velikost node_modules, target a .venv (jen čtení disku)"
+							title="Spočítá velikost node_modules, target a .venv"
 							onclick={() => zdraviProjektu(vybrany.id, 'sizes')}
 						>
 							{#if bezi('sizes')}<LoaderCircle size={14} class="md-spin" />{:else}<HardDrive size={14} />{/if}
@@ -903,7 +901,7 @@
 					</DevSekce>
 
 					{#if detail || !vybrany.git}
-						<DevSekce id="projekty:soubory" title="Soubory" sub="klik na soubor ho otevře v IDE">
+						<DevSekce id="projekty:soubory" title="Soubory" >
 						<div class="box tree-box">
 							{#key `${vybrany.id}:${detail?.loaded_ts ?? 0}`}
 								<DevStrom projektId={vybrany.id} />

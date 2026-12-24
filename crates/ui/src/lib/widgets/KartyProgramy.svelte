@@ -167,12 +167,12 @@
 	</ul>
 {:else if typ === 'sken'}
 	{#if stav}
-		<span class="w-mid">{stav.scanning ? 'skenuji…' : 'inventář je hotový'}</span>
-		<span class="w-sub">poslední sken {pred(stav.last_scan_ts)}</span>
+		<span class="w-mid">{stav.scanning ? 'obnovuji…' : 'seznam je hotový'}</span>
+		<span class="w-sub">obnoveno {pred(stav.last_scan_ts)}</span>
 	{:else}
-		<span class="w-empty">Stav inventáře se nepodařilo přečíst.</span>
+		<span class="w-empty">Stav seznamu se nepodařilo načíst.</span>
 	{/if}
-	<button class="w-akce" disabled={stav?.scanning} onclick={preskenuj}>Přeskenovat</button>
+	<button class="w-akce" disabled={stav?.scanning} onclick={preskenuj}>Obnovit seznam</button>
 {:else if typ === 'naposledy'}
 	<ul class="w-list scroll">
 		{#each posledni as it (it.key)}

@@ -193,7 +193,7 @@ const ZAZNAMY = [
 		vzory: ['%programdata%/nvidia corporation/nvidia app/updateframework/ota-artifacts'],
 		level: 'cache',
 		certainty: 'medium',
-		why: 'Stažené aktualizace ovladače a aplikace NVIDIA. Po instalaci se podle uživatelů nepotřebují, NVIDIA to ale nedokumentuje. Nemazat během aktualizace.',
+		why: 'Stažené aktualizace ovladače a aplikace NVIDIA. Po instalaci obvykle nejsou potřeba. Nemaž je během aktualizace.',
 		condition: 'neběží aktualizace ovladače ani aplikace NVIDIA',
 		hledat: 'NVIDIA app ota-artifacts'
 	},
@@ -202,7 +202,7 @@ const ZAZNAMY = [
 		vzory: ['%programfiles%/nvidia corporation/installer2'],
 		level: 'aplikace',
 		certainty: 'medium',
-		why: 'Instalační data softwaru NVIDIA. Návody je mažou, jenže pak nemusí jít software NVIDIA odinstalovat. Výrobce to nedokumentuje, takže raději nechat.',
+		why: 'Instalační data softwaru NVIDIA. Bez nich nemusí jít software odinstalovat, nech je být.',
 		tool: 'odinstalace v Nastavení → Aplikace',
 		hledat: 'NVIDIA Installer2'
 	},

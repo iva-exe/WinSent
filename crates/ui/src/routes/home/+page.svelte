@@ -68,11 +68,9 @@
 <div class="page">
 	<header class="head">
 		<h1>Home</h1>
-		<span class="sub">
-			{edit
-				? 'přetažením přesuneš, spodní hranou nastavíš výšku, proužky šířku'
-				: 'souhrn systému — klik na dlaždici otevře sekci'}
-		</span>
+		{#if edit}
+			<span class="sub">přetažením přesuneš, spodní hranou nastavíš výšku, proužky šířku</span>
+		{/if}
 		<button class="rezim" class:on={edit} onclick={() => (edit = !edit)}>
 			{#if edit}<Check size={14} /> Hotovo{:else}<Pencil size={14} /> Upravit{/if}
 		</button>

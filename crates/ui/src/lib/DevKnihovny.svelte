@@ -171,11 +171,11 @@
 			{#if !skupiny.length}
 				<li class="empty-row label-tech">
 					{#if !knihovny.dto}
-						čtu seznamy správců balíčků…
+						načítám…
 					{:else if f}
 						hledání „{knihovny.filter.trim()}" nic nenašlo mezi správci
 					{:else}
-						žádný správce knihoven jsem nenašel
+						žádný správce balíčků se nenašel
 					{/if}
 				</li>
 			{/if}
@@ -207,7 +207,7 @@
 					</li>
 				{/each}
 			{/each}
-			<li class="grp-head label-tech">Ve projektech</li>
+			<li class="grp-head label-tech">V projektech</li>
 			<li>
 				<button class="row" class:active={veProjektech} onclick={() => (knihovny.vybrany = VE_PROJEKTECH)}>
 					<span class="k-ico"><Layers size={18} /></span>
@@ -218,7 +218,7 @@
 								{pocet(frameworky.dto.frameworks.length, 'položka', 'položky', 'položek')} ·
 								{pocet(frameworky.dto.projects_scanned, 'projekt', 'projekty', 'projektů')}
 							{:else}
-								Svelte, React, Tauri, Tokio, Django… v místních projektech
+								Svelte, React, Tauri, Django…
 							{/if}
 						</span>
 					</span>
@@ -232,20 +232,12 @@
 					<div class="d-head">
 						<span class="k-ico big"><Layers size={28} /></span>
 						<div class="d-title">
-							<h2>Frameworky a knihovny ve projektech</h2>
-							<span class="d-meta">
-								{#if frameworky.dto}
-									z deklarovaných závislostí {pocet(frameworky.dto.projects_scanned, 'projektu', 'projektů', 'projektů')}
-									· {fmtDatum(frameworky.dto.scanned_ts)}
-								{:else}
-									čte package.json, Cargo.toml, requirements.txt… místních projektů
-								{/if}
-							</span>
+							<h2>Frameworky a knihovny v projektech</h2>
 						</div>
 						<button
 							class="refresh"
 							disabled={frameworky.nacita}
-							title="Znovu přečíst závislosti všech projektů (jen čtení souborů)"
+							title="Obnovit"
 							onclick={() => nacistFrameworky(true)}
 						>
 							{#if frameworky.nacita}<LoaderCircle size={15} class="k-spin" />{:else}<RefreshCw size={15} />{/if}
@@ -254,10 +246,10 @@
 					{#if frameworky.chyba}
 						<p class="k-warn">{frameworky.chyba}</p>
 					{:else if !frameworky.dto}
-						<p class="k-info">čtu závislosti projektů…</p>
+						<p class="k-info">načítám…</p>
 					{:else if !fw.length}
 						<p class="k-info">
-							{f ? `hledání „${knihovny.filter.trim()}" nic nenašlo` : 'Žádný ze sledovaných frameworků jsem v projektech nenašel.'}
+							{f ? `hledání „${knihovny.filter.trim()}" nic nenašlo` : 'V projektech není žádný ze sledovaných frameworků.'}
 						</p>
 					{:else}
 						<DevSekce id="knihovny:frameworky" title="Frameworky a knihovny" count={fw.length}>
@@ -291,15 +283,14 @@
 							{/each}
 						</ul>
 						<p class="legend">
-							verze = nainstalovaná (node_modules, Cargo.lock, .venv), jinak deklarovaná v manifestu
-							(šedě) · klik otevře projekt
+							šedě = nenainstalováno, verze jen z nastavení projektu
 						</p>
 						</DevSekce>
 					{/if}
 				{:else if !vybrany}
 					<div class="d-none-sel">
 						<Library size={30} />
-						<p>Vyber správce vlevo — uvidíš, co je přes něj nainstalované a kolik místa zabírá jeho mezipaměť.</p>
+						<p>Vyber správce vlevo.</p>
 					</div>
 				{:else}
 					<div class="d-head">
@@ -384,7 +375,7 @@
 							<button
 								class="refresh small"
 								disabled={knihovny.nacitaVelikosti}
-								title="Přepočítat velikosti (projde složky znovu)"
+								title="Přepočítat velikosti"
 								onclick={() => nacistVelikosti(true)}
 							>
 								{#if knihovny.nacitaVelikosti}<LoaderCircle size={12} class="k-spin" />{:else}<RefreshCw size={12} />{/if}
@@ -414,8 +405,7 @@
 							{/each}
 						</ul>
 						<p class="legend">
-							mezipaměť = stažené balíčky pro příští instalace; správce si ji umí znovu stáhnout.
-							WinSent ji jen ukazuje — mazat ji má správce (npm cache clean, pip cache purge…).
+							mezipaměť = stažené balíčky, které jde stáhnout znovu; maž ji příkazem správce (npm cache clean, pip cache purge…)
 						</p>
 						</DevSekce>
 					{/if}

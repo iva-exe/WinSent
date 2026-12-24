@@ -46,7 +46,7 @@ sekce. Vždy podřízené čitelnosti.
 | `--surface-hover` | `rgba(255,255,255,.07)` | hover řádků, aktivní nav |
 | `--border` | `rgba(255,255,255,.08)` | standardní 1px border |
 | `--border-strong` | `rgba(255,255,255,.16)` | fokus, aktivní ohraničení |
-| `--text` | `#ececef` / `--text-dim` `#9a9aa1` / `--text-faint` `#5c5c63` | hierarchie textu |
+| `--text` | `#ececef` / `--text-dim` `#9a9aa1` / `--text-faint` `#88888f` | hierarchie textu |
 
 ### 3.2 Akcent — čistě bílá
 

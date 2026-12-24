@@ -196,9 +196,9 @@
 
 		<!-- Uptime systému a démona -->
 		<div class="uptimes label-tech" data-tauri-drag-region>
-			<span title="Uptime systému">sys {fmtUp(sysUptime)}</span>
+			<span title="Jak dlouho běží Windows">systém {fmtUp(sysUptime)}</span>
 			<span class="sep">·</span>
-			<span title="Uptime démona">daemon {daemon.alive ? fmtUp(daemon.uptime_s) : '—'}</span>
+			<span title="Jak dlouho běží služba Winsent">služba {daemon.alive ? fmtUp(daemon.uptime_s) : '—'}</span>
 		</div>
 
 		<div class="win-controls">

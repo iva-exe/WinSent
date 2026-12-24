@@ -4,7 +4,7 @@
 // pět „1,2 GB" a šestá „1234 MB" — a rozdíl by nešel vysvětlit ničím
 // jiným než tím, kdo který widget psal.
 
-import { colorForLoad } from '$lib/barvy.js';
+import { cislo, colorForLoad, fmtSoubor } from '$lib/barvy.js';
 
 /// Barva podle zátěže v procentech — opravdu tentýž gradient jako
 /// v Tasks (55 / 75 / 90 %). Dřív tu byly vlastní schody bez zastávky
@@ -18,19 +18,14 @@ export function barvaZateze(v) {
 export function bps(v) {
 	if (v == null) return '—';
 	const mb = v / (1024 * 1024);
-	if (mb >= 1) return `${mb.toFixed(1)} MB/s`;
+	if (mb >= 1) return `${cislo(mb, 1)} MB/s`;
 	const kb = v / 1024;
 	return kb >= 1 ? `${kb.toFixed(0)} kB/s` : '0';
 }
 
-/// Velikost v bajtech, na dvě až tři platné číslice.
+/// Velikost v bajtech — stejná čísla jako v Disks & Files a Programs.
 export function velikost(b) {
-	if (b == null) return '—';
-	if (b >= 1e12) return `${(b / 1e12).toFixed(1)} TB`;
-	if (b >= 1e9) return `${(b / 1e9).toFixed(b >= 1e10 ? 0 : 1)} GB`;
-	if (b >= 1e6) return `${(b / 1e6).toFixed(0)} MB`;
-	if (b >= 1e3) return `${(b / 1e3).toFixed(0)} kB`;
-	return `${b} B`;
+	return fmtSoubor(b);
 }
 
 /// „před 3 h" z unixového času v sekundách.

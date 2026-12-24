@@ -157,7 +157,7 @@
 	});
 
 	const grafy = $derived([
-		{ id: 'sys', nazev: 'System', mode: 'sys', ts: h.ts, values: h.sys },
+		{ id: 'sys', nazev: 'Systém', mode: 'sys', ts: h.ts, values: h.sys },
 		{ id: 'cpu', nazev: 'CPU', mode: 'cpu', ts: h.ts, values: h.cpu },
 		{ id: 'ram', nazev: 'RAM', mode: 'ram', ts: h.ts, values: h.ram },
 		{ id: 'gpu', nazev: 'GPU', mode: 'gpu', ts: h.ts, values: h.gpu },

@@ -849,19 +849,19 @@
 	});
 
 	let stavIndexu = $derived.by(() => {
-		if (!indexStav.length) return 'Index se připravuje — zatím se nemusí nic najít.';
+		if (!indexStav.length) return 'Hledání se připravuje — zatím se nemusí nic najít.';
 		const stavi = indexStav
 			.filter(([, , hotovo, chyba]) => !hotovo && !chyba)
 			.map(([l]) => `${l}:`);
 		if (stavi.length) {
-			return `Prohledávám ${stavi.join(' ')} — index se ještě staví a výsledky nemusí být úplné.`;
+			return `Prohledávám ${stavi.join(' ')} — výsledky zatím nemusí být úplné.`;
 		}
 		// Svazek, který se zaindexovat nepodařilo, se z hledání tiše
 		// vynechá — bez tohohle řádku by po něm nezůstala ani stopa
 		// a uživatel by jen viděl, že se na tom disku nikdy nic nenajde.
 		const spatne = indexStav.filter(([, , , chyba]) => chyba);
 		if (spatne.length) {
-			return `${spatne.map(([l]) => `${l}:`).join(' ')} se nepodařilo zaindexovat — ${spatne[0][3]}`;
+			return `${spatne.map(([l]) => `${l}:`).join(' ')} nejde prohledávat — ${spatne[0][3]}`;
 		}
 		return '';
 	});
@@ -978,7 +978,7 @@
 							<span class="fs-path mono">{it.sub || (it.kind === 'app' ? 'program' : '')}</span>
 						</span>
 						{#if bezi > 0}
-							<span class="fs-run" title="{bezi} běžících procesů">{bezi}</span>
+							<span class="fs-run" title="běžící procesy: {bezi}">{bezi}</span>
 						{/if}
 						{#if it.size != null}
 							<span class="fs-size mono">{fmtSize(it.size)}</span>
@@ -1003,8 +1003,7 @@
 		<p class="fs-empty">Napiš aspoň dva znaky.</p>
 	{:else if !compact}
 		<p class="fs-empty">
-			Napiš aspoň dva znaky. Hledá se v nainstalovaných programech a v tabulce souborů NTFS, takže
-			výsledky chodí okamžitě i na discích s miliony souborů.
+			Napiš aspoň dva znaky.
 		</p>
 	{:else}
 		<p class="fs-empty">Napiš aspoň dva znaky.</p>

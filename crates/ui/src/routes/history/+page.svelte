@@ -59,7 +59,10 @@
 	}
 
 	const actionLabel = {
-		startup_toggle: 'startup přepínač',
+		startup_toggle: 'přepnutí po spuštění',
+		delete: 'přesun do koše',
+		uninstall: 'odinstalace',
+		purge_ghost: 'odstranění zbytku po programu',
 		kill: 'ukončení procesu',
 		test_toggle: 'testovací přepínač',
 		test_op: 'testovací operace',
@@ -108,7 +111,6 @@
 <div class="page">
 	<header class="head">
 		<h1>Historie</h1>
-		<span class="sub">co Winsent v systému udělal — a co zamítl</span>
 		<div class="seg" use:posuvne>
 			<button class:active={filter === 'all'} onclick={() => (filter = 'all')}>
 				Vše <i>{audit.length + dev.length}</i>
@@ -134,9 +136,7 @@
 		<div class="empty explain">
 			<p><b>Zatím žádné zásahy.</b></p>
 			<p>
-				Winsent do systému nic nemění sám od sebe. Jakmile něco přepneš nebo ukončíš,
-				objeví se to tady — včetně akcí, které bezpečnostní vrstva zamítla a proč.
-				Záznamy se nemažou.
+				Co ve Winsentu přepneš, ukončíš nebo smažeš, najdeš tady.
 			</p>
 		</div>
 		{/if}
@@ -201,7 +201,6 @@
 					<span class="r-main">
 						<span class="r-top">
 							<span class="r-act">{actionLabel[a.action] ?? a.action}</span>
-							<span class="r-class label-tech">{a.class}</span>
 							{#if a.verdict === 'deny'}
 								<span class="r-badge deny">zamítnuto</span>
 							{:else if a.outcome === 'ok'}
@@ -213,7 +212,7 @@
 								     Není to selhání, jen se čeká na potvrzení
 								     v jeho okně — proto neutrální, ne varovný. -->
 								<span class="r-badge info" title="Odinstalaci převzal jiný program a čeká na potvrzení v jeho okně">
-									předáno launcheru
+									předáno jinému programu
 								</span>
 							{:else if a.outcome === 'running'}
 								<span class="r-badge info">probíhá</span>
@@ -237,8 +236,7 @@
 			{/each}
 		</ul>
 		<p class="note">
-			<History size={13} /> Záznamy o zásazích jsou trvalé — retence je nemaže. U příkazů
-			z Dev tools se drží posledních 500 a výpisy do 20 MB.
+			<History size={13} /> Zásahy se nemažou, z Dev tools zůstává posledních 500 příkazů.
 		</p>
 	{/if}
 </div>

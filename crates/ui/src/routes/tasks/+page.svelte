@@ -70,7 +70,7 @@
 	let mode = $state('sys');
 	const modes = [
 		{ id: 'prehled', label: 'Přehled' },
-		{ id: 'sys', label: 'System' },
+		{ id: 'sys', label: 'Systém' },
 		{ id: 'cpu', label: 'CPU' },
 		{ id: 'ram', label: 'RAM' },
 		{ id: 'gpu', label: 'GPU' },
@@ -260,7 +260,7 @@
 
 	// Přehled: všechny grafy pod sebou.
 	const grafyPrehledu = $derived([
-		{ id: 'sys', nazev: 'System', mode: 'sys', ts, values: sys },
+		{ id: 'sys', nazev: 'Systém', mode: 'sys', ts, values: sys },
 		{ id: 'cpu', nazev: 'CPU', mode: 'cpu', ts, values: cpu },
 		{ id: 'ram', nazev: 'RAM', mode: 'ram', ts, values: mem },
 		{ id: 'gpu', nazev: 'GPU', mode: 'gpu', ts, values: gpu },
@@ -324,17 +324,17 @@
 	// Věta pod prázdnou tabulkou.
 	let emptyWhy = $derived.by(() => {
 		if (!daemon.alive) return 'služba neběží';
-		if (!health) return 'čekám na první vzorek…';
+		if (!health) return 'načítám procesy…';
 		// Sampler ještě nestihl první vzorek — po startu služby je to
 		// otázka vteřiny, takže hlásit poruchu by bylo předčasné.
-		if (health.last_sample_ts === 0 && health.uptime_s < 10) return 'čekám na první vzorek…';
+		if (health.last_sample_ts === 0 && health.uptime_s < 10) return 'načítám procesy…';
 		if (health.last_sample_ts === 0) {
 			const co = health.degraded?.length
 				? health.degraded.map(([k]) => k).join(', ')
-				: 'zatím nevíme co';
-			return `sběr procesů na tomhle počítači nefunguje (${co}) — běží ${health.uptime_s} s a nedal ani jeden vzorek`;
+				: 'příčina neznámá';
+			return `procesy se nedaří načíst (${co}) — zkus restartovat počítač`;
 		}
-		return 'čekám na další vzorek…';
+		return 'načítám procesy…';
 	});
 
 	// Hover a zámek času (klik do grafu). Zámek má přednost.
@@ -1423,13 +1423,13 @@
 				akceKopirovat(jmeno, 'Kopírovat název procesu'),
 				akceKopirovat(String(p.pid), `Kopírovat PID (${p.pid})`),
 				{
-					label: 'Najít v Programech',
+					label: 'Najít v Programs',
 					icon: 'app',
 					disabled: !app,
 					run: () => goto(`/programs?q=${encodeURIComponent(app)}`)
 				},
 				{
-					label: 'Najít v Síti',
+					label: 'Najít v Network',
 					icon: 'web',
 					disabled: !app,
 					run: () => goto(`/network?q=${encodeURIComponent(app)}`)
@@ -1600,7 +1600,7 @@
 	<section class="card chart-card">
 		<header class="card-head">
 			<div class="head-left">
-				<span class="label-tech">// tasks / system</span>
+				<span class="label-tech">// systém</span>
 				<div class="seg" use:posuvne={{ druh: 'plocha' }}>
 					{#each modes as m (m.id)}
 						<button class:active={mode === m.id} onclick={() => (mode = m.id)}>
@@ -1650,7 +1650,7 @@
 					{#snippet dole()}{@render sekce()}{/snippet}
 				</SadaGrafu>
 			{:else}
-				<p class="err">{statics ? 'žádné disky' : 'čekám na info o discích…'}</p>
+				<p class="err">{statics ? 'žádné disky' : 'načítám disky…'}</p>
 			{/if}
 		{:else if mode === 'temp'}
 			{#if grafyTeplot.length}
@@ -1739,11 +1739,11 @@
 					<span class="tile-val value-mono"><Num value={dDiskTot} format={fmtBps} /></span>
 				</div>
 				<div class="tile">
-					<span class="tile-head"><ArrowDown size={17} strokeWidth={1.75} /> <span class="label-tech">down</span></span>
+					<span class="tile-head"><ArrowDown size={17} strokeWidth={1.75} /> <span class="label-tech">stahování</span></span>
 					<span class="tile-val value-mono" style:color="var(--net-down)"><Num value={dDown} format={fmtBps} /></span>
 				</div>
 				<div class="tile">
-					<span class="tile-head"><ArrowUp size={17} strokeWidth={1.75} /> <span class="label-tech">up</span></span>
+					<span class="tile-head"><ArrowUp size={17} strokeWidth={1.75} /> <span class="label-tech">odesílání</span></span>
 					<span class="tile-val value-mono" style:color="var(--net-up)"><Num value={dUp} format={fmtBps} /></span>
 				</div>
 			</div>
@@ -1769,7 +1769,7 @@
 					<!-- Při zámku se na živá data nepadá (viz dCores), takže
 					     prázdno tu znamená „pro ten čas nic není", ne čekání. -->
 					<p class="empty-note label-tech">
-						{pinned == null ? 'čekám na data jader…' : 'pro zamčený čas nejsou jádra v historii'}
+						{pinned == null ? 'načítám jádra…' : 'pro vybraný čas nejsou data jader'}
 					</p>
 				{/each}
 			</div>
@@ -1808,7 +1808,7 @@
 					<span class="tile-val value-mono"><Num value={system?.threads_total} decimals={0} /></span>
 				</div>
 				<div class="tile">
-					<span class="label-tech">handly</span>
+					<span class="label-tech">popisovače</span>
 					<span class="tile-val value-mono"><Num value={system?.handles_total} decimals={0} /></span>
 				</div>
 				<div class="tile">
@@ -1943,9 +1943,9 @@
 				{/if}
 				</div>
 			{:else if pinned != null}
-				<p class="empty-note label-tech">pro zamčený čas nejsou gpu senzory v historii</p>
+				<p class="empty-note label-tech">pro vybraný čas nejsou data gpu</p>
 			{:else}
-				<p class="empty-note label-tech">gpu detail nedostupný — grafický ovladač nehlásí žádné údaje</p>
+				<p class="empty-note label-tech">grafický ovladač nehlásí žádné údaje</p>
 			{/if}
 		{:else if mode === 'disk'}
 			<!-- Per-disk rychlosti (při zámku z historie) -->
@@ -1961,7 +1961,7 @@
 						</span>
 					</div>
 				{:else}
-					<p class="empty-note label-tech">žádná data disků…</p>
+					<p class="empty-note label-tech">žádná data o discích</p>
 				{/each}
 			</div>
 		{:else if mode === 'temp'}
@@ -1978,7 +1978,7 @@
 					</div>
 				{/each}
 				{#if !teploty.cpu}
-					<p class="empty-note label-tech">teplotu cpu windows nevydávají — přečte ji ovladač PawnIO (viz Hardware)</p>
+					<p class="empty-note label-tech">teplotu cpu ukáže až ovladač PawnIO (viz Hardware)</p>
 				{/if}
 			</div>
 		{:else}
@@ -2008,7 +2008,7 @@
 	<!-- ── Tabulka procesů ── -->
 	<section class="card table-card">
 		<header class="card-head">
-			<span class="label-tech">// processes</span>
+			<span class="label-tech">// procesy</span>
 			<div class="table-tools">
 				{#if histProcs}
 					<span class="label-tech past-badge">
@@ -2018,7 +2018,7 @@
 				<input
 					class="filter value-mono"
 					type="text"
-					placeholder="filtr (název / PID)…"
+					placeholder="hledat název nebo PID…"
 					bind:value={filter}
 				/>
 				<!-- Přepínač: seskupené aplikace / plochý seznam procesů.
@@ -2097,14 +2097,14 @@
 						<th class="t-num" class:serazeno={sortKey === 'cpu_pct'} onclick={() => setSort('cpu_pct')}>
 							CPU {#if sortKey === 'cpu_pct'}{arrow}{/if}
 						</th>
-						<th class="t-num" class:serazeno={sortKey === 'gpu_pct'} onclick={() => setSort('gpu_pct')} title="Využití GPU procesem (PDH GPU Engine)">
+						<th class="t-num" class:serazeno={sortKey === 'gpu_pct'} onclick={() => setSort('gpu_pct')} title="Využití GPU procesem">
 							GPU {#if sortKey === 'gpu_pct'}{arrow}{/if}
 						</th>
 						<th
 							class="t-num"
 							class:serazeno={sortKey === 'vram_mb'}
 							onclick={() => setSort('vram_mb')}
-							title="VRAM, kterou proces drží v paměti karty. Sdílené alokace se počítají u každého procesu, který je používá. Jen živě — do historie se neukládá."
+							title="Paměť grafické karty, kterou proces drží. Sdílená se počítá u každého procesu, takže součet může být vyšší než skutečnost. V historii není."
 						>
 							VRAM {#if sortKey === 'vram_mb'}{arrow}{/if}
 						</th>
@@ -2115,7 +2115,7 @@
 							class="t-num"
 							class:serazeno={sortKey === 'disk_bps'}
 							onclick={() => setSort('disk_bps')}
-							title="Veškeré I/O procesu (disk, pipe, zařízení) — jako Správce úloh v detailech"
+							title="Všechno čtení a zápis procesu, nejen na disk"
 						>
 							I/O {#if sortKey === 'disk_bps'}{arrow}{/if}
 						</th>

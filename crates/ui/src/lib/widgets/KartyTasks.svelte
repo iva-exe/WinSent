@@ -187,7 +187,7 @@
 	{#if siroka}<MiniGraf values={ramPct} vyska={34} zatez />{/if}
 {:else if typ === 'gpu'}
 	{#if s?.gpu_pct == null}
-		<span class="w-empty">Grafika využití nehlásí — bez NVML se nedá odhadovat.</span>
+		<span class="w-empty">Grafika využití nehlásí.</span>
 	{:else}
 		<span class="w-big" style:color={barvaZateze(s.gpu_pct)}>
 			<Num value={s.gpu_pct} format={(v) => v.toFixed(0) + ' %'} />
@@ -278,7 +278,7 @@
 	<span class="w-big" style:color={s && s.hard_flt_rate > 50 ? 'var(--warn)' : 'var(--text)'}>
 		{s ? s.hard_flt_rate.toFixed(0) : '—'}
 	</span>
-	<span class="w-sub">hard faultů za sekundu</span>
+	<span class="w-sub" title="Vysoké číslo znamená, že počítači dochází paměť">stránek paměti čtených z disku za sekundu</span>
 	{#if potize.length}
 		<ul class="w-list">
 			{#each potize as p (p)}
@@ -294,7 +294,7 @@
 		{#if s}{s.proc_count} procesů · {s.threads_total} vláken{/if}
 	</span>
 	{#if siroka && s}
-		<span class="w-sub">{s.handles_total.toLocaleString('cs-CZ')} handlů otevřeno</span>
+		<span class="w-sub">{s.handles_total.toLocaleString('cs-CZ')} popisovačů</span>
 	{/if}
 {:else if typ === 'diskrychlost'}
 	<ul class="w-list">

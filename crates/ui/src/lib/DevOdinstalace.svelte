@@ -128,7 +128,7 @@
 					'Proměnné uživatele',
 					moje(plan.promenne).map((x) => `${x.nazev} = ${x.hodnota}`)
 				)}
-				{@render seznam('PATH a proměnné systému (WinSent je nemění)', [
+				{@render seznam('PATH a proměnné systému (zůstanou beze změny)', [
 					...systemove(plan.path).map((x) => x.hodnota),
 					...systemove(plan.promenne).map((x) => `${x.nazev} = ${x.hodnota}`)
 				])}

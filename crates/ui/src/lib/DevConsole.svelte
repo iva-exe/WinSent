@@ -196,7 +196,7 @@
 		role="separator"
 		aria-orientation="horizontal"
 		aria-label="Výška konzole"
-		title="Táhni nahoru nebo dolů — výška konzole"
+		title="Tažením změníš výšku"
 		onpointerdown={tahni}
 	>
 		<GripHorizontal size={12} />
@@ -259,14 +259,13 @@
 		{:else if !k.radky.length && !k.chyba && !k.bezi}
 			{#if k.cil?.druh === 'tool' && !k.prikaz}
 				<p class="con-empty">
-					Pro tenhle nástroj WinSent aktualizační příkaz nemá. Můžeš napsat vlastní — poběží
-					přes cmd.exe pod tvým účtem.
+					Pro tenhle nástroj není známý aktualizační příkaz. Můžeš napsat vlastní, poběží pod tvým účtem.
 				</p>
 			{:else if predvyplneny}
 				<p class="con-empty">Příkaz je připravený na řádku dole — spustí se, až zmáčkneš Enter.</p>
 			{:else}
 				<p class="con-empty">
-					Napiš příkaz a zmáčkni Enter — poběží přes cmd.exe pod tvým účtem, bez práv správce.
+					Příkaz poběží v cmd pod tvým účtem, bez práv správce.
 				</p>
 			{/if}
 		{/if}

@@ -480,7 +480,7 @@ const PRAVIDLA_OBECNA = [
 		level: 'aplikace',
 		test: (p, name) => name.endsWith('.sys'),
 		why: 'soubor ovladače (.sys) — pokud patří nainstalovanému programu, odebírá se jeho odinstalací; ruční smazání může zastavit start počítače',
-		tool: 'odinstalace programu v Programech'
+		tool: 'odinstalace programu v Programs'
 	},
 	{
 		level: 'aplikace',
@@ -506,7 +506,7 @@ const PRAVIDLA_OBECNA = [
 	{
 		level: 'aplikace',
 		test: (p, name) => name.endsWith('.edb') || name === 'edb.log',
-		why: 'databáze programu nebo služby (formát ESE) — drží ji otevřenou ten, kdo ji vytvořil'
+		why: 'databáze programu nebo služby — používá ji ten, kdo ji vytvořil'
 	},
 	{
 		level: 'aplikace',
@@ -555,7 +555,7 @@ const PRAVIDLA_OBECNA = [
 		level: 'aplikace',
 		vzory: ['%programfiles%'],
 		why: 'patří nainstalovanému programu — odebírá se odinstalací, ne ručním smazáním',
-		tool: 'Programy → Odinstalovat'
+		tool: 'Programs → Odinstalovat'
 	},
 	{
 		level: 'aplikace',

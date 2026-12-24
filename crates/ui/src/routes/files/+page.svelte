@@ -526,9 +526,9 @@
 				<span><SystemBadge compact level="kontejner" /> nemazat celé — velikost je součet obsahu, rozklikni</span>
 				<span><SystemBadge compact level="aplikace" /> patří programu — odebírá se odinstalací nebo v programu</span>
 				<span><SystemBadge compact level="data" /> tvoje data — smazat jde, ale přijdeš o ně</span>
-				<span><SystemBadge compact level="cache" certainty="high" /> mezipaměť — smazat jde, vytvoří se znovu (tlumeně: obvykle bezpečné, výrobce to nepotvrzuje)</span>
+				<span><SystemBadge compact level="cache" certainty="high" /> mezipaměť — smazat jde, vytvoří se znovu (tlumená značka: výrobce to nepotvrzuje)</span>
 				<span>bez značky = Winsent neví, co to je — nemaž, dokud si nejsi jistý.</span>
-				<span>Po najetí myší na značku je vidět, o co přesně jde a jak místo uvolnit správně.</span>
+				<span>Podrobnosti ukáže najetí myší na značku.</span>
 			</p>
 		</section>
 	{/if}
@@ -542,7 +542,7 @@
 			{#if cleanup?.indexing?.length && !indexingDone}
 				<span class="c-status">
 					<Loader size={15} class="ico-spin" />
-					indexuji disky —
+					procházím disky —
 					{#each cleanup.indexing as [l, n, done, err] (l)}
 						<span class="mono" class:err={!!err}>{l}: {done ? '✓' : n.toLocaleString('cs-CZ')}</span>
 					{/each}
@@ -551,10 +551,10 @@
 				<span class="c-status"><Loader size={15} class="ico-spin" /> analyzuji obsah disků…</span>
 			{:else if cleanup?.report}
 				<span class="c-status dim">
-					analýza hotová · v duplicitách zbytečně ~{fmtSize(dupWaste)}
+					analýza hotová
 				</span>
 			{:else}
-				<span class="c-status dim">služba analýzu spustí sama krátce po startu…</span>
+				<span class="c-status dim">analýza za chvíli začne sama…</span>
 			{/if}
 		</div>
 
@@ -572,7 +572,7 @@
 				<!-- Duplicity -->
 				<div class="c-block">
 					<h3>
-						<Copy size={15} /> Duplicity — {dupGroups.length} skupin, {fmtSize(dupWaste)} navíc
+						<Copy size={15} /> Duplicity <em>{dupGroups.length}</em> — {fmtSize(dupWaste)} navíc
 					</h3>
 					{#if dupGroups.length === 0}
 						<p class="note">žádné duplicitní soubory (média/archivy/dokumenty ≥ 1 MB)</p>
@@ -650,11 +650,7 @@
 				{/if}
 			</div>
 			<p class="note big">
-				Winsent ukáže, co zabírá místo — mazat necháme na tobě. Klik otevře složku
-				v Průzkumníku, kde soubor uvidíš v kontextu a smažeš vědomě. Žádná appka
-				za tebe nemá rozhodovat, co je tvoje data a co smetí. Když si přesto chceš
-				nechat pomoct, ikona koše u položky ji přesune do tvého koše — odkud jde vrátit.
-				U věcí Windows a programů koš není; jejich značka říká, jak místo uvolnit správně.
+				Klik otevře složku v Průzkumníku, ikona koše přesune soubor do koše. U věcí Windows a programů koš není, správný postup řekne jejich značka.
 			</p>
 		{/if}
 	</section>
@@ -708,8 +704,7 @@
 						{/each}
 					</ul>
 					<p class="d-note">
-						Soubor půjde do tvého koše, odkud ho jde kdykoli vrátit. Když se do koše
-						nevejde, Windows se nejdřív zeptají, jestli ho smazat natrvalo.
+						Z koše jde soubor vrátit. Když se tam nevejde, Windows se zeptají, jestli ho smazat natrvalo.
 					</p>
 					<div class="d-actions">
 						<button class="d-btn" disabled={delBusy} onclick={() => (delPlan = null)}>Zrušit</button>

@@ -337,7 +337,7 @@
 			{@render tabulka(zaklad)}
 			{#if z.druh === 'nezname'}
 				<p class="dim male">
-					Nic o sobě neříká{!z.vyrobce && !z.nahodna_mac ? ' a výrobce jeho karty se v registru neuvádí' : ''}. Pomůže ho na chvíli vypnout a podívat se, co z grafu zmizí.
+					Nic o sobě neříká. Zkus nějaké zařízení na chvíli vypnout a podívej se, jestli tohle zmizí.
 				</p>
 				<button class="akce" onclick={uprav}><Pencil size={14} /> Označit, co to je</button>
 			{/if}

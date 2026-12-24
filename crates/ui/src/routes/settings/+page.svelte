@@ -337,7 +337,7 @@
 		if (e.shiftKey) casti.push('Shift');
 		if (e.metaKey) casti.push('Win');
 		if (!casti.length) {
-			hkChyba = 'Zkratka bez modifikátoru by zabrala klávesu celému systému.';
+			hkChyba = 'Přidej Ctrl, Alt, Shift nebo Win, jinak by klávesa přestala fungovat v ostatních programech.';
 			return;
 		}
 		const klavesa = jmenoKlavesy(e);
@@ -473,7 +473,7 @@
 		{
 			id: 'pawnio',
 			jmeno: 'PawnIO',
-			proc: 'Otevřený ovladač, přes který služba čte teplotu přímo z čidla procesoru. Instaluje se zvlášť (nabídne ho i LibreHardwareMonitor); z jeho podepsaných modulů Winsent volá jen čtení.',
+			proc: 'Ovladač pro čtení teploty procesoru; instaluje se zvlášť a Winsent přes něj jen čte.',
 			zdroj: 'PawnIO',
 			odkazy: [
 				{ id: 'pawnio', text: 'GitHub' },
@@ -587,8 +587,7 @@
 			<span class="row-main">
 				<span class="row-name">Spouštět Winsent po přihlášení</span>
 				<span class="row-why">
-					Naskočí rovnou do oznamovací oblasti. Bez toho po restartu počítače nefunguje ani
-					vyhledávací lišta na klávesovou zkratku — registruje ji až běžící aplikace.
+					Spustí se do oznamovací oblasti. Bez toho nebude po restartu fungovat zkratka vyhledávací lišty.
 				</span>
 				{#if autostartChyba}
 					<span class="row-err">{autostartChyba}</span>
@@ -598,8 +597,7 @@
 		</button>
 
 		<p class="row-why faint">
-			Měření na pozadí běží jako služba Windows a startuje se systémem nezávisle na tomhle
-			přepínači — historie i incidenty se sbírají, i když aplikaci nemáš otevřenou.
+			Historie a incidenty se sbírají, i když aplikace neběží.
 		</p>
 	</section>
 
@@ -609,10 +607,6 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">Velikost rozhraní</span>
-				<span class="row-why">
-					Zmenší nebo zvětší všechno naráz — text i ovládací prvky. Na menších obrazovkách
-					se pak vejde víc.
-				</span>
 				{#if zoomChyba}
 					<span class="row-err">{zoomChyba}</span>
 				{/if}
@@ -630,7 +624,7 @@
 			<span class="row-main">
 				<span class="row-name">Nuly v seznamu Tasks</span>
 				<span class="row-why">
-					Jako číslo, nebo pomlčkou — pak jsou na první pohled vidět jen procesy, které něco dělají.
+					S pomlčkou vyniknou procesy, které něco dělají.
 				</span>
 			</span>
 			<span class="row-act zoomy" use:posuvne>
@@ -686,8 +680,7 @@
 			{/if}
 		</header>
 		<p class="sek-why">
-			Vypnutá sekce jen zmizí z navigace. Nic se tím nevypíná ani nepřestane měřit a Nastavení
-			zůstává po ruce vždycky.
+			Vypnutá sekce jen zmizí z nabídky, měří se dál.
 		</p>
 		<div class="sek-mriz">
 			{#each SEKCE as sekce (sekce.href)}
@@ -717,8 +710,7 @@
 			<span class="row-main">
 				<span class="row-name">Vyhledávací lišta</span>
 				<span class="row-why">
-					Okno na klávesovou zkratku kdekoli ve Windows. Vypnutá lišta uvolní i tu zkratku —
-					sekce Vyhledávání v aplikaci funguje dál.
+					Hledání na klávesovou zkratku kdekoli ve Windows.
 				</span>
 				{#if spotlightChyba}
 					<span class="row-err">{spotlightChyba}</span>
@@ -732,9 +724,9 @@
 				<span class="row-name">Klávesová zkratka</span>
 				<span class="row-why">
 					{#if hkSnimam}
-						Zmáčkni novou kombinaci. Musí mít modifikátor (Alt, Ctrl, Shift, Win).
+						Zmáčkni novou kombinaci s Alt, Ctrl, Shift nebo Win.
 					{:else}
-						Vyvolá vyhledávání kdekoli ve Windows, i když je aplikace zavřená.
+						Funguje, i když je okno Winsentu zavřené.
 					{/if}
 				</span>
 				<!-- Chyba zvlášť a červeně. Dřív nahradila popis šedým textem
@@ -761,14 +753,13 @@
 				<span class="row-name">Verze</span>
 				<span class="row-why">
 					{#if updater.available}
-						Nová verze je připravená. Aktualizace zavře aplikaci, přepíše soubory
-						a spustí ji znovu.
+						Nová verze je připravená. Aplikace se při aktualizaci zavře a zase spustí.
 					{:else if updater.error}
 						Zjistit verzi se nepodařilo: {updater.error}
 					{:else if updater.current}
-						Máš aktuální verzi. Kontroluje se každých 30 sekund.
+						Máš aktuální verzi.
 					{:else}
-						Běží z vývojového stromu — aktualizace se tu nenabízí.
+						Zjišťuji verzi…
 					{/if}
 				</span>
 			</span>
@@ -786,7 +777,7 @@
 				<span class="row-name">Kontrola</span>
 				<span class="row-why">
 					{#if updater.checking}
-						Ptám se repozitáře…
+						Hledám novou verzi…
 					{:else}
 						Naposledy {lastCheck}.
 					{/if}
@@ -859,8 +850,7 @@
 				<span class="row-main">
 					<span class="row-name">Čeká na restart služby</span>
 					<span class="row-why">
-						Přesun do <span class="value-mono">{db.wanted_dir}</span> proběhne, až se
-						služba znovu spustí — teď je databáze otevřená.
+						Přesun do <span class="value-mono">{db.wanted_dir}</span> proběhne po restartu služby.
 					</span>
 				</span>
 				<span class="row-act">
@@ -875,7 +865,7 @@
 	</section>
 
 	<section class="card">
-		<header class="card-head"><span class="label-tech">// zdroje senzorů</span></header>
+		<header class="card-head"><span class="label-tech">// použité zdroje</span></header>
 
 		{#each ZDROJE as z (z.id)}
 			<div class="row">
@@ -898,7 +888,7 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">Symbols</span>
-				<span class="row-why">Ikony souborů, jazyků a frameworků (Miguel Solorio). Přibalené SVG, zobrazují se jen jako obrázky.</span>
+				<span class="row-why">Ikony souborů, jazyků a frameworků (Miguel Solorio).</span>
 			</span>
 			<span class="row-act">
 				<span class="value-mono zdroj-stav">MIT</span>
@@ -910,7 +900,7 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">Dashboard Icons</span>
-				<span class="row-why">Ikony aplikací a her (homarr-labs) pro procesy, které vlastní ikonu nemají. Přibalené SVG, zobrazují se jen jako obrázky a jen u ověřeného programu — podle podpisu vydavatele nebo instalační složky.</span>
+				<span class="row-why">Ikony pro aplikace a hry, které vlastní nemají (homarr-labs).</span>
 			</span>
 			<span class="row-act">
 				<span class="value-mono zdroj-stav">Apache-2.0</span>
@@ -922,7 +912,7 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">ip-location-db</span>
-				<span class="row-why">Tabulka zemí podle IP adresy (sapics) pro mapu v Network. Přibalená v aplikaci; hledá se v ní jen v počítači a adresy se nikam neposílají.</span>
+				<span class="row-why">Země podle IP adresy pro mapu v Network (sapics); hledá se jen v počítači.</span>
 			</span>
 			<span class="row-act">
 				<span class="value-mono zdroj-stav">PDDL</span>
@@ -934,10 +924,10 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">Natural Earth</span>
-				<span class="row-why">Tvar světa na mapě v Network. Polohy měst jsou z OurAirports a databáze časových pásem tz, obojí taky volné dílo. Všechno přibalené.</span>
+				<span class="row-why">Mapa světa v Network; polohy měst jsou z OurAirports a databáze tz, obojí také volné dílo.</span>
 			</span>
 			<span class="row-act">
-				<span class="value-mono zdroj-stav">public domain</span>
+				<span class="value-mono zdroj-stav">volné dílo</span>
 				<button class="v-btn" onclick={() => otevriProjekt('natural-earth')}>
 					<ExternalLink size={14} /> GitHub
 				</button>
@@ -946,7 +936,7 @@
 		<div class="row">
 			<span class="row-main">
 				<span class="row-name">IEEE Registration Authority</span>
-				<span class="row-why">Oficiální registr výrobců síťových karet pro Lokální síť v Network. Přibalený v aplikaci; hledá se v něm jen v počítači a adresy zařízení se nikam neposílají.</span>
+				<span class="row-why">Výrobci síťových karet pro Lokální síť v Network; hledá se jen v počítači, adresy se nikam neposílají.</span>
 			</span>
 			<span class="row-act">
 				<span class="value-mono zdroj-stav">veřejný registr</span>
@@ -967,9 +957,7 @@
 			<span class="row-main">
 				<span class="row-name">Stáhnout záznam</span>
 				<span class="row-why">
-					Kompletní stav počítače a záznamy za 24 h do textového souboru — k analýze
-					člověkem i modelem. Včetně přenosů, zemí serverů a (když je sekce zapnutá)
-					vývojářských nástrojů.
+					Stav počítače a záznamy za 24 h v textovém souboru, třeba pro technika nebo AI.
 				</span>
 			</span>
 			<span class="row-act">
@@ -1040,10 +1028,9 @@
 	</section>
 
 	<section class="card">
-		<header class="card-head"><span class="label-tech">// spotřeba nástroje</span></header>
+		<header class="card-head"><span class="label-tech">// spotřeba Winsentu</span></header>
 		<p class="row-why">
-			Démon se měří stejným samplerem jako každý jiný proces. Rozpočet: &lt; 0,5 % CPU,
-			&lt; 50 MB RAM.
+			Hodnota zoranžoví nad 0,5 % CPU a 50 MB RAM.
 		</p>
 		{#if usage}
 			<div class="tiles">
@@ -1065,11 +1052,8 @@
 				</div>
 			</div>
 		{:else}
-			<p class="empty label-tech">{daemon.alive ? error || 'čekám na vzorek…' : 'služba neběží'}</p>
+			<p class="empty label-tech">{daemon.alive ? error || 'Načítám…' : 'služba neběží'}</p>
 		{/if}
-		<p class="row-why faint">
-			Konfigurace: <span class="value-mono">%ProgramData%\syswatch\config.toml</span>
-		</p>
 	</section>
 
 	<!-- Varování před zapnutím sekce pro vývojáře. Vypnutí se neptá —
@@ -1113,15 +1097,10 @@
 			>
 				<h2 id="dlg-vyvojar">Nástroj pro vývojáře</h2>
 				<p class="dlg-text">
-					Sekce {vyvojarDotaz.label} ukazuje vývojářské nástroje v počítači — správce balíčků,
-					Git, Javu, Rust, Node.js a podobné — s jejich verzemi, umístěním a tím, kde se
-					používají. Ukáže i místní projekty se stavem gitu, globálně nainstalované knihovny
-					a systémové knihovny (Visual C++, .NET, DirectX); to všechno jen čte.
+					Sekce {vyvojarDotaz.label} ukazuje nástroje pro programování, místní projekty a knihovny v počítači.
 				</p>
 				<p class="dlg-text">
-					U zastaralé verze nabídne aktualizační příkaz od výrobce nástroje. Spustí ho
-					v konzoli uvnitř Winsentu, a to až když na to sám klikneš. Příkaz běží pod tvým
-					účtem a mění nainstalované nástroje — zapni to, jen pokud víš, k čemu jsou.
+					Umí je i aktualizovat, odinstalovat a uklízet, vždy až po tvém kliknutí. Mění tím nainstalované nástroje a soubory projektů, zapni to jen pokud víš, k čemu jsou.
 				</p>
 				<div class="dlg-actions">
 					<button class="dlg-btn" onclick={() => (vyvojarDotaz = null)}>Zrušit</button>

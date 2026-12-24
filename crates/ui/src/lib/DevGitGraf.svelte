@@ -106,7 +106,7 @@
 		{#each rows as r (klic(r))}
 			{#if r.kind === 'worktree'}
 				<li class="g-row">
-					<span class="g-wt">Neuložené změny</span>
+					<span class="g-wt">Změny bez commitu</span>
 					{#if zmeny}<span class="g-meta">{zmeny}</span>{/if}
 				</li>
 			{:else}

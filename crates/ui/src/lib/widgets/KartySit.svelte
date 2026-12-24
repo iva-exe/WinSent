@@ -218,7 +218,7 @@
 			{/each}
 		</ul>
 	{:else if conn?.wifi_present}
-		<span class="w-empty">Služba zatím žádnou síť neviděla.</span>
+		<span class="w-empty">Žádná síť v dosahu.</span>
 	{:else}
 		<span class="w-empty">Tenhle počítač WiFi kartu nemá.</span>
 	{/if}
