@@ -23,13 +23,21 @@
 		ExternalLink,
 		List,
 		Globe,
+		Workflow,
 		Network as NetIcon
 	} from 'lucide-svelte';
 	import AppIcon from '$lib/AppIcon.svelte';
 	import SitGraf from '$lib/SitGraf.svelte';
 	import MapaSite from '$lib/MapaSite.svelte';
+	import LanSit from '$lib/LanSit.svelte';
 	import { prefs, setPref } from '$lib/prefs.svelte.js';
 	import { fmtObjem } from '$lib/barvy.js';
+
+	const POHLEDY = [
+		['seznam', 'Seznam', List],
+		['mapa', 'Mapa', Globe],
+		['lan', 'Lokální síť', Workflow]
+	];
 
 	let rows = $state([]);
 	// Předvyplněné hledání z jiné sekce (pravý klik → Najít zde).
@@ -275,35 +283,45 @@
 				<span class="rate up"><ArrowUp size={14} />{bps(totals.tx) ?? '—'}</span>
 			</span>
 		{/if}
-		<div class="seg" use:posuvne>
-			<button class:on={!prefs.sitMapa} onclick={() => setPref('sitMapa', false)}>
-				<List size={14} /> Seznam
-			</button>
-			<button class:on={prefs.sitMapa} onclick={() => setPref('sitMapa', true)}>
-				<Globe size={14} /> Mapa
-			</button>
-		</div>
 		<div class="filter">
 			<Search size={16} />
-			<input placeholder="hledat aplikaci, adresu, doménu…" bind:value={filter} />
+			<input
+				placeholder={prefs.sitPohled === 'lan' ? 'hledat zařízení, adresu, výrobce…' : 'hledat aplikaci, adresu, doménu…'}
+				bind:value={filter}
+			/>
 		</div>
 	</header>
 
-	<p class="note">
-		Ukazujeme <strong>kam a kolik</strong> — obsah přenosů se nečte nikdy. Jména serverů jsou
-		z reverzního DNS a doplňují se postupně. Historie se drží 24 hodin a jen v tomhle počítači.
-	</p>
+	<div class="seg" use:posuvne>
+		{#each POHLEDY as [id, jmeno, Ikona] (id)}
+			<button class:on={prefs.sitPohled === id} onclick={() => setPref('sitPohled', id)}>
+				<Ikona size={14} /> {jmeno}
+			</button>
+		{/each}
+	</div>
 
-	{#if loadError}
+	{#if prefs.sitPohled === 'lan'}
+		<LanSit
+			{filter}
+			ikony={iconUrls}
+			{bezIkony}
+			nacti={fetchIcon}
+			onaplikace={(key) => {
+				selectedKey = key;
+				setPref('sitPohled', 'seznam');
+			}}
+			onmapa={() => setPref('sitPohled', 'mapa')}
+		/>
+	{:else if loadError}
 		<p class="empty">Nelze načíst spojení: {loadError}</p>
-	{:else if prefs.sitMapa}
+	{:else if prefs.sitPohled === 'mapa'}
 		<MapaSite
 			rows={shown}
 			ikony={iconUrls}
 			{bezIkony}
 			onaplikace={(key) => {
 				selectedKey = key;
-				setPref('sitMapa', false);
+				setPref('sitPohled', 'seznam');
 			}}
 		/>
 	{:else}
@@ -482,7 +500,7 @@
 		margin: 0;
 	}
 	.seg {
-		margin-left: auto;
+		align-self: flex-start;
 		display: inline-flex;
 		padding: 2px;
 		border: 1px solid var(--border);
@@ -506,6 +524,7 @@
 		color: var(--text);
 	}
 	.filter {
+		margin-left: auto;
 		display: flex;
 		align-items: center;
 		gap: 6px;
@@ -526,16 +545,6 @@
 		font: inherit;
 		font-size: var(--fs-lg);
 	}
-	.note {
-		margin: 0;
-		font-size: var(--fs-md);
-		color: var(--text-dim);
-	}
-	.note strong {
-		color: var(--text);
-		font-weight: 500;
-	}
-
 	.cols {
 		display: grid;
 		grid-template-columns: minmax(360px, 460px) 1fr;

@@ -1476,12 +1476,32 @@ pub fn run(stop: Arc<AtomicBool>) -> Result<(), Error> {
                     Err(e) => historie_chyba(e),
                 }
             }
+            Request::QueryNetAdresy { adresy, from, to } => {
+                // Jedno zařízení má pár adres; víc než pár desítek nikdo
+                // poctivě nepotřebuje.
+                let ip: Vec<std::net::IpAddr> = adresy.iter().take(32).filter_map(|a| a.parse().ok()).collect();
+                let (pamet_od, pamet) = sber_ipc.lock().expect("sber lock").pamet();
+                let zdb = {
+                    let conn = prehled_conn.lock().expect("prehled conn lock");
+                    store::prehled::sit_adresy(&conn, &ip, from, to.min(pamet_od - 1))
+                };
+                match zdb {
+                    Ok((mut body, mut aplikace)) => {
+                        let ktere: std::collections::HashSet<String> = ip.iter().map(|i| i.to_string()).collect();
+                        body.extend(crate::prehled::historie_adres(&pamet, &ktere, from, to));
+                        crate::prehled::pridej_aplikace(&mut aplikace, &pamet, from, to, |c| ktere.contains(&c.adresa));
+                        aplikace.sort_by_key(|a| std::cmp::Reverse(a.rx + a.tx));
+                        Response::NetAdresy { od: sit_od, body, aplikace }
+                    }
+                    Err(e) => historie_chyba(e),
+                }
+            }
             Request::QueryNetApps { from } => {
                 let (pamet_od, pamet) = sber_ipc.lock().expect("sber lock").pamet();
                 let conn = prehled_conn.lock().expect("prehled conn lock");
                 match store::prehled::sit_aplikace(&conn, from, pamet_od - 1) {
                     Ok(mut apps) => {
-                        crate::prehled::pridej_aplikace(&mut apps, &pamet, from);
+                        crate::prehled::pridej_aplikace(&mut apps, &pamet, from, i64::MAX, |_| true);
                         Response::NetApps(apps)
                     }
                     Err(e) => historie_chyba(e),

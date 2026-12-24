@@ -943,6 +943,18 @@
 				</button>
 			</span>
 		</div>
+		<div class="row">
+			<span class="row-main">
+				<span class="row-name">IEEE Registration Authority</span>
+				<span class="row-why">Oficiální registr výrobců síťových karet pro Lokální síť v Network. Přibalený v aplikaci; hledá se v něm jen v počítači a adresy zařízení se nikam neposílají.</span>
+			</span>
+			<span class="row-act">
+				<span class="value-mono zdroj-stav">veřejný registr</span>
+				<button class="v-btn" onclick={() => otevriProjekt('ieee-oui')}>
+					<ExternalLink size={14} /> IEEE
+				</button>
+			</span>
+		</div>
 		{#if zdrojeChyba}
 			<p class="row-err">{zdrojeChyba}</p>
 		{/if}

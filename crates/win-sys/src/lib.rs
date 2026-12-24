@@ -21,6 +21,7 @@ pub mod gpuproc;
 pub mod http;
 pub mod icon;
 pub mod ipcfg;
+pub mod lan;
 pub mod msi;
 pub mod msix;
 pub mod net;

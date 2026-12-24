@@ -9,6 +9,7 @@ mod display;
 mod geo;
 mod hotkey;
 mod ikony;
+mod lan;
 mod launch;
 mod mcp;
 mod repair;
@@ -457,6 +458,21 @@ fn query_net_zive() -> Result<(u32, Vec<(String, core_types::proc::NetCilRow)>),
 #[tauri::command(async)]
 fn query_net_mista(from: i64) -> Result<Vec<(String, core_types::proc::NetCilRow, i64)>, String> {
     roura::volej(|| ipc::client::query_net_mista(from)).map_err(|e| e.to_string())
+}
+
+#[derive(serde::Serialize)]
+struct NetAdresyDto {
+    od: i64,
+    body: Vec<(i64, u64, u64)>,
+    aplikace: Vec<core_types::proc::NetAppDen>,
+}
+
+/// Provoz počítače s jedním zařízením v síti.
+#[tauri::command(async)]
+fn query_net_adresy(adresy: Vec<String>, from: i64, to: i64) -> Result<NetAdresyDto, String> {
+    roura::volej(|| ipc::client::query_net_adresy(adresy.clone(), from, to))
+        .map(|(od, body, aplikace)| NetAdresyDto { od, body, aplikace })
+        .map_err(|e| e.to_string())
 }
 
 /// Aplikace, které od `from` něco stáhly nebo odeslaly.
@@ -1076,11 +1092,17 @@ fn search_web(query: String) -> Result<(), String> {
     let q: String = q.chars().take(200).collect();
     let url = format!("https://duckduckgo.com/?q={}", url_encode(&q));
 
+    otevri_v_prohlizeci(&url)
+}
+
+/// Předá adresu prohlížeči. Skládá ji vždycky volající v Rustu, nikdy
+/// se nebere hotová z UI.
+fn otevri_v_prohlizeci(url: &str) -> Result<(), String> {
     use windows::core::HSTRING;
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     let open = HSTRING::from("open");
-    let file = HSTRING::from(url.as_str());
+    let file = HSTRING::from(url);
     // SAFETY: oba řetězce žijí přes celé volání; ShellExecuteW vrací
     // pseudohandle, který se nezavírá.
     let rc = unsafe { ShellExecuteW(None, &open, &file, None, None, SW_SHOWNORMAL) };
@@ -1131,25 +1153,13 @@ fn open_project_page(id: String) -> Result<(), String> {
         "dashboard-icons" => "https://github.com/homarr-labs/dashboard-icons",
         // Země podle IP (PDDL) a tvar světa (public domain) pro mapu v Network.
         "ip-location-db" => "https://github.com/sapics/ip-location-db",
+        // Výrobci síťových karet (oficiální registr) pro Lokální síť.
+        "ieee-oui" => "https://standards.ieee.org/products-programs/regauth/",
         "natural-earth" => "https://github.com/nvkelso/natural-earth-vector",
         _ => return Err(format!("neznámý projekt: {id}")),
     };
 
-    use windows::core::HSTRING;
-    use windows::Win32::UI::Shell::ShellExecuteW;
-    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let open = HSTRING::from("open");
-    let file = HSTRING::from(url);
-    // SAFETY: oba řetězce žijí přes celé volání.
-    let rc = unsafe { ShellExecuteW(None, &open, &file, None, None, SW_SHOWNORMAL) };
-    if rc.0 as usize > 32 {
-        Ok(())
-    } else {
-        Err(format!(
-            "prohlížeč se nepodařilo otevřít (kód {})",
-            rc.0 as usize
-        ))
-    }
+    otevri_v_prohlizeci(url)
 }
 
 /// Otevře stránku Nastavení Windows.
@@ -1960,7 +1970,14 @@ fn main() {
             query_net_detail,
             query_net_zive,
             query_net_mista,
+            query_net_adresy,
             geo::geo_zeme,
+            lan::lan_prehled,
+            lan::lan_prohledat,
+            lan::lan_odezva,
+            lan::lan_porty,
+            lan::lan_smerovac,
+            lan::lan_otevrit,
             report_ident,
             query_net_apps,
             query_app_history,

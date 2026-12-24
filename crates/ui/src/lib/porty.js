@@ -37,3 +37,33 @@ export function sluzbaPortu(port) {
 	if (port >= 27015 && port <= 27050) return 'Steam';
 	return PORTY[port] ?? `port ${port}`;
 }
+
+// Porty domácích zařízení. Zvlášť, protože na serverech v internetu
+// znamenají něco jiného.
+const DOMA = {
+	21: 'soubory (FTP)',
+	22: 'vzdálená správa (SSH)',
+	23: 'vzdálená správa (Telnet)',
+	53: 'DNS',
+	139: 'sdílené složky (starší)',
+	515: 'tisk (LPD)',
+	548: 'sdílené složky Apple',
+	554: 'video z kamery (RTSP)',
+	631: 'tisk (IPP)',
+	5000: 'web (HTTP)',
+	5001: 'web (HTTPS)',
+	5357: 'zařízení Windows (WSD)',
+	5900: 'vzdálená plocha (VNC)',
+	7000: 'AirPlay',
+	8008: 'Chromecast',
+	8009: 'Chromecast',
+	8123: 'Home Assistant',
+	9100: 'tisk (přímý)',
+	32400: 'Plex',
+	62078: 'iPhone nebo iPad'
+};
+
+/// Služba na zařízení v místní síti.
+export const sluzbaZarizeni = (port) => DOMA[port] ?? sluzbaPortu(port);
+/// Služby, které posílají i heslo nešifrovaně.
+export const NESIFROVANE = new Set([21, 23]);

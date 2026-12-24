@@ -210,7 +210,7 @@ fn odpovez(parametry: &Value, jmena: &mut Option<(Instant, Maska)>) -> Result<St
             return Err("masku se nepodařilo připravit".into());
         };
         // Pokaždé znovu: adresa se mění s každou sítí i VPN.
-        m.nastav_vlastni(if jmeno.starts_with("sit") { vlastni_adresy() } else { None });
+        m.nastav_vlastni(if jmeno.starts_with("sit") || jmeno == "mistni_sit" { vlastni_adresy() } else { None });
         m
     };
     let m = &*m;

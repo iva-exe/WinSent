@@ -33,8 +33,8 @@ const DEFAULTS = {
 	// Pravý panel v Programs: false = soubory, true = náhled procesů.
 	programyNahled: false,
 
-	// Network: false = seznam, true = mapa světa.
-	sitMapa: false,
+	// Network: 'seznam' | 'mapa' | 'lan'.
+	sitPohled: 'seznam',
 	// Na mapě i místa za posledních 24 hodin, se kterými teď spojení není.
 	sitNedavne: false,
 
@@ -64,6 +64,9 @@ function load() {
 	let v;
 	try {
 		v = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? '{}') };
+		// Do verze 0.1.0+20261224 byla volba jen „mapa ano/ne".
+		if (v.sitMapa === true && v.sitPohled === 'seznam') v.sitPohled = 'mapa';
+		delete v.sitMapa;
 		// Poškozený obsah nesmí shodit navigaci — ta se ze seznamu
 		// skrytých sekcí odvozuje při každém vykreslení.
 		v.hiddenSections = Array.isArray(v.hiddenSections)

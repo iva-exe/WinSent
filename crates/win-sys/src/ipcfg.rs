@@ -9,7 +9,7 @@ use std::net::IpAddr;
 use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GetAdaptersAddresses, GAA_FLAG_INCLUDE_GATEWAYS, IP_ADAPTER_ADDRESSES_LH,
-    IP_ADAPTER_DHCP_ENABLED,
+    IP_ADAPTER_DHCP_ENABLED, IP_ADAPTER_UNICAST_ADDRESS_LH,
 };
 use windows::Win32::Networking::WinSock::{
     AF_INET, AF_INET6, AF_UNSPEC, SOCKADDR_IN, SOCKADDR_IN6,
@@ -34,6 +34,15 @@ pub struct Adapter {
     pub gateways: Vec<IpAddr>,
     pub dns: Vec<IpAddr>,
     pub dhcp: bool,
+    /// Server, který adresu přidělil.
+    pub dhcp_server: Option<IpAddr>,
+    /// Index rozhraní (sousedé v `lan`) a GUID adaptéru.
+    pub index: u32,
+    pub guid: String,
+    /// Čím nižší, tím radši přes něj Windows posílají ven.
+    pub metrika: u32,
+    /// Adresy IPv4 s délkou předpony.
+    pub v4: Vec<(std::net::Ipv4Addr, u8)>,
 }
 
 /// Přečte všechny adaptéry kromě loopbacku.
@@ -103,6 +112,13 @@ pub fn adapters() -> Vec<Adapter> {
                         (p.add(8), p.add(16))
                     }),
                     dhcp: (a.Anonymous2.Flags & IP_ADAPTER_DHCP_ENABLED) != 0,
+                    dhcp_server: (a.Dhcpv4Server.iSockaddrLength > 0)
+                        .then(|| sockaddr_to_ip(a.Dhcpv4Server.lpSockaddr as *const u8))
+                        .flatten(),
+                    index: a.Anonymous1.Anonymous.IfIndex,
+                    guid: a.AdapterName.to_string().unwrap_or_default(),
+                    metrika: a.Ipv4Metric,
+                    v4: predpony(a.FirstUnicastAddress),
                 });
             }
             node = a.Next;
@@ -119,6 +135,22 @@ pub fn adapters() -> Vec<Adapter> {
         });
         out
     }
+}
+
+/// Adresy IPv4 s délkou předpony (kam až sahá místní síť).
+///
+/// # Safety
+/// `uzel` musí ukazovat do platného bufferu GetAdaptersAddresses.
+unsafe fn predpony(mut uzel: *const IP_ADAPTER_UNICAST_ADDRESS_LH) -> Vec<(std::net::Ipv4Addr, u8)> {
+    let mut out = Vec::new();
+    while !uzel.is_null() && out.len() < 64 {
+        let u = &*uzel;
+        if let Some(IpAddr::V4(ip)) = sockaddr_to_ip(u.Address.lpSockaddr as *const u8) {
+            out.push((ip, u.OnLinkPrefixLength));
+        }
+        uzel = u.Next;
+    }
+    out
 }
 
 /// Projde linked list `IP_ADAPTER_*_ADDRESS` struktur a vytáhne IP

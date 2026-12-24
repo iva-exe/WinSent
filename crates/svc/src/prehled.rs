@@ -325,6 +325,21 @@ pub fn historie(pamet: &[Kbelik], key: &str, from: i64, to: i64) -> Vec<(i64, u6
         .collect()
 }
 
+/// Provoz s danými adresami z paměti po kbelících.
+pub fn historie_adres(pamet: &[Kbelik], adresy: &HashSet<String>, from: i64, to: i64) -> Vec<(i64, u64, u64)> {
+    vyber(pamet, from, to)
+        .filter_map(|k| {
+            let (rx, tx) = k
+                .sit
+                .iter()
+                .flat_map(|a| &a.cile)
+                .filter(|c| adresy.contains(&c.adresa))
+                .fold((0, 0), |s, c| (s.0 + c.rx, s.1 + c.tx));
+            (rx + tx > 0).then_some((k.ts, rx, tx))
+        })
+        .collect()
+}
+
 fn vyber(pamet: &[Kbelik], from: i64, to: i64) -> impl Iterator<Item = &Kbelik> {
     pamet.iter().filter(move |k| k.ts >= from && k.ts <= to)
 }
@@ -438,11 +453,21 @@ pub fn cil_se_jmenem(
     }
 }
 
-/// Přidá k součtům aplikací z databáze ty z paměti.
-pub fn pridej_aplikace(apps: &mut Vec<NetAppDen>, pamet: &[Kbelik], from: i64) {
+/// Přidá k součtům aplikací z databáze ty z paměti; počítají se jen
+/// protějšky, které projdou sítem `ktere`.
+pub fn pridej_aplikace(
+    apps: &mut Vec<NetAppDen>,
+    pamet: &[Kbelik],
+    from: i64,
+    to: i64,
+    ktere: impl Fn(&Cil) -> bool,
+) {
     let mut zname: HashSet<String> = apps.iter().map(|a| a.identity_key.clone()).collect();
-    for k in vyber(pamet, from, i64::MAX) {
+    for k in vyber(pamet, from, to) {
         for a in &k.sit {
+            if !a.cile.iter().any(&ktere) {
+                continue;
+            }
             if zname.insert(a.identity_key.clone()) {
                 apps.push(NetAppDen {
                     identity_key: a.identity_key.clone(),
@@ -454,8 +479,8 @@ pub fn pridej_aplikace(apps: &mut Vec<NetAppDen>, pamet: &[Kbelik], from: i64) {
             let Some(x) = apps.iter_mut().find(|x| x.identity_key == a.identity_key) else {
                 continue;
             };
-            x.rx += a.cile.iter().map(|c| c.rx).sum::<u64>();
-            x.tx += a.cile.iter().map(|c| c.tx).sum::<u64>();
+            x.rx += a.cile.iter().filter(|c| ktere(c)).map(|c| c.rx).sum::<u64>();
+            x.tx += a.cile.iter().filter(|c| ktere(c)).map(|c| c.tx).sum::<u64>();
             x.last_ts = x.last_ts.max(k.ts);
         }
     }
@@ -523,9 +548,17 @@ mod tests {
         pridej_cile(&mut cile, &p, "app:x", 0, 2000);
         assert_eq!((cile.len(), cile[0].rx, cile[0].tx), (1, 22, 2));
         let mut apps = Vec::new();
-        pridej_aplikace(&mut apps, &p, 0);
+        pridej_aplikace(&mut apps, &p, 0, 2000, |_| true);
         let x = apps.iter().find(|a| a.identity_key == "app:x").unwrap();
         assert_eq!((x.rx, x.last_ts), (22, 1010));
+        // Jen jedna adresa: kdo s ní nemluvil, v seznamu není.
+        let mut apps = Vec::new();
+        pridej_aplikace(&mut apps, &p, 0, 2000, |c| c.adresa == "1.1.1.1");
+        assert!(apps.iter().any(|a| a.identity_key == "app:x"));
+        pridej_aplikace(&mut Vec::new(), &p, 0, 2000, |c| c.adresa == "9.9.9.9");
+        let ktere = ["1.1.1.1".to_string()].into_iter().collect();
+        assert_eq!(historie_adres(&p, &ktere, 0, 2000).len(), 2);
+        assert!(historie_adres(&p, &HashSet::new(), 0, 2000).is_empty());
     }
 
     #[test]

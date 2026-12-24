@@ -157,6 +157,13 @@ pub const NASTROJE: &[Nastroj] = &[
         spust: sit_historie,
     },
     Nastroj {
+        jmeno: "mistni_sit",
+        titul: "Zařízení v místní síti",
+        popis: "Kdo je v domácí síti: druh, výrobce, model, adresa a služby. Síť se při dotazu prohledá, trvá to kolem 15 vteřin; veřejná síť ne. Nic se na zařízeních nemění.",
+        parametry: &[],
+        spust: mistni_sit,
+    },
+    Nastroj {
         jmeno: "programy",
         titul: "Nainstalované programy",
         popis: "Seznam programů: vydavatel, verze, datum instalace, rozbité záznamy.",
@@ -1192,6 +1199,47 @@ fn sit(m: &Maska, a: &Arg) -> Vysledek {
             json!([x.app_name, x.proc_count, x.established, x.listening, kbs(x.rx_bps), kbs(x.tx_bps), porty, staty])
         }).collect(), a.cislo("limit", 150, 500)),
         "neprecteno": chyby,
+    }))
+}
+
+fn mistni_sit(m: &Maska, _: &Arg) -> Vysledek {
+    let p = crate::lan::precti()?;
+    let sit = p.site.iter().find(|s| s.index == p.vybrana).ok_or("počítač není v žádné místní síti")?;
+    // Jména dávají zařízením lidé („Petrův iPhone“), proto jen po vypnutí
+    // ochrany; druh, výrobce a model stačí k tomu, aby šlo poznat, co to je.
+    let jmeno = |j: &Option<String>| m.je_otevrena().then(|| j.clone()).flatten();
+    let radky = p
+        .zarizeni
+        .iter()
+        .map(|z| {
+            json!([
+                if z.ja { m.mistni(&z.ip) } else { maska::sit(&z.ip) },
+                z.druh,
+                z.ja,
+                z.brana,
+                z.online,
+                z.vyrobce,
+                z.vyrobce_hlasi,
+                z.model,
+                jmeno(&z.jmeno),
+                z.nahodna_mac,
+                z.sluzby.iter().map(|s| s.nazev.as_str()).collect::<Vec<_>>(),
+            ])
+        })
+        .collect();
+    Ok(json!({
+        "sit": {
+            "druh": match sit.kategorie { Some(0) => "veřejná", Some(1) => "soukromá", Some(2) => "doménová", _ => "neznámá" },
+            "pripojeni": sit.druh,
+            "rychlost_mbps": sit.rychlost_mbps,
+            "prohledana": p.hledano_ts.is_some(),
+        },
+        "zarizeni": omez(
+            &["adresa", "druh", "tenhle_pocitac", "smerovac", "v_siti", "vyrobce_karty", "vyrobce", "model", "jmeno", "vymyslena_mac", "sluzby"],
+            radky,
+            300,
+        ),
+        "jmena_skryta": !m.je_otevrena(),
     }))
 }
 

@@ -374,6 +374,57 @@ pub fn sit_aplikace(
     rows.collect()
 }
 
+/// Provoz s danými adresami: body po kbelících a aplikace, které s nimi
+/// mluvily.
+#[allow(clippy::type_complexity)]
+pub fn sit_adresy(
+    conn: &Connection,
+    adresy: &[std::net::IpAddr],
+    from: i64,
+    to: i64,
+) -> Result<(Vec<(i64, u64, u64)>, Vec<NetAppDen>), rusqlite::Error> {
+    // Adresa se vypisuje z IpAddr, takže v JSON není co escapovat.
+    let seznam = format!("[{}]", adresy.iter().map(|a| format!("\"{a}\"")).collect::<Vec<_>>().join(","));
+    let mut stmt = conn.prepare_cached(
+        "SELECT s.ts, a.identity_key, a.app_name, a.publisher, SUM(s.rx), SUM(s.tx)
+         FROM sit_10s s JOIN prov_app a ON a.id = s.app_id
+         WHERE s.ts BETWEEN ?2 AND ?3
+           AND s.cil_id IN (SELECT id FROM prov_cil WHERE adresa IN (SELECT value FROM json_each(?1)))
+         GROUP BY s.ts, s.app_id ORDER BY s.ts",
+    )?;
+    let mut body: Vec<(i64, u64, u64)> = Vec::new();
+    let mut apps: Vec<NetAppDen> = Vec::new();
+    let mut rows = stmt.query(params![seznam, from, to])?;
+    while let Some(r) = rows.next()? {
+        let ts: i64 = r.get(0)?;
+        let key: String = r.get(1)?;
+        let (rx, tx) = (r.get::<_, i64>(4)?.max(0) as u64, r.get::<_, i64>(5)?.max(0) as u64);
+        match body.last_mut() {
+            Some(b) if b.0 == ts => {
+                b.1 += rx;
+                b.2 += tx;
+            }
+            _ => body.push((ts, rx, tx)),
+        }
+        match apps.iter_mut().find(|a| a.identity_key == key) {
+            Some(a) => {
+                a.rx += rx;
+                a.tx += tx;
+                a.last_ts = ts;
+            }
+            None => apps.push(NetAppDen {
+                identity_key: key,
+                app_name: r.get(2)?,
+                publisher: r.get(3)?,
+                rx,
+                tx,
+                last_ts: ts,
+            }),
+        }
+    }
+    Ok((body, apps))
+}
+
 /// Identity, které od `from` běžely, a kdy naposledy.
 pub fn nedavne(conn: &Connection, from: i64) -> Result<Vec<(String, i64)>, rusqlite::Error> {
     let mut stmt = conn.prepare_cached(
@@ -554,6 +605,11 @@ mod tests {
         assert_eq!(apps.len(), 2);
         assert_eq!((apps[0].identity_key.as_str(), apps[0].rx), ("a", 51));
         assert!(sit_historie(&c, "neznama", 0, 2000).unwrap().is_empty());
+
+        let (body, apps) = sit_adresy(&c, &["1.1.1.1".parse().unwrap()], 0, 2000).unwrap();
+        assert_eq!(body, vec![(1000, 100, 10), (1010, 51, 1)]);
+        assert_eq!((apps.len(), apps[0].rx, apps[0].last_ts), (1, 151, 1010));
+        assert!(sit_adresy(&c, &[], 0, 2000).unwrap().0.is_empty());
 
         let mista = sit_mista(&c, 0, 10).unwrap();
         assert_eq!(mista.len(), 2, "ostatní místo nemají");

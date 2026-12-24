@@ -880,6 +880,24 @@ pub fn query_net_mista(from: i64) -> Result<Vec<(String, core_types::proc::NetCi
     }
 }
 
+/// Provoz počítače s danými adresami: (odkdy se zapisuje, body po 10 s,
+/// aplikace).
+#[allow(clippy::type_complexity)]
+pub fn query_net_adresy(
+    adresy: Vec<String>,
+    from: i64,
+    to: i64,
+) -> Result<(i64, Vec<(i64, u64, u64)>, Vec<core_types::proc::NetAppDen>), Error> {
+    let mut stream = connect()?;
+    match request(&mut stream, &Request::QueryNetAdresy { adresy, from, to })? {
+        Response::NetAdresy { od, body, aplikace } => Ok((od, body, aplikace)),
+        Response::Error { message } => Err(Error::Remote { message }),
+        other => Err(Error::Remote {
+            message: format!("nečekaná odpověď: {other:?}"),
+        }),
+    }
+}
+
 /// Aplikace, které od `from` něco stáhly nebo odeslaly.
 pub fn query_net_apps(from: i64) -> Result<Vec<core_types::proc::NetAppDen>, Error> {
     let mut stream = connect()?;

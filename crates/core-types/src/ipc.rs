@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 /// `HardwareReport` přečte razítko času z bajtu příznaku `Option`,
 /// takže vyjde rok 1970 a nikde se nic nezhroutí. Tichý nesmysl je
 /// horší než chybová hláška, protože ho nikdo nenahlásí.
-pub const PROTOCOL_VERSION: u32 = 59;
+pub const PROTOCOL_VERSION: u32 = 60;
 
 /// Požadavek UI → služba.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -188,6 +188,8 @@ pub enum Request {
     QueryNetZive,
     /// S kým mluvily všechny aplikace od `from` (nedávná místa na mapě).
     QueryNetMista { from: i64 },
+    /// Provoz tohohle počítače s danými adresami (Network → Lokální síť).
+    QueryNetAdresy { adresy: Vec<String>, from: i64, to: i64 },
     /// Teploty všech čidel po 10 s (grafy v Tasks).
     QueryTeploty { from: i64, to: i64 },
     /// Kolik se na každém disku za den přečetlo a zapsalo. Den je
@@ -366,6 +368,12 @@ pub enum Response {
     NetZive(u32, Vec<(String, crate::proc::NetCilRow)>),
     /// `(identity_key, protějšek, kdy naposledy)`.
     NetMista(Vec<(String, crate::proc::NetCilRow, i64)>),
+    NetAdresy {
+        /// Odkdy se provoz zapisuje — dřív je „neměřeno".
+        od: i64,
+        body: Vec<(i64, u64, u64)>,
+        aplikace: Vec<crate::proc::NetAppDen>,
+    },
     /// Body `(ts, °C)` každého čidla; co nehlásí, má řadu prázdnou.
     Teploty {
         cpu: Vec<(i64, f32)>,
@@ -427,7 +435,7 @@ mod wire_shape {
     /// NIKDY nepřepisuj jen čísla tady.
     #[test]
     fn zmena_tvaru_zpravy_vyzaduje_povyseni_protokolu() {
-        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 59)
+        // (jméno, naměřeno, zaznamenáno při PROTOCOL_VERSION 60)
         let mereno: Vec<(&str, (usize, u64), (usize, u64))> = vec![
             ("ProcRow", otisk::<ProcRow>(), (24, 17595938677206541484)),
             ("SystemSnapshot", otisk::<SystemSnapshot>(), (32, 14742943376526283089)),
