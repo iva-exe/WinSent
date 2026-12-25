@@ -965,6 +965,18 @@
 				</button>
 			</span>
 		</div>
+		<div class="row">
+			<span class="row-main">
+				<span class="row-name">LibreSpeed</span>
+				<span class="row-why">Test rychlosti v Connection. Servery se osloví až po spuštění a uvidí tvoji IP adresu; výsledek se nikam neposílá.</span>
+			</span>
+			<span class="row-act">
+				<span class="value-mono zdroj-stav">LGPL-3.0</span>
+				<button class="v-btn" onclick={() => otevriProjekt('librespeed')}>
+					<ExternalLink size={14} /> GitHub
+				</button>
+			</span>
+		</div>
 		{#if zdrojeChyba}
 			<p class="row-err">{zdrojeChyba}</p>
 		{/if}

@@ -14,6 +14,7 @@ mod launch;
 mod mcp;
 mod repair;
 mod roura;
+mod rychlost;
 mod spotlight;
 mod uninstall;
 use serde::Serialize;
@@ -1155,6 +1156,8 @@ fn open_project_page(id: String) -> Result<(), String> {
         "ip-location-db" => "https://github.com/sapics/ip-location-db",
         // Výrobci síťových karet (oficiální registr) pro Lokální síť.
         "ieee-oui" => "https://standards.ieee.org/products-programs/regauth/",
+        // Servery a protokol testu rychlosti v Connection (LGPL-3.0).
+        "librespeed" => "https://github.com/librespeed/speedtest",
         "natural-earth" => "https://github.com/nvkelso/natural-earth-vector",
         _ => return Err(format!("neznámý projekt: {id}")),
     };
@@ -1984,6 +1987,10 @@ fn main() {
             query_app_history,
             query_recent_apps,
             query_connection,
+            rychlost::rychlost_servery,
+            rychlost::rychlost_start,
+            rychlost::rychlost_stop,
+            rychlost::rychlost_stav,
             query_security,
             query_users,
             query_drivers,

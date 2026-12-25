@@ -14,6 +14,7 @@
 	// Hranice síly signálu (60 / 35 %) sdílí s dlaždicí na Home.
 	import { signalTrida, fmtLinka } from '$lib/barvy.js';
 	import { obnovuj } from '$lib/obnova.js';
+	import RychlostTest from '$lib/RychlostTest.svelte';
 
 	let report = $state(null);
 	let loadError = $state('');
@@ -97,10 +98,13 @@
 		</span>
 	</header>
 
-	{#if loadError}
-		<p class="stav-chyba">Nelze načíst stav připojení: {loadError}</p>
-	{:else if report}
-		<div class="body">
+	<div class="body">
+		<!-- Mimo podmínku: měří i tehdy, když služba neodpovídá. -->
+		<RychlostTest />
+
+		{#if loadError}
+			<p class="stav-chyba">Nelze načíst stav připojení: {loadError}</p>
+		{:else if report}
 			<!-- ── Fyzické adaptéry ── -->
 			{#each physical as a (a.name + a.mac)}
 				<article class="item" class:down={!a.up} oncontextmenu={(e) => menuAdapter(e, a)}>
@@ -229,10 +233,10 @@
 					</div>
 				{/if}
 			{/if}
-		</div>
-	{:else}
-		<p class="stav-prazdno">Načítám připojení…</p>
-	{/if}
+		{:else}
+			<p class="stav-prazdno">Načítám připojení…</p>
+		{/if}
+	</div>
 </div>
 
 <style>

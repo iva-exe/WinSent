@@ -14,8 +14,9 @@ use windows::core::PCWSTR;
 use windows::Win32::Networking::WinHttp::{
     WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest, WinHttpQueryDataAvailable,
     WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE,
+    WinHttpSetOption, WinHttpSetTimeouts, WinHttpWriteData, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+    WINHTTP_FLAG_SECURE, WINHTTP_OPTION_REDIRECT_POLICY, WINHTTP_OPTION_REDIRECT_POLICY_NEVER,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE,
 };
 
 /// Chyby stahování — hlášky jdou rovnou testerovi do konzole.
@@ -147,5 +148,148 @@ pub fn get(host: &str, path: &str, mut progress: impl FnMut(usize)) -> Result<Ve
             progress(out.len());
         }
         Ok(out)
+    }
+}
+
+/// Spojení s jedním serverem pro měření rychlosti: data se jen počítají,
+/// nikam se neukládají. Další dotaz jde po témže otevřeném spojení.
+///
+/// Přesměrování se nenásleduje: měřit se má vybraný server, ne kdokoli,
+/// na koho odkáže.
+pub struct Spojeni {
+    // Pořadí je pořadí zavírání: spojení dřív než relace.
+    conn: Handle,
+    _session: Handle,
+}
+
+// SAFETY: handly WinHttp smí používat kterékoli vlákno; tady vždy jen to,
+// které `Spojeni` vlastní.
+unsafe impl Send for Spojeni {}
+
+impl Spojeni {
+    /// `limit_ms` platí zvlášť pro spojení, odeslání i příjem.
+    pub fn nove(host: &str, limit_ms: i32) -> Result<Spojeni, HttpError> {
+        let chyba = |co: &str| HttpError::Connect(co.into());
+        let wagent = wide("Winsent");
+        let whost = wide(host);
+        // SAFETY: řetězce jsou NUL-ukončené, handly zavře Handle.
+        unsafe {
+            let session = Handle(WinHttpOpen(
+                PCWSTR(wagent.as_ptr()),
+                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+                PCWSTR::null(),
+                PCWSTR::null(),
+                0,
+            ));
+            if session.0.is_null() {
+                return Err(chyba("WinHttpOpen"));
+            }
+            WinHttpSetTimeouts(session.0, limit_ms, limit_ms, limit_ms, limit_ms)
+                .map_err(|_| chyba("časové limity"))?;
+            WinHttpSetOption(
+                Some(session.0),
+                WINHTTP_OPTION_REDIRECT_POLICY,
+                Some(&WINHTTP_OPTION_REDIRECT_POLICY_NEVER.to_ne_bytes()),
+            )
+            .map_err(|_| chyba("zákaz přesměrování"))?;
+            let conn = Handle(WinHttpConnect(session.0, PCWSTR(whost.as_ptr()), 443, 0));
+            if conn.0.is_null() {
+                return Err(chyba(&format!("spojení na {host}")));
+            }
+            Ok(Spojeni { conn, _session: session })
+        }
+    }
+
+    fn dotaz(&self, metoda: &str, path: &str) -> Result<Handle, HttpError> {
+        let (wmetoda, wpath) = (wide(metoda), wide(path));
+        // SAFETY: řetězce jsou NUL-ukončené, `conn` žije.
+        let req = Handle(unsafe {
+            WinHttpOpenRequest(
+                self.conn.0,
+                PCWSTR(wmetoda.as_ptr()),
+                PCWSTR(wpath.as_ptr()),
+                PCWSTR::null(),
+                PCWSTR::null(),
+                std::ptr::null_mut(),
+                WINHTTP_FLAG_SECURE,
+            )
+        });
+        if req.0.is_null() {
+            return Err(HttpError::Connect("WinHttpOpenRequest".into()));
+        }
+        Ok(req)
+    }
+
+    /// Počká na odpověď a její tělo po kouscích předá `cti`; `false`
+    /// z `cti` čtení ukončí.
+    fn odpoved(req: &Handle, mut cti: impl FnMut(&[u8]) -> bool) -> Result<(), HttpError> {
+        // SAFETY: `req` žije, buffery jsou lokální a délky sedí.
+        unsafe {
+            WinHttpReceiveResponse(req.0, std::ptr::null_mut())
+                .map_err(|_| HttpError::Connect("čekání na odpověď".into()))?;
+            let mut status = 0u32;
+            let mut len = std::mem::size_of::<u32>() as u32;
+            let _ = WinHttpQueryHeaders(
+                req.0,
+                WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER,
+                PCWSTR::null(),
+                Some(&mut status as *mut _ as *mut _),
+                &mut len,
+                std::ptr::null_mut(),
+            );
+            if status != 200 {
+                return Err(HttpError::Http { status });
+            }
+            let mut buf = vec![0u8; 64 * 1024];
+            loop {
+                let mut n = 0u32;
+                WinHttpReadData(req.0, buf.as_mut_ptr().cast(), buf.len() as u32, &mut n)
+                    .map_err(|_| HttpError::Read("čtení dat".into()))?;
+                if n == 0 || !cti(&buf[..n as usize]) {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    pub fn get(&self, path: &str, cti: impl FnMut(&[u8]) -> bool) -> Result<(), HttpError> {
+        let req = self.dotaz("GET", path)?;
+        // SAFETY: `req` žije.
+        unsafe { WinHttpSendRequest(req.0, None, None, 0, 0, 0) }
+            .map_err(|_| HttpError::Connect("odeslání požadavku".into()))?;
+        Self::odpoved(&req, cti)
+    }
+
+    /// Odešle `celkem` bajtů opakováním `blok`; po každém kousku volá
+    /// `poslano`, jeho `false` přenos přeruší.
+    pub fn post(
+        &self,
+        path: &str,
+        blok: &[u8],
+        celkem: u32,
+        mut poslano: impl FnMut(usize) -> bool,
+    ) -> Result<(), HttpError> {
+        let req = self.dotaz("POST", path)?;
+        let hlavicky: Vec<u16> = "Content-Type: application/octet-stream".encode_utf16().collect();
+        // SAFETY: `req` žije; zapisuje se nejvýš délka `blok`.
+        unsafe {
+            WinHttpSendRequest(req.0, Some(&hlavicky), None, 0, celkem, 0)
+                .map_err(|_| HttpError::Connect("odeslání požadavku".into()))?;
+            let mut zbyva = celkem as usize;
+            while zbyva > 0 {
+                let kus = zbyva.min(blok.len());
+                let mut n = 0u32;
+                WinHttpWriteData(req.0, Some(blok.as_ptr().cast()), kus as u32, &mut n)
+                    .map_err(|_| HttpError::Read("odesílání dat".into()))?;
+                if n == 0 {
+                    return Err(HttpError::Read("odesílání dat".into()));
+                }
+                zbyva -= (n as usize).min(zbyva);
+                if !poslano(n as usize) {
+                    return Ok(());
+                }
+            }
+        }
+        Self::odpoved(&req, |_| true)
     }
 }
