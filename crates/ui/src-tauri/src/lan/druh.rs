@@ -31,7 +31,7 @@ const SLOVA: &[(&[&str], &str)] = &[
 ];
 
 const VYROBCI: &[(&[&str], &str)] = &[
-    (&["espressif", "tuya", "shelly", "allterco", "signify", "philips lighting", "sonoff", "ikea", "nuki", "netatmo", "tado", "altobeam", "bsh haus", "miele", "irobot", "roborock", "ecobee"], "domacnost"),
+    (&["espressif", "tuya", "shelly", "allterco", "signify", "philips lighting", "sonoff", "ikea", "nuki", "netatmo", "tado", "altobeam", "bsh haus", "miele", "irobot", "roborock", "ecobee", "ecovacs", "dreame", "dyson", "withings", "danfoss", "electrolux", "whirlpool", "daikin", "gree electric", "midea group"], "domacnost"),
     (&["hikvision", "dahua", "reolink", "axis communications"], "kamera"),
     (&["sonos"], "repro"),
     (&["nintendo", "sony interactive"], "konzole"),

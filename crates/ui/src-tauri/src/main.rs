@@ -1978,6 +1978,7 @@ fn main() {
             lan::lan_prehled,
             lan::lan_prohledat,
             lan::lan_odezva,
+            lan::lan_ozyva,
             lan::lan_cesta,
             lan::lan_porty,
             lan::lan_smerovac,

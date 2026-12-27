@@ -11,6 +11,7 @@ mod druh;
 mod http;
 mod mdns;
 mod netbios;
+mod ptej;
 mod text;
 mod upnp;
 mod vyrobce;
@@ -92,7 +93,8 @@ pub struct Zarizeni {
     pub vyrobce_hlasi: Option<String>,
     pub druh: &'static str,
     /// Podle čeho se poznalo zařízení, které samo nic neřeklo: "ios",
-    /// "tuya", "jako_brana", "soukroma". Vysvětlení má UI (lan.js).
+    /// "tuya", "jako_brana", "dotaz", "porty", "windows", "krabicka",
+    /// "soukroma". Vysvětlení má UI (lan.js).
     pub poznano: Option<&'static str>,
     /// Název jeho webové stránky.
     pub titul: Option<String>,
@@ -141,12 +143,38 @@ struct Znaky {
     /// Stejná úvodní stránka správy jako u směrovače.
     jako_brana: bool,
     titul: Option<String>,
+    odpoved: Option<ptej::Odpoved>,
+    /// Druh podle portu, který jiná zařízení nemívají.
+    port: Option<&'static str>,
+    /// Odpověděl aspoň jeden ze zkoušených portů.
+    otevreno: bool,
+    /// S kolika skoky posílá odpovědi, viz [`KRABICKA`] a [`WINDOWS`].
+    ttl: Option<u8>,
 }
 
 /// Port, který drží otevřený jen iPhone a iPad (synchronizace).
 const PORT_IOS: u16 = 62078;
 /// Místní ovládání zařízení na platformě Tuya (Smart Life).
 const PORT_TUYA: u16 = 6668;
+/// Další porty, které prozradí druh. Pořadí rozhoduje.
+const PORTY_DRUHU: &[(u16, &str)] = &[
+    (554, "kamera"),   // obraz (RTSP)
+    (37777, "kamera"), // Dahua
+    (34567, "kamera"), // XMeye
+    (9100, "tiskarna"),
+    (631, "tiskarna"),
+    (515, "tiskarna"),
+    (1400, "repro"), // Sonos
+    (8060, "tv"),    // Roku
+    (6466, "tv"),    // Android TV
+    (6053, "domacnost"), // ESPHome
+    (3389, "pocitac"),
+    (445, "pocitac"),
+];
+/// Výchozí hodnota lwIP, síťové knihovny malých čipů. Telefony, Linux
+/// a Apple posílají 64, Windows 128.
+const KRABICKA: u8 = 255;
+const WINDOWS: u8 = 128;
 
 #[derive(Default)]
 struct Stav {
@@ -475,6 +503,10 @@ fn popis(z: &mut Zarizeni, f: &Fakta) {
     z.smerovac = upnp.smerovac.is_some();
     z.stranka = stranka(f).is_some();
     z.titul = f.znaky.as_ref().and_then(|z| z.titul.clone());
+    let odpoved = f.znaky.as_ref().and_then(|z| z.odpoved.clone()).unwrap_or_default();
+    z.jmeno = z.jmeno.take().or(odpoved.jmeno);
+    z.model = z.model.take().or(odpoved.model);
+    z.vyrobce_hlasi = z.vyrobce_hlasi.take().or(odpoved.vyrobce.map(str::to_string));
     let text = [&z.jmeno, &z.sitove_jmeno, &z.model, &z.vyrobce_hlasi, &z.titul]
         .into_iter()
         .flatten()
@@ -493,10 +525,14 @@ fn popis(z: &mut Zarizeni, f: &Fakta) {
     if let Some(znaky) = f.znaky.as_ref().filter(|_| !z.brana) {
         let nemluvi = z.jmeno.is_none() && z.sluzby.is_empty() && znaky.titul.is_none();
         let (podle, druh) = match znaky {
+            Znaky { odpoved: Some(o), .. } => ("dotaz", o.druh),
             Znaky { jako_brana: true, .. } => ("jako_brana", "ap"),
             Znaky { ios: true, .. } => ("ios", "telefon"),
             Znaky { tuya: true, .. } => ("tuya", "domacnost"),
-            // Jen odhad, UI ho tak i píše.
+            Znaky { port: Some(druh), .. } => ("porty", *druh),
+            // Odtud jen odhad, UI ho tak i píše.
+            _ if nemluvi && znaky.ttl == Some(WINDOWS) => ("windows", "pocitac"),
+            _ if nemluvi && znaky.ttl == Some(KRABICKA) && !znaky.otevreno => ("krabicka", "domacnost"),
             _ if nemluvi && z.nahodna_mac => ("soukroma", "telefon"),
             _ => return,
         };
@@ -753,17 +789,38 @@ fn doptej(sit: &Sit, kolo: u64) {
         if !plati(kolo) {
             return;
         }
-        let otevreny = |p: u16| TcpStream::connect_timeout(&(ip, p).into(), Duration::from_millis(900)).is_ok();
-        let mut z = Znaky { ios: otevreny(PORT_IOS), ..Default::default() };
+        let porty = otevrene(ip, [PORT_IOS, PORT_TUYA, 80].into_iter().chain(PORTY_DRUHU.iter().map(|p| p.0)).collect(), 5);
+        let mut z = Znaky {
+            ios: porty.contains(&PORT_IOS),
+            tuya: porty.contains(&PORT_TUYA),
+            port: PORTY_DRUHU.iter().find(|(p, _)| porty.contains(p)).map(|(_, d)| *d),
+            otevreno: !porty.is_empty(),
+            ttl: win_sys::lan::ping_ttl(ip, 1000, 128).filter(|o| o.cil).map(|o| o.ttl),
+            ..Default::default()
+        };
         if !z.ios {
-            z.tuya = otevreny(PORT_TUYA);
-            if let Some(html) = otevreny(80).then(|| http::get(ip, 80, "/")).flatten() {
-                z.titul = text::znacka(&html, "title").and_then(|t| text::neprazdny(&t));
-                z.jako_brana = stejna_sprava(&html, stranka_brany());
+            z.odpoved = ptej::zeptej(ip, sit.ip);
+            if porty.contains(&80) {
+                let (html, oblast) = http::uvod(ip, 80);
+                z.titul = html.as_deref().and_then(|h| text::znacka(h, "title")).or(oblast);
+                z.jako_brana = html.is_some_and(|h| stejna_sprava(&h, stranka_brany()));
             }
         }
         v_kole(kolo, |s| s.fakta.entry(ip).or_default().znaky = Some(z));
     });
+}
+
+/// Které z portů odpovídají. Jen spojení, nic se neposílá.
+fn otevrene(ip: Ipv4Addr, porty: Vec<u16>, vlaken: usize) -> Vec<u16> {
+    let o = Mutex::new(Vec::new());
+    na_vlaknech(porty, vlaken, |p| {
+        if TcpStream::connect_timeout(&(ip, p).into(), Duration::from_millis(900)).is_ok() {
+            o.lock().unwrap_or_else(|e| e.into_inner()).push(p);
+        }
+    });
+    let mut o = o.into_inner().unwrap_or_default();
+    o.sort_unstable();
+    o
 }
 
 /// Opakovače a přístupové body mívají tutéž správu jako směrovač od
@@ -874,6 +931,24 @@ pub async fn lan_odezva(ip: String) -> Result<Option<f32>, String> {
     v_poolu(move || win_sys::lan::ping(ip, 1000)).await
 }
 
+/// Která zařízení teď odpovídají, pro „Najít vypnutím“: (na ping, aspoň
+/// na dotaz ARP). ARP se zkouší, jen když ping mlčí.
+#[tauri::command]
+pub async fn lan_ozyva(ips: Vec<String>) -> Result<Vec<(bool, bool)>, String> {
+    let ips: Vec<Ipv4Addr> = ips.iter().take(256).map(|ip| znama(ip)).collect::<Result<_, _>>()?;
+    v_poolu(move || {
+        let odkud = stav(|s| s.sit.as_ref().map(|s| s.1)).ok_or("počítač už v téhle síti není")?;
+        let v = Mutex::new(vec![(false, false); ips.len()]);
+        na_vlaknech(ips.into_iter().enumerate().collect(), 32, |(i, ip)| {
+            let ping = win_sys::lan::ping(ip, 800).is_some();
+            let o = (ping, ping || win_sys::lan::arp(ip, odkud).is_some());
+            v.lock().unwrap_or_else(|e| e.into_inner())[i] = o;
+        });
+        Ok(v.into_inner().unwrap_or_else(|e| e.into_inner()))
+    })
+    .await?
+}
+
 /// Odezva po cestě ven: směrovač, první stroj poskytovatele, internet.
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct Cesta {
@@ -939,14 +1014,7 @@ pub async fn lan_porty(ip: String) -> Result<Vec<u16>, String> {
     let ip = znama(&ip)?;
     v_poolu(move || {
         let kolo = stav(|s| s.kolo);
-        let otevrene = Mutex::new(Vec::new());
-        na_vlaknech(PORTY.to_vec(), 9, |p| {
-            if TcpStream::connect_timeout(&(ip, p).into(), Duration::from_millis(900)).is_ok() {
-                otevrene.lock().unwrap_or_else(|e| e.into_inner()).push(p);
-            }
-        });
-        let mut o = otevrene.into_inner().unwrap_or_default();
-        o.sort_unstable();
+        let o = otevrene(ip, PORTY.to_vec(), 9);
         v_kole(kolo, |s| s.fakta.entry(ip).or_default().porty = Some(o.clone()));
         o
     })
@@ -1076,6 +1144,15 @@ mod tests {
         assert_eq!(druh(karta, Znaky { tuya: true, ..Default::default() }), (Some("tuya"), "domacnost"));
         assert_eq!(druh(karta, Znaky { jako_brana: true, ..Default::default() }), (Some("jako_brana"), "ap"));
         assert_eq!(druh(vymyslena, Znaky::default()), (Some("soukroma"), "telefon"));
+        let ttl = |t| Znaky { ttl: Some(t), ..Default::default() };
+        assert_eq!(druh(karta, ttl(255)), (Some("krabicka"), "domacnost"));
+        assert_eq!(druh(karta, Znaky { otevreno: true, ..ttl(255) }), (None, "nezname"));
+        assert_eq!(druh(karta, ttl(128)), (Some("windows"), "pocitac"));
+        assert_eq!(druh(vymyslena, ttl(64)), (Some("soukroma"), "telefon"));
+        assert_eq!(druh(karta, ttl(64)), (None, "nezname"));
+        assert_eq!(druh(karta, Znaky { port: Some("kamera"), otevreno: true, ..ttl(64) }), (Some("porty"), "kamera"));
+        let ps = ptej::Odpoved { druh: "konzole", vyrobce: Some("Sony"), model: Some("PlayStation 5".into()), jmeno: None };
+        assert_eq!(druh(karta, Znaky { odpoved: Some(ps), ..ttl(64) }), (Some("dotaz"), "konzole"));
         // Nic neřeklo a nic neprozradilo: nehádá se.
         assert_eq!(druh(karta, Znaky::default()), (None, "nezname"));
         let html = "x".repeat(100);

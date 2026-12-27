@@ -1,17 +1,19 @@
 <script>
 	// Network → Lokální síť: graf zařízení ve stylu Packet Traceru.
 	//
-	// Uprostřed směrovač, nahoře internet, kolem zařízení. Přepínače
-	// a přístupové body mezi nimi počítač nevidí, proto se nekreslí —
-	// čára říká „je v téhle síti", ne „vede tudy kabel".
+	// Uprostřed směrovač, nahoře internet, po stranách zařízení ve
+	// shlucích podle druhu. Přetažením do jiného shluku uživatel řekne, co
+	// zařízení je. Přepínače a přístupové body mezi nimi počítač nevidí,
+	// proto čára říká „je v téhle síti", ne „vede tudy kabel".
 	//
 	// Provoz na čarách je jen ten, který jde přes tenhle počítač. Celou
 	// domácnost umí říct jedině směrovač, a jen na čáře k internetu.
 	import { onMount, untrack } from 'svelte';
 	import { invoke } from '@tauri-apps/api/core';
-	import { ChevronRight, LoaderCircle, Maximize, Minus, Plus, Radar, RotateCcw, TriangleAlert } from 'lucide-svelte';
+	import { ChevronRight, CircleQuestionMark, LoaderCircle, Maximize, Minus, Plus, Radar, RotateCcw, TriangleAlert } from 'lucide-svelte';
 	import LanIkona from '$lib/LanIkona.svelte';
 	import LanDetail from '$lib/LanDetail.svelte';
+	import LanPoznat from '$lib/LanPoznat.svelte';
 	import LanRizika from '$lib/LanRizika.svelte';
 	import { hlidka, pamet } from '$lib/lanhlidka.svelte.js';
 	import { posuvne } from '$lib/posuvne.js';
@@ -20,7 +22,7 @@
 	import { obnovuj } from '$lib/obnova.js';
 	import { fmtObjem } from '$lib/barvy.js';
 	import { naInternetu, tecek } from '$lib/mapa.js';
-	import { DRUHY, SKUPINY, jmenoZarizeni, okraj, pred, rozdilCitace, rozmisti, skupina, spoj, tesnost } from '$lib/lan.js';
+	import { DRUHY, SHLUKY, jmenoZarizeni, kPoznani, krajShluku, okraj, pred, rozdilCitace, rozmisti, spoj } from '$lib/lan.js';
 
 	let { filter = '', ikony, bezIkony, nacti, onaplikace, onmapa } = $props();
 
@@ -177,6 +179,7 @@
 	// ── graf ──
 	let sirka = $state(0);
 	let vyska = $state(0);
+	/// Co se právě táhne: { typ: 'uzel' | 'shluk' | 'clen', id, p }.
 	let tazeny = $state.raw(null);
 
 	// Přiblížení zařízení nezvětšuje, dává jim víc místa: graf se
@@ -206,7 +209,8 @@
 	$effect(() => {
 		vybrane;
 		untrack(() => {
-			const p = mista.get(vybrane);
+			const s = shluky.find((s) => s.clenove.some((z) => z.id === vybrane));
+			const p = mista.get(vybrane) ?? (s && [s.x, s.y]);
 			if (!p || priblizeni === 1) return;
 			const [x, y] = [p[0] + vyrez[0], p[1] + vyrez[1]];
 			if (x < 50 || y < 40 || x > sirka - 50 || y > vyska - 80) posun = [sirka / 2 - p[0], vyska / 2 - p[1]];
@@ -233,22 +237,49 @@
 		const v = zarizeni.length > strop ? zarizeni.toSorted((a, b) => podle(a) - podle(b)).slice(0, strop) : zarizeni;
 		return [...(sit.brana ? [internet] : []), ...v];
 	});
+	const mistaShluku = $derived.by(() => {
+		zmena;
+		const z = sit ? pamet.sit(klicSite, ted).zarizeni : {};
+		return Object.fromEntries(Object.keys(SHLUKY).flatMap((d) => (z['shluk:' + d]?.misto ? [[d, z['shluk:' + d].misto]] : [])));
+	});
 	// Zařízení chodí s každým načtením v nových objektech. Rozmístění se
 	// počítá znovu, jen když se změní něco, na čem opravdu záleží.
 	const klicMist = $derived(
-		uzly.map((u) => [u.id, u.ip, u.druh, u.brana ? 1 : 0, u.ja ? 1 : 0, u.misto ?? ''].join()).join(';')
+		uzly.map((u) => [u.id, u.ip, u.druh, u.brana ? 1 : 0, u.ja ? 1 : 0, u.online ? 1 : 0, u.misto ?? ''].join()).join(';') +
+			JSON.stringify(mistaShluku)
 	);
-	const uroven = $derived(tesnost(uzly.length, plochaW, plochaH));
 	const rozmistene = $derived.by(() => {
 		klicMist;
 		return rozmisti(
 			untrack(() => uzly),
 			plochaW,
 			plochaH,
-			uroven
+			untrack(() => mistaShluku)
 		);
 	});
-	const mista = $derived(tazeny ? new Map(rozmistene).set(tazeny.id, tazeny.p) : rozmistene);
+	const uroven = $derived(rozmistene.uroven);
+	const mista = $derived(tazeny?.typ === 'uzel' ? new Map(rozmistene.mista).set(tazeny.id, tazeny.p) : rozmistene.mista);
+	const schovano = $derived(
+		Math.max(0, zarizeni.length - strop) + rozmistene.shluky.reduce((a, s) => a + s.navic, 0)
+	);
+	const podleId = $derived(new Map(zarizeni.map((z) => [z.id, z])));
+	// Rozmístění si pamatuje zařízení ze svého výpočtu, ukázat se mají čerstvá.
+	const shluky = $derived(
+		rozmistene.shluky.map((s) => ({
+			...s,
+			...(tazeny?.typ === 'shluk' && tazeny.id === s.druh && { x: tazeny.p[0], y: tazeny.p[1] }),
+			clenove: s.clenove.map((z) => podleId.get(z.id) ?? z)
+		}))
+	);
+	// Shluk pod taženým zařízením. Do „Neznámých" se dá jen vrátit to, co
+	// si uživatel označil sám.
+	const cil = $derived.by(() => {
+		if (tazeny?.typ !== 'clen') return null;
+		const [x, y] = tazeny.p;
+		const s = shluky.find((s) => Math.abs(x - s.x) < s.w / 2 && Math.abs(y - s.y) < s.h / 2);
+		const z = podleId.get(tazeny.id);
+		return !s || !z || s.druh === z.druh || (s.druh === 'nezname' && !z.druhVlastni) ? null : s.druh;
+	});
 	const hledane = $derived.by(() => {
 		const q = filter.trim().toLowerCase();
 		if (!q) return null;
@@ -270,20 +301,34 @@
 		if (!stred) return [];
 		const a = mista.get(stred.id);
 		if (!a) return [];
-		return uzly
-			.filter((u) => u.id !== stred.id && mista.has(u.id))
+		const jednotlive = uzly.filter((u) => u.id !== stred.id && mista.has(u.id));
+		const celky = shluky.map((s) => ({
+			id: 'shluk:' + s.druh,
+			shluk: s,
+			online: s.clenove.some((z) => z.online),
+			clenove: s.clenove.map((z) => z.id)
+		}));
+		return [...jednotlive, ...celky]
 			.map((u) => {
-				const b = mista.get(u.id);
+				const b = u.shluk ? krajShluku(u.shluk, a) : mista.get(u.id);
 				const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
 				const v = [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
-				const p = u.id === 'internet' && doma ? doma : (provoz.get(u.id) ?? NIC);
+				const p = u.shluk
+					? u.clenove.reduce(
+							(a, id) => ({ rx: a.rx + (provoz.get(id)?.rx ?? 0), tx: a.tx + (provoz.get(id)?.tx ?? 0) }),
+							NIC
+						)
+					: u.id === 'internet' && doma
+						? doma
+						: (provoz.get(u.id) ?? NIC);
 				// Ke směrovači zařízení posílá to, co počítač stahuje; u počítače
 				// a internetu je to naopak vůči středu.
-				const pod = (x) => (uroven === 2 ? 29 : x.ip && !uroven ? 58 : 44);
+				const pod = (x) => (x.ip ? 58 : 44);
 				const od = okraj(a, v, pod(stred));
-				const po = okraj(b, [-v[0], -v[1]], pod(u));
+				const po = u.shluk ? b : okraj(b, [-v[0], -v[1]], pod(u));
 				return {
 					id: u.id,
+					clenove: u.clenove ?? [u.id],
 					a: od,
 					b: po,
 					v,
@@ -313,7 +358,7 @@
 				const n = tecek(bps);
 				if (!n) continue;
 				ctx.fillStyle = barvy[c.barvy[i]];
-				ctx.globalAlpha = ztlumene(c.id) ? 0.2 : 1;
+				ctx.globalAlpha = c.clenove.every(ztlumene) ? 0.2 : 1;
 				const s = i ? 2.6 : -2.6;
 				for (let j = 0; j < n; j++) {
 					const t0 = (draha / Math.max(40, c.d) + j / n) % 1;
@@ -370,13 +415,19 @@
 	// Tažení prázdného místa posouvá výřez.
 	let chyceno = $state.raw(null);
 	function chytPlochu(e) {
-		if (e.button !== 0 || priblizeni === 1 || e.target.closest('button')) return;
+		if (e.button !== 0 || priblizeni === 1 || e.target.closest('button, .shluk')) return;
 		chyceno = { x: e.clientX, y: e.clientY, od: vyrez };
 	}
-	function chyt(e, u) {
+	let graf = $state();
+	function chyt(e, typ, id, od) {
 		if (e.button !== 0) return;
 		potazeno = false;
-		tah = { u, x: e.clientX, y: e.clientY, od: mista.get(u.id) };
+		if (typ === 'clen') {
+			// Tažené zařízení se drží u kurzoru.
+			const o = graf.getBoundingClientRect();
+			od = [e.clientX - o.left - vyrez[0], e.clientY - o.top - vyrez[1]];
+		}
+		tah = { typ, id, x: e.clientX, y: e.clientY, od };
 	}
 	function tahni(e) {
 		if (chyceno) {
@@ -388,24 +439,47 @@
 		const dy = e.clientY - tah.y;
 		if (!potazeno && Math.abs(dx) + Math.abs(dy) < 5) return;
 		potazeno = true;
+		const s = tah.typ === 'shluk' && shluky.find((s) => s.druh === tah.id);
+		const [kx, ky, dole] = s ? [s.w / 2 + 4, s.h / 2 + 4, s.h / 2 + 34] : [40, 30, 74];
 		tazeny = {
-			id: tah.u.id,
+			typ: tah.typ,
+			id: tah.id,
 			p: [
-				Math.min(plochaW - 40, Math.max(40, tah.od[0] + dx)),
-				Math.min(plochaH - 74, Math.max(30, tah.od[1] + dy))
+				Math.max(kx, Math.min(plochaW - kx, tah.od[0] + dx)),
+				Math.max(ky, Math.min(plochaH - dole, tah.od[1] + dy))
 			]
 		};
 	}
+	// Poslední přeřazení, ať jde hned vrátit.
+	let prerazeno = $state.raw(null);
+	let zhasni;
+	function prerad(id, druh) {
+		const z = podleId.get(id);
+		clearTimeout(zhasni);
+		prerazeno = { id, jmeno: jmenoZarizeni(z), druh, predtim: z.druhVlastni };
+		zhasni = setTimeout(() => (prerazeno = null), 9000);
+		pamet.zmen(klicSite, id, { druhVlastni: druh === 'nezname' ? '' : druh }, now());
+		zmena++;
+	}
+	function vrat() {
+		pamet.zmen(klicSite, prerazeno.id, { druhVlastni: prerazeno.predtim }, now());
+		prerazeno = null;
+		zmena++;
+	}
+	onMount(() => () => clearTimeout(zhasni));
 	function pust() {
 		chyceno = null;
-		if (tah && tazeny) {
-			pamet.zmen(klicSite, tah.u.id, { misto: [tazeny.p[0] / plochaW, tazeny.p[1] / plochaH] }, now());
+		if (tazeny?.typ === 'clen') {
+			if (cil) prerad(tazeny.id, cil);
+		} else if (tah && tazeny) {
+			const kam = tah.typ === 'shluk' ? 'shluk:' + tah.id : tah.id;
+			pamet.zmen(klicSite, kam, { misto: [tazeny.p[0] / plochaW, tazeny.p[1] / plochaH] }, now());
 			zmena++;
 		}
 		tah = null;
 		tazeny = null;
 	}
-	const presunuto = $derived(uzly.some((u) => u.misto));
+	const presunuto = $derived(uzly.some((u) => u.misto && mista.has(u.id)) || Object.keys(mistaShluku).length > 0);
 
 	function klik(id) {
 		// Konec tažení je taky klik; ten výběr měnit nemá.
@@ -416,6 +490,12 @@
 		vybrane = vybrane === id ? null : id;
 	}
 	const vybrany = $derived(uzly.find((u) => u.id === vybrane) ?? null);
+
+	// ── poznávání ──
+	let poznavam = $state(false);
+	// Nález z „Najít vypnutím" se otevře rovnou k pojmenování.
+	let psat = $state(false);
+	const nepoznane = $derived(zarizeni.filter((z) => z.online && kPoznani(z)).length);
 
 	function menu(e, z) {
 		if (z.druh === 'internet') return;
@@ -438,10 +518,10 @@
 	// Seznam po skupinách, kdo v síti teď není, je zvlášť dole.
 	const nalezena = $derived(zarizeni.filter((z) => !hledane || hledane.has(z.id)));
 	const skupiny = $derived(
-		SKUPINY.map(([jmeno], i) => ({
-			jmeno,
+		Object.entries(SHLUKY).map(([druh, jmeno]) => ({
+			jmeno: jmeno.toLowerCase(),
 			clenove: nalezena
-				.filter((z) => z.online && skupina(z) === i)
+				.filter((z) => z.online && z.druh === druh)
 				.toSorted((a, b) => !!b.brana - !!a.brana || b.ja - a.ja || jmenoZarizeni(a).localeCompare(jmenoZarizeni(b), 'cs'))
 		})).filter((s) => s.clenove.length)
 	);
@@ -459,7 +539,7 @@
 	{@const p = provoz.get(z.id) ?? NIC}
 	{@const vyrobce = z.vyrobce_hlasi || z.vyrobce}
 	<button class="radek" class:pryc={!z.online} onclick={() => (vybrane = z.id)} oncontextmenu={(e) => menu(e, z)}>
-		<LanIkona druh={z.druh} size={18} />
+		<span class="ik" class:odhad={kPoznani(z)}><LanIkona druh={z.druh} size={18} /></span>
 		<span class="hl">
 			<span class="jm">{jmenoZarizeni(z)}{#if z.nove}<span class="nove">nové</span>{/if}</span>
 			<span class="pod">
@@ -485,6 +565,7 @@
 			class="graf"
 			class:posuvny={priblizeni > 1}
 			class:chyceno
+			bind:this={graf}
 			bind:clientWidth={sirka}
 			bind:clientHeight={vyska}
 			onwheel={kolecko}
@@ -496,15 +577,15 @@
 					<line
 						class:pryc={!c.online}
 						class:wifi={c.wifi}
-						class:vybrana={vybrane === c.id}
-						class:ztlum={ztlumene(c.id)}
+						class:vybrana={c.clenove.includes(vybrane)}
+						class:ztlum={c.clenove.every(ztlumene)}
 						x1={c.a[0]}
 						y1={c.a[1]}
 						x2={c.b[0]}
 						y2={c.b[1]}
 					/>
 					{#each [c.a, c.b] as p, i (i)}
-						<circle class="konec" class:pryc={!c.online} class:ztlum={ztlumene(c.id)} cx={p[0]} cy={p[1]} r="3" />
+						<circle class="konec" class:pryc={!c.online} class:ztlum={c.clenove.every(ztlumene)} cx={p[0]} cy={p[1]} r="3" />
 					{/each}
 				{/each}
 				</g>
@@ -520,25 +601,82 @@
 						class:ja={u.ja}
 						class:vybrany={vybrane === u.id}
 						class:ztlum={ztlumene(u.id)}
-						class:husto={uroven === 2}
 						style:left="{p[0]}px"
 						style:top="{p[1]}px"
-						title={uroven ? `${jmenoZarizeni(u)} ${u.ip}` : null}
-						onpointerdown={(e) => chyt(e, u)}
+						onpointerdown={(e) => chyt(e, 'uzel', u.id, p)}
 						onclick={() => klik(u.id)}
 						oncontextmenu={(e) => menu(e, u)}
 					>
 						<span class="ikona"><LanIkona druh={u.druh} size={20} /></span>
 						<span class="popis">
 							<span class="jm">{jmenoZarizeni(u)}</span>
-							{#if u.ip && !uroven}<span class="ip value-mono">{u.ip}</span>{/if}
+							{#if u.ip}<span class="ip value-mono">{u.ip}</span>{/if}
 						</span>
-						{#if u.nove && uroven < 2}<span class="nove">nové</span>{/if}
 					</button>
 				{/if}
 			{/each}
-
+			{#each shluky as s (s.druh)}
+				<div
+					class="shluk u{uroven}"
+					class:cil={cil === s.druh}
+					class:tazen={tazeny?.typ === 'shluk' && tazeny.id === s.druh}
+					style:left="{s.x - s.w / 2}px"
+					style:top="{s.y - s.h / 2}px"
+					style:width="{s.w}px"
+					style:height="{s.h}px"
+				>
+					<!-- svelte-ignore a11y_no_static_element_interactions -->
+					<div class="hlava label-tech" title={SHLUKY[s.druh]} onpointerdown={(e) => chyt(e, 'shluk', s.druh, [s.x, s.y])}>
+						<span>{SHLUKY[s.druh]}</span><span>{s.clenove.length + s.navic}</span>
+					</div>
+					<div class="clenove">
+						{#each s.clenove as z (z.id)}
+							{@const p = provoz.get(z.id) ?? NIC}
+							<button
+								class="clen"
+								class:pryc={!z.online}
+								class:vybrany={vybrane === z.id}
+								class:ztlum={ztlumene(z.id)}
+								class:odhad={kPoznani(z)}
+								class:tazen={tazeny?.typ === 'clen' && tazeny.id === z.id}
+								title={`${jmenoZarizeni(z)}\n${z.ip}`}
+								onpointerdown={(e) => chyt(e, 'clen', z.id)}
+								onclick={() => klik(z.id)}
+								oncontextmenu={(e) => menu(e, z)}
+							>
+								<span class="ik"><LanIkona druh={z.druh} size={uroven === 1 ? 13 : 16} /></span>
+								{#if uroven < 2}
+									<span class="popis">
+										<span class="jm">{jmenoZarizeni(z)}</span>
+										{#if !uroven}<span class="ip value-mono">{z.ip}</span>{/if}
+									</span>
+									{#if z.nove}<span class="nove">nové</span>{/if}
+									<span class="tok">
+										{#if p.rx >= 1000}<i class="rx"></i>{/if}
+										{#if p.tx >= 1000}<i class="tx"></i>{/if}
+									</span>
+								{/if}
+							</button>
+						{/each}
+					</div>
+				</div>
+			{/each}
+			{#if tazeny?.typ === 'clen'}
+				{@const z = podleId.get(tazeny.id)}
+				{#if z}
+					<div class="duch" style:left="{tazeny.p[0]}px" style:top="{tazeny.p[1]}px">
+						<LanIkona druh={cil ?? z.druh} size={15} />
+						{cil ? `Označit: ${DRUHY[cil]}` : jmenoZarizeni(z)}
+					</div>
+				{/if}
+			{/if}
 			</div>
+			{#if prerazeno}
+				<div class="vratit" transition:rozbal>
+					<span>{prerazeno.jmeno}: {DRUHY[prerazeno.druh]}</span>
+					<button onclick={vrat}>Vrátit</button>
+				</div>
+			{/if}
 
 			<div class="lupa">
 				{#if priblizeni > 1}
@@ -553,7 +691,7 @@
 				<span title="Co si posílají ostatní zařízení mezi sebou, odtud vidět není. Přepínače a některé přístupové body v grafu chybí.">
 					provoz tohohle počítače{doma ? ', k internetu celá domácnost' : ''}
 				</span>
-				{#if zarizeni.length > strop}<span>dalších {zarizeni.length - strop} jen v seznamu</span>{/if}
+				{#if schovano}<span>dalších {schovano} jen v seznamu</span>{/if}
 			</div>
 			{#if presunuto}
 				<button
@@ -580,17 +718,37 @@
 					{nacti}
 					{onaplikace}
 					{onmapa}
+					{psat}
+					onpoznat={() => {
+						vybrane = null;
+						poznavam = true;
+					}}
 					provoz={provoz.get(vybrany.id) ?? NIC}
-					onzpet={() => (vybrane = null)}
+					onzpet={() => {
+						vybrane = null;
+						psat = false;
+					}}
 					onvyber={(id) => (vybrane = id)}
 					onupravit={(zmeny) => {
 						pamet.zmen(klicSite, vybrany.id, zmeny, now());
 						zmena++;
+						// Zpátky k hledání dalšího.
+						if (psat) vybrane = null;
+						psat = false;
 					}}
 					onzapomen={() => {
 						pamet.zapomen(klicSite, vybrany.mac, now());
 						vybrane = null;
 						zmena++;
+					}}
+				/>
+			{:else if sit && poznavam}
+				<LanPoznat
+					{zarizeni}
+					onzpet={() => (poznavam = false)}
+					onnalezeno={(id) => {
+						psat = true;
+						vybrane = id;
 					}}
 				/>
 			{:else if sit}
@@ -637,6 +795,14 @@
 					</div>
 				{:else}
 				<div class="telo">
+					{#if nepoznane && !hledane}
+						<button class="poznat" onclick={() => (poznavam = true)}>
+							<CircleQuestionMark size={16} />
+							<span>K poznání: {nepoznane}</span>
+							<span class="dim">Najít vypnutím</span>
+							<ChevronRight size={14} />
+						</button>
+					{/if}
 					{#each skupiny as s (s.jmeno)}
 						<h3 class="label-tech"><span>// {s.jmeno}</span><span>{s.clenove.length}</span></h3>
 						<ul>
@@ -822,9 +988,6 @@
 			0 0 3px #0f1014,
 			0 0 3px #0f1014;
 	}
-	.husto .popis {
-		display: none;
-	}
 	.uzel .jm {
 		max-width: 100%;
 		overflow: hidden;
@@ -848,10 +1011,228 @@
 		font-size: var(--fs-3xs);
 		line-height: 1.4;
 	}
-	.uzel .nove {
+	/* ── shluky ── */
+	.shluk {
 		position: absolute;
-		top: -8px;
-		left: 72px;
+		overflow: hidden;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		/* Neprůhledné: vedou pod ním čáry k dalším shlukům. */
+		background: var(--panel-solid);
+		transition: border-color 140ms ease;
+	}
+	.shluk.cil {
+		border-color: #fff;
+		box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.14);
+	}
+	.shluk.tazen {
+		z-index: 2;
+	}
+	.hlava {
+		display: flex;
+		align-items: center;
+		justify-content: space-between;
+		gap: 6px;
+		height: 23px;
+		padding: 0 9px;
+		font-size: var(--fs-3xs);
+		letter-spacing: 0.05em;
+		color: var(--text-dim);
+		cursor: grab;
+		touch-action: none;
+	}
+	.hlava span:first-child {
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.clenove {
+		display: flex;
+		flex-direction: column;
+		padding: 0 5px;
+	}
+	.u2 .clenove {
+		flex-flow: row wrap;
+	}
+	.clen {
+		position: relative;
+		display: flex;
+		align-items: center;
+		gap: 8px;
+		flex: none;
+		height: 38px;
+		min-width: 0;
+		padding: 0 4px;
+		border: 0;
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--text);
+		font: inherit;
+		text-align: left;
+		cursor: pointer;
+		touch-action: none;
+		outline: none;
+		transition: opacity 160ms ease;
+	}
+	.u1 .clen {
+		height: 27px;
+	}
+	.u2 .clen {
+		justify-content: center;
+		width: 36px;
+		height: 36px;
+		padding: 0;
+	}
+	.clen:hover,
+	.clen:focus-visible {
+		background: var(--surface-hover);
+	}
+	.clen.vybrany {
+		background: var(--surface-hover);
+		box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6);
+	}
+	.clen.pryc {
+		color: var(--text-faint);
+	}
+	.clen.ztlum {
+		opacity: 0.2;
+	}
+	.clen.tazen {
+		opacity: 0.35;
+	}
+	.ik {
+		display: grid;
+		place-items: center;
+		flex: none;
+		width: 26px;
+		height: 26px;
+		border: 1px solid transparent;
+		border-radius: var(--radius-sm);
+	}
+	.clen .ik {
+		border-color: var(--border-strong);
+		background: var(--raised);
+	}
+	.u1 .clen .ik {
+		width: 21px;
+		height: 21px;
+	}
+	/* Čárkovaně to, co je jen odhad nebo se neví. */
+	.clen.odhad .ik,
+	.ik.odhad {
+		border: 1px dashed rgba(255, 255, 255, 0.4);
+	}
+	.clen .popis {
+		flex: 1;
+		align-items: flex-start;
+		min-width: 0;
+		margin: 0;
+		text-shadow: none;
+	}
+	.clen .jm {
+		max-width: 100%;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+		font-size: var(--fs-2xs);
+	}
+	.clen .ip {
+		font-size: var(--fs-3xs);
+		color: var(--text-dim);
+	}
+	.clen.pryc .ip {
+		color: var(--text-faint);
+	}
+	.clen .nove {
+		position: absolute;
+		top: 4px;
+		right: 3px;
+	}
+	.clen:has(.nove) .jm {
+		padding-right: 32px;
+	}
+	.tok {
+		display: flex;
+		flex-direction: column;
+		gap: 3px;
+	}
+	.tok i {
+		width: 5px;
+		height: 5px;
+		border-radius: 50%;
+	}
+	.tok .rx {
+		background: var(--net-down);
+	}
+	.tok .tx {
+		background: var(--net-up);
+	}
+	.duch {
+		position: absolute;
+		z-index: 3;
+		display: flex;
+		align-items: center;
+		gap: 7px;
+		padding: 6px 10px;
+		border: 1px solid rgba(255, 255, 255, 0.55);
+		border-radius: var(--radius-sm);
+		background: var(--raised);
+		font-size: var(--fs-2xs);
+		white-space: nowrap;
+		pointer-events: none;
+		transform: translate(-50%, -50%);
+	}
+	.vratit {
+		position: absolute;
+		left: 50%;
+		bottom: 42px;
+		display: flex;
+		align-items: center;
+		gap: 12px;
+		max-width: calc(100% - 24px);
+		padding: 6px 8px 6px 12px;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		background: var(--raised);
+		font-size: var(--fs-sm);
+		white-space: nowrap;
+		transform: translateX(-50%);
+	}
+	.vratit span {
+		overflow: hidden;
+		text-overflow: ellipsis;
+	}
+	.vratit button {
+		padding: 3px 9px;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius-sm);
+		background: none;
+		color: var(--text);
+		font: inherit;
+		cursor: pointer;
+	}
+	.poznat {
+		display: flex;
+		align-items: center;
+		gap: 9px;
+		width: 100%;
+		margin-bottom: 12px;
+		padding: 9px 10px;
+		border: 1px dashed rgba(255, 255, 255, 0.35);
+		border-radius: var(--radius);
+		background: none;
+		color: var(--text);
+		font: inherit;
+		font-size: var(--fs-md);
+		cursor: pointer;
+	}
+	.poznat:hover {
+		background: var(--surface-hover);
+	}
+	.poznat .dim {
+		margin-left: auto;
+		font-size: var(--fs-sm);
+		color: var(--text-dim);
 	}
 	.radek .nove {
 		margin-left: 6px;

@@ -58,6 +58,10 @@ pub struct Dotaz<'a> {
 
 /// Pošle požadavek a vrátí tělo odpovědi 200.
 pub fn posli(ip: Ipv4Addr, port: u16, d: &Dotaz) -> Option<String> {
+    telo(&prenes(ip, port, d)?)
+}
+
+fn prenes(ip: Ipv4Addr, port: u16, d: &Dotaz) -> Option<Vec<u8>> {
     if !cesta_ok(d.cesta) {
         return None;
     }
@@ -89,11 +93,27 @@ pub fn posli(ip: Ipv4Addr, port: u16, d: &Dotaz) -> Option<String> {
             break;
         }
     }
-    telo(&b)
+    Some(b)
 }
 
 pub fn get(ip: Ipv4Addr, port: u16, cesta: &str) -> Option<String> {
     posli(ip, port, &Dotaz { metoda: "GET", cesta, hlavicky: String::new(), telo: "" })
+}
+
+/// Úvodní stránka, a když je pod heslem, jak se u něj zařízení jmenuje.
+pub fn uvod(ip: Ipv4Addr, port: u16) -> (Option<String>, Option<String>) {
+    let d = Dotaz { metoda: "GET", cesta: "/", hlavicky: String::new(), telo: "" };
+    let Some(b) = prenes(ip, port, &d) else { return (None, None) };
+    (telo(&b), oblast(&b))
+}
+
+/// WWW-Authenticate: Basic realm="IP Camera" → IP Camera
+fn oblast(b: &[u8]) -> Option<String> {
+    let (h, _) = hlavicky(b)?;
+    let z = h.find("www-authenticate:").and_then(|i| Some(i + h[i..].lines().next()?.find("realm=\"")? + 7))?;
+    // Hlavičky jsou zmenšené po bajtech, místo v původních sedí.
+    let puvodni = String::from_utf8_lossy(b.get(z..)?);
+    super::text::neprazdny(puvodni.split(['"', '\r', '\n']).next()?)
 }
 
 /// Hlavičky malými písmeny a místo, kde začíná tělo.
@@ -145,6 +165,14 @@ fn telo(b: &[u8]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jmeno_u_hesla() {
+        let o = |s: &str| oblast(s.as_bytes());
+        assert_eq!(o("HTTP/1.1 401 X\r\nServer: a\r\nWWW-Authenticate: Basic realm=\"IP Camera\"\r\n\r\n").as_deref(), Some("IP Camera"));
+        assert_eq!(o("HTTP/1.1 401 X\r\nWWW-Authenticate: Basic\r\nX: realm=\"ne\"\r\n\r\n"), None);
+        assert_eq!(o("HTTP/1.1 401 X\r\nwww-authenticate: basic realm=\""), None);
+    }
 
     #[test]
     fn jen_adresa_a_bezpecna_cesta() {

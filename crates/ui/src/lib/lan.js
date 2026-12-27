@@ -19,123 +19,209 @@ export const DRUHY = {
 	nezname: 'Neznámé zařízení'
 };
 
-/// Skupiny v seznamu a v grafu: jméno a druhy, které do ní patří.
-export const SKUPINY = [
-	['směrovač a Wi-Fi', ['router', 'ap']],
-	['počítače', ['pocitac', 'notebook', 'nas']],
-	['telefony a tablety', ['telefon', 'tablet']],
-	['televize a zvuk', ['tv', 'repro', 'konzole']],
-	['domácnost', ['domacnost', 'kamera', 'tiskarna']],
-	['neznámá', ['nezname']]
-];
-
-export function skupina(z) {
-	const i = z.brana ? 0 : SKUPINY.findIndex(([, druhy]) => druhy.includes(z.druh));
-	return i < 0 ? SKUPINY.length - 1 : i;
-}
+/// Shluky v grafu a skupiny v seznamu: druhy v pořadí, jak jdou po sobě.
+export const SHLUKY = {
+	router: 'Směrovače',
+	ap: 'Přístupové body',
+	pocitac: 'Počítače',
+	notebook: 'Notebooky',
+	nas: 'Síťové disky',
+	telefon: 'Telefony',
+	tablet: 'Tablety',
+	tv: 'Televize',
+	repro: 'Reproduktory',
+	konzole: 'Herní konzole',
+	domacnost: 'Chytrá domácnost',
+	kamera: 'Kamery',
+	tiskarna: 'Tiskárny',
+	nezname: 'Neznámá'
+};
+const PORADI = Object.keys(SHLUKY);
 
 /// Zařízení, které o sobě nic neřeklo: jak mu říkat a podle čeho se poznalo.
 export const POZNANO = {
 	ios: ['iPhone nebo iPad', 'otevřený port 62078, ten mají jen iPhony a iPady'],
 	tuya: ['Zařízení Tuya', 'otevřený port 6668, ten používají zařízení platformy Tuya (Smart Life)'],
 	jako_brana: ['Opakovač nebo přístupový bod', 'má stejnou správu jako tvůj směrovač'],
+	dotaz: ['', 'představilo se na dotaz, který používá aplikace jeho výrobce'],
+	porty: ['', 'otevřený port, který mívá jen tenhle druh zařízení'],
+	windows: ['Nejspíš Windows', 'na ping odpovídá stejně jako Windows'],
+	krabicka: ['Chytrá krabička', 'nejspíš chytrá domácnost; odpovídá jako jednoduchý čip: zásuvka, žárovka, čidlo nebo spotřebič'],
 	soukroma: ['Nejspíš telefon', 'nic o sobě neříká a má vymyšlenou adresu, to dělají hlavně telefony a tablety']
 };
 
-/// Jak zařízení říkat: vlastní jméno, to, které hlásí, výrobce, druh.
+/// Je to jen odhad, který má uživatel potvrdit?
+export const odhad = (z) => !z.druhVlastni && ['windows', 'krabicka', 'soukroma'].includes(z.poznano);
+
+/// Neví se, co nebo čí to je: druh chybí, nebo je to jen odhad beze jména.
+export const kPoznani = (z) => !z.ja && !z.brana && !z.vlastni && (z.druh === 'nezname' || odhad(z));
+
+// Co dělá výrobce karty, jehož jméno samo nic neřekne.
+const ZNACKY = [
+	[/fantasia trading|^anker/i, 'Anker: vysavače, kamery a zvonky eufy, reproduktory Soundcore'],
+	[/^apple/i, 'iPhone, iPad, Mac, hodinky, Apple TV nebo HomePod'],
+	[/altobeam|espressif|beken|bouffalo|tuya|hi-flying|winner micro/i, 'čip do chytré domácnosti: zásuvky, žárovky, spotřebiče'],
+	[/^amazon/i, 'Echo, Kindle, Fire TV, kamera Ring nebo Blink'],
+	[/^google/i, 'Nest, Chromecast nebo telefon Pixel'],
+	[/^samsung/i, 'telefon, televize nebo spotřebič'],
+	[/^lg /i, 'televize nebo spotřebič'],
+	[/xiaomi/i, 'telefon, vysavač, kamera nebo chytrá domácnost'],
+	[/^tp-link/i, 'směrovač, opakovač, zásuvka nebo kamera'],
+	[/azurewave|lite-?on|hon hai|^intel|cloud network/i, 'karta, která bývá v noteboocích a konzolích']
+];
+
+// Pod jakou značkou výrobce prodává, když se jmenuje jinak.
+const znacka = (v) => (/^fantasia trading/i.test(v ?? '') ? 'Anker' : v);
+
+export function coToMuzeByt(z) {
+	if (z.nahodna_mac) return '';
+	if (!z.vyrobce) return 'výrobce karty v registru chybí nebo se tají';
+	return ZNACKY.find(([r]) => r.test(z.vyrobce))?.[1] ?? '';
+}
+
+/// Zařízení se síťovou kartou ze stejné série. Stejné krabičky ji mívají
+/// společnou, takže když je jedna známá, prozradí i ostatní.
+export function stejnaKarta(z, zarizeni) {
+	if (z.nahodna_mac || !z.mac) return [];
+	return zarizeni.filter((x) => x.id !== z.id && !x.ja && !x.brana && !x.nahodna_mac && x.mac?.slice(0, 8) === z.mac.slice(0, 8));
+}
+
+/// Jak zařízení říkat: vlastní jméno, to, které hlásí, značka, druh.
 export function jmenoZarizeni(z) {
-	return z.vlastni || z.jmeno || POZNANO[z.poznano]?.[0] || z.vyrobce || DRUHY[z.druh] || DRUHY.nezname;
+	const oboje = z.model && z.vyrobce_hlasi && !z.model.toLowerCase().startsWith(z.vyrobce_hlasi.toLowerCase());
+	return (
+		z.vlastni ||
+		z.jmeno ||
+		// Uživatel druh opravil, odhad už neplatí.
+		(!z.druhVlastni && POZNANO[z.poznano]?.[0]) ||
+		(oboje ? `${z.vyrobce_hlasi} ${z.model}` : z.model || z.vyrobce_hlasi) ||
+		znacka(z.vyrobce) ||
+		DRUHY[z.druh] ||
+		DRUHY.nezname
+	);
 }
 
 const cisloIp = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);
 
-// Kolik místa uzel zabere: s adresou, jen se jménem, jen ikona.
-const ROZMERY = [
-	[114, 80],
-	[108, 66],
-	[54, 54]
-];
+// ── rozmístění ──
+// Internet, směrovač a tenhle počítač stojí uprostřed pod sebou, ostatní
+// jsou po stranách ve shlucích podle druhu, členové shluku pod sebou.
 
-/// Jak podrobně popisovat, aby se uzly vešly: 0 všechno, 1 bez adres,
-/// 2 jen ikony.
-export function tesnost(n, w, h) {
-	const plocha = Math.max(1, w * h);
-	return ROZMERY.findIndex(([a, b], i) => i === 2 || (n * a * b) / plocha < 0.55);
+/// Podrobnost popisků: 0 jméno a adresa, 1 jen jméno, 2 jen ikony.
+const RADEK = [38, 27, 36];
+const NEJUZ = [132, 104, 70];
+const NEJSIR = 196;
+const HLAVA = 24;
+const OKRAJ = 6;
+const MEZERA = 10;
+const DLAZDICE = 36;
+/// Nahoře vpravo jsou tlačítka přiblížení.
+const SHORA = 48;
+/// Půl šířky středového sloupce.
+const STRED = 62;
+
+const naRadek = (sirka) => Math.max(1, Math.floor((sirka - 2 * OKRAJ) / DLAZDICE));
+const vyskaShluku = (n, uroven, sirka) =>
+	HLAVA + OKRAJ + RADEK[uroven] * (uroven === 2 ? Math.ceil(n / naRadek(sirka)) : n);
+
+/// Rozdělí shluky do sloupců tak, aby byly podobně vysoké.
+function doSloupcu(shluky, sloupcu, uroven, sirka) {
+	const s = Array.from({ length: sloupcu }, () => ({ vyska: 0, shluky: [] }));
+	const v = shluky.map((x) => ({ ...x, w: sirka, h: vyskaShluku(x.clenove.length, uroven, sirka) }));
+	for (const x of v.toSorted((a, b) => b.h - a.h || a.poradi - b.poradi)) {
+		const kam = s.reduce((a, b) => (b.vyska < a.vyska ? b : a));
+		kam.shluky.push(x);
+		kam.vyska += x.h + MEZERA;
+	}
+	for (const x of s) x.shluky.sort((a, b) => a.poradi - b.poradi);
+	return s;
 }
 
-/// Místa v grafu: internet nahoře, směrovač uprostřed, tenhle počítač
-/// dole a ostatní kolem. Když se na jednu dráhu nevejdou, střídají se
-/// na víc. `misto` je uložená poloha z tažení (0–1).
-export function rozmisti(uzly, w, celaVyska, uroven = 0) {
-	const m = new Map();
+/// Co se nevejde ani jako ikony, zůstane jen v seznamu: největší shluky
+/// přijdou o poslední řádky, tedy o zařízení, která zrovna nejsou v síti.
+function zkrat(sloupec, vyska, sirka) {
+	const n = naRadek(sirka);
+	while (sloupec.shluky.length && sloupec.vyska - MEZERA > vyska) {
+		const s = sloupec.shluky.reduce((a, b) => (b.h > a.h ? b : a));
+		if (s.clenove.length <= n) return;
+		const zbyde = (Math.ceil(s.clenove.length / n) - 1) * n;
+		s.navic = (s.navic ?? 0) + s.clenove.length - zbyde;
+		s.clenove = s.clenove.slice(0, zbyde);
+		s.h -= RADEK[2];
+		sloupec.vyska -= RADEK[2];
+	}
+}
+
+/// Místa v grafu. `mistaShluku` jsou uložené polohy středů z tažení
+/// (0–1). Vrací podrobnost popisků, středy uzlů a obdélníky shluků.
+export function rozmisti(uzly, w, celaVyska, mistaShluku = {}) {
 	// Dole zůstává místo na legendu.
 	const h = celaVyska - 34;
-	const [cx, cy] = [w / 2, h * 0.47];
-	const [rx, ry] = [Math.max(60, w / 2 - 76), Math.max(60, h / 2 - 62)];
-	const ostatni = uzly
-		.filter((u) => u.druh !== 'internet' && !u.brana && !u.ja)
-		.sort((a, b) => skupina(a) - skupina(b) || cisloIp(a.ip) - cisloIp(b.ip));
-	// Dokola po skupinách: vpravo zdola nahoru, vlevo shora dolů.
-	const pul = Math.ceil(ostatni.length / 2);
-	const strany = [ostatni.slice(0, pul), ostatni.slice(pul).reverse()];
-	strany.forEach((strana, s) => {
-		const n = strana.length;
-		const drahy = n > 10 ? [1, 0.72, 0.45] : n > 4 ? [1, 0.6] : [1];
-		strana.forEach((u, i) => {
-			// Úhel od spodku; dole je místo pro počítač, nahoře pro internet.
-			const uhel = ((26 + (126 * (i + 0.5)) / n) * Math.PI) / 180;
-			const r = drahy[i % drahy.length];
-			m.set(u.id, [cx + (s ? -1 : 1) * Math.sin(uhel) * rx * r, cy + Math.cos(uhel) * ry * Math.max(r, 0.7)]);
-		});
-	});
+	const podle = new Map();
 	for (const u of uzly) {
-		if (u.druh === 'internet') m.set(u.id, [cx, 40]);
-		else if (u.brana) m.set(u.id, [cx, cy]);
-		else if (u.ja) m.set(u.id, [cx, h - 58]);
-		if (u.misto) m.set(u.id, [u.misto[0] * w, u.misto[1] * celaVyska]);
+		if (u.druh === 'internet' || u.brana || u.ja) continue;
+		const druh = SHLUKY[u.druh] ? u.druh : 'nezname';
+		if (!podle.has(druh)) podle.set(druh, []);
+		podle.get(druh).push(u);
 	}
-	const kraj = ROZMERY[uroven][0] / 2;
-	const drz = ([x, y]) => [Math.min(w - kraj, Math.max(kraj, x)), Math.min(h - 40, Math.max(30, y))];
-	for (const [id, p] of m) m.set(id, drz(p));
+	const vsechny = [...podle].map(([druh, clenove]) => ({
+		druh,
+		poradi: PORADI.indexOf(druh),
+		clenove: clenove.toSorted((a, b) => b.online - a.online || cisloIp(a.ip) - cisloIp(b.ip))
+	}));
+	// V úzkém okně by po stranách nezbylo místo; střed jde ke kraji.
+	const uzke = w < 2 * (STRED + 2 * MEZERA + NEJUZ[0]);
+	const cx = uzke ? STRED + 6 : w / 2;
+	const volno = (uzke ? w - cx : w / 2) - STRED - 2 * MEZERA;
+	const sirka = (k) => Math.min(NEJSIR, (volno - (k - 1) * MEZERA) / k);
+	const stran = uzke ? 1 : 2;
+	let [uroven, k, sloupce] = [2, 1, null];
+	hledani: for (const u of [0, 1, 2]) {
+		for (let n = 1; n <= 4 && (n === 1 || sirka(n) >= NEJUZ[u]); n++) {
+			if (sirka(n) < NEJUZ[u] && u < 2) break;
+			const s = doSloupcu(vsechny, n * stran, u, sirka(n));
+			// Kdyby se nevešlo nic, platí poslední pokus.
+			[uroven, k, sloupce] = [u, n, s];
+			if (s.every((x) => x.vyska - MEZERA <= h - SHORA)) break hledani;
+		}
+	}
+	const sw = sirka(k);
+	if (uroven === 2) for (const s of sloupce ?? []) zkrat(s, h - SHORA, sw);
+	const shluky = [];
+	(sloupce ?? []).forEach((s, i) => {
+		// Nejdřív sloupce u středu, střídavě vpravo a vlevo.
+		const strana = uzke || i % 2 === 0 ? 1 : -1;
+		const kolikaty = uzke ? i : i >> 1;
+		const x = cx + strana * (STRED + MEZERA + kolikaty * (sw + MEZERA) + sw / 2);
+		let y = Math.max(SHORA, (h - s.vyska + MEZERA) / 2);
+		for (const o of s.shluky) {
+			let stred = [x, y + o.h / 2];
+			const m = mistaShluku[o.druh];
+			if (m) stred = [m[0] * w, m[1] * celaVyska];
+			stred = [
+				Math.max(o.w / 2 + 4, Math.min(w - o.w / 2 - 4, stred[0])),
+				Math.max(o.h / 2 + 4, Math.min(h - o.h / 2, stred[1]))
+			];
+			shluky.push({ druh: o.druh, clenove: o.clenove, navic: o.navic ?? 0, x: stred[0], y: stred[1], w: o.w, h: o.h });
+			y += o.h + MEZERA;
+		}
+	});
+	const mista = new Map();
+	for (const u of uzly) {
+		const p = u.druh === 'internet' ? [cx, 40] : u.brana ? [cx, h * 0.47] : u.ja ? [cx, h - 58] : null;
+		if (!p) continue;
+		const [x, y] = u.misto ? [u.misto[0] * w, u.misto[1] * celaVyska] : p;
+		mista.set(u.id, [Math.min(w - 57, Math.max(57, x)), Math.min(h - 40, Math.max(30, y))]);
+	}
+	return { uroven, mista, shluky };
+}
 
-	// Co se překrývá, odstrčí se od sebe. Uzly, které někam patří (střed
-	// a ručně přesunuté), stojí a uhýbají jen ostatní.
-	const volne = new Set(ostatni.filter((u) => !u.misto).map((u) => u.id));
-	const [bw, bh] = ROZMERY[uroven];
-	const ids = [...m.keys()];
-	// U stovek uzlů stačí pár kol; víc by zdržovalo okno.
-	const kol = Math.min(80, Math.ceil(4000 / ids.length));
-	for (let kolo = 0; kolo < kol; kolo++) {
-		let hnulo = false;
-		for (let i = 0; i < ids.length; i++) {
-			for (let j = i + 1; j < ids.length; j++) {
-				const [vi, vj] = [volne.has(ids[i]), volne.has(ids[j])];
-				if (!vi && !vj) continue;
-				const [a, b] = [m.get(ids[i]), m.get(ids[j])];
-				const dx = b[0] - a[0];
-				const dy = b[1] - a[1];
-				const px = bw - Math.abs(dx);
-				const py = bh - Math.abs(dy);
-				if (px <= 0.5 || py <= 0.5) continue;
-				hnulo = true;
-				// Tudy, kudy je to blíž.
-				const osa = px / bw < py / bh ? 0 : 1;
-				const o = (osa ? py * (dy < 0 ? -1 : 1) : px * (dx < 0 ? -1 : 1)) / (vi && vj ? 2 : 1);
-				if (vi) a[osa] -= o;
-				if (vj) b[osa] += o;
-				if (vi) m.set(ids[i], drz(a));
-				if (vj) m.set(ids[j], drz(b));
-			}
-		}
-		// Svislá čára od internetu k počítači zůstává volná.
-		for (const id of volne) {
-			const p = m.get(id);
-			const d = p[0] - cx;
-			if (Math.abs(d) < bw / 2 + 8) m.set(id, drz([cx + (d < 0 ? -1 : 1) * (bw / 2 + 8), p[1]]));
-		}
-		if (!hnulo) break;
-	}
-	return m;
+/// Kam do shluku vede čára z bodu `od`: doprostřed přivrácené hrany.
+/// Bok má přednost, čára pak nevede přes sousední shluky.
+export function krajShluku(s, od) {
+	const [dx, dy] = [od[0] - s.x, od[1] - s.y];
+	if (Math.abs(dx) > s.w / 2) return [s.x + (Math.sign(dx) * s.w) / 2, s.y];
+	return [s.x, s.y + (Math.sign(dy) * s.h) / 2];
 }
 
 /// Kde čára opouští uzel ve směru `v`: na kraji ikony, dolů až za popiskem.

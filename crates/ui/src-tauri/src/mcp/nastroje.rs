@@ -1231,6 +1231,7 @@ fn mistni_sit(m: &Maska, _: &Arg) -> Vysledek {
                 jmeno(&z.jmeno),
                 z.nahodna_mac,
                 z.sluzby.iter().map(|s| s.nazev.as_str()).collect::<Vec<_>>(),
+                matches!(z.poznano, Some("windows" | "krabicka" | "soukroma")),
             ])
         })
         .collect();
@@ -1242,7 +1243,7 @@ fn mistni_sit(m: &Maska, _: &Arg) -> Vysledek {
             "prohledana": p.hledano_ts.is_some(),
         },
         "zarizeni": omez(
-            &["adresa", "druh", "tenhle_pocitac", "smerovac", "v_siti", "vyrobce_karty", "vyrobce", "model", "jmeno", "vymyslena_mac", "sluzby"],
+            &["adresa", "druh", "tenhle_pocitac", "smerovac", "v_siti", "vyrobce_karty", "vyrobce", "model", "jmeno", "vymyslena_mac", "sluzby", "druh_jen_odhad"],
             radky,
             300,
         ),

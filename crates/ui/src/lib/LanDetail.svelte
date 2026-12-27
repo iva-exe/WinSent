@@ -1,6 +1,7 @@
 <script>
 	// Lokální síť → panel vybraného zařízení. Všechno jen ke čtení:
 	// Winsent se zařízení ptá, nic na něm nenastavuje.
+	import { untrack } from 'svelte';
 	import { goto } from '$app/navigation';
 	import { invoke } from '@tauri-apps/api/core';
 	import {
@@ -12,6 +13,7 @@
 		Globe,
 		LoaderCircle,
 		Pencil,
+		Power,
 		Trash2,
 		TriangleAlert
 	} from 'lucide-svelte';
@@ -22,7 +24,7 @@
 	import { cislo, fmtLinka, fmtObjem } from '$lib/barvy.js';
 	import { naInternetu } from '$lib/mapa.js';
 	import { sluzbaZarizeni, NESIFROVANE } from '$lib/porty.js';
-	import { DRUHY, POZNANO, jmenoZarizeni, pred } from '$lib/lan.js';
+	import { DRUHY, POZNANO, coToMuzeByt, jmenoZarizeni, kPoznani, pred, stejnaKarta } from '$lib/lan.js';
 
 	let {
 		z,
@@ -37,6 +39,8 @@
 		nacti,
 		onaplikace,
 		onmapa,
+		psat = false,
+		onpoznat,
 		onzpet,
 		onvyber,
 		onupravit,
@@ -141,8 +145,8 @@
 	let opravdu = $state(false);
 	$effect(() => {
 		id;
-		pise = false;
 		opravdu = false;
+		untrack(() => (psat ? uprav() : (pise = false)));
 	});
 	function zapomen() {
 		if (maPopis && !opravdu) opravdu = true;
@@ -178,12 +182,18 @@
 		t &&
 		new Date(t * 1000).toLocaleString('cs-CZ', { day: 'numeric', month: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' });
 	const neco = (radky) => radky.filter((r) => r[1]);
+	const nejiste = $derived(kPoznani(z));
+	const podobna = $derived(nejiste ? stejnaKarta(z, zarizeni) : []);
+	// Stejná krabička, o které už se ví, co je.
+	const vzor = $derived(podobna.find((x) => !kPoznani(x) && x.druh !== z.druh));
 	const zaklad = $derived(
 		neco([
 			['IP adresa', z.ip, 1],
 			['výrobce', z.vyrobce_hlasi || z.vyrobce],
 			['model', z.model],
-			['poznáno podle', !z.jmeno && !z.druhVlastni && POZNANO[z.poznano]?.[1]],
+			['poznáno podle', !z.druhVlastni && POZNANO[z.poznano]?.[1]],
+			['může to být', nejiste && coToMuzeByt(z)],
+			['stejná karta', podobna.map((x) => `${jmenoZarizeni(x)} (${x.ip})`).join('\n')],
 			['poprvé viděno', datum(z.prvni)],
 			['poznámka', z.poznamka]
 		])
@@ -347,10 +357,15 @@
 			{/if}
 			<h3 class="label-tech">// zařízení</h3>
 			{@render tabulka(zaklad)}
-			{#if z.druh === 'nezname'}
-				<p class="dim male">
-					Nic o sobě neříká. Zkus nějaké zařízení na chvíli vypnout a podívej se, jestli tohle zmizí.
-				</p>
+			{#if nejiste}
+				{#if vzor}
+					<button class="akce" onclick={() => onupravit({ druhVlastni: vzor.druh })}>
+						<LanIkona druh={vzor.druh} size={14} /> Nejspíš totéž co {jmenoZarizeni(vzor)}: označit
+					</button>
+				{/if}
+				{#if online}
+					<button class="akce" onclick={onpoznat}><Power size={14} /> Najít vypnutím</button>
+				{/if}
 				<button class="akce" onclick={uprav}><Pencil size={14} /> Označit, co to je</button>
 			{/if}
 			{#if z.stranka && online}

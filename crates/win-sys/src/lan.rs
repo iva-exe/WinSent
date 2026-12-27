@@ -102,6 +102,9 @@ pub struct Odezva {
     /// Odpověděl cíl; jinak směrovač, u kterého došel počet skoků.
     pub cil: bool,
     pub ms: f32,
+    /// Kolik skoků odpovědi zbývá. V místní síti je to hodnota, se
+    /// kterou ji zařízení poslalo, a ta prozradí jeho systém.
+    pub ttl: u8,
 }
 
 /// Ping, který dojde nejvýš přes `skoku` směrovačů. Zastaví-li se
@@ -141,6 +144,7 @@ pub fn ping_ttl(ip: Ipv4Addr, cekat_ms: u32, skoku: u8) -> Option<Odezva> {
         Some(Odezva {
             kdo: Ipv4Addr::from(u32::from_be(r.Address)),
             cil: r.Status == 0,
+            ttl: r.Options.Ttl,
             ms: if r.RoundTripTime < 2 { trvalo } else { r.RoundTripTime as f32 },
         })
     }
