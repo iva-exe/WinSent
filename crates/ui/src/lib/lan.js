@@ -104,34 +104,42 @@ export function jmenoZarizeni(z) {
 const cisloIp = (ip) => ip.split('.').reduce((a, b) => a * 256 + Number(b), 0);
 
 // ── rozmístění ──
-// Internet, směrovač a tenhle počítač stojí uprostřed pod sebou, ostatní
-// jsou po stranách ve shlucích podle druhu, členové shluku pod sebou.
+// Internet, směrovač a tenhle počítač stojí uprostřed pod sebou. Ostatní
+// zařízení mají po stranách každé svou kartu; stejné druhy jsou u sebe
+// pod společným popiskem a od jiných je dělí větší mezera.
 
-/// Podrobnost popisků: 0 jméno a adresa, 1 jen jméno, 2 jen ikony.
-const RADEK = [38, 27, 36];
-const NEJUZ = [132, 104, 70];
-const NEJSIR = 196;
-const HLAVA = 24;
-const OKRAJ = 6;
-const MEZERA = 10;
-const DLAZDICE = 36;
+/// Podrobnost karet: 0 jméno a adresa, 1 jen jméno, 2 jen ikona. Mezery
+/// jsou [nejmenší, největší], roztáhnou se podle volného místa.
+const KARTY = [
+	{ vyska: 40, nejuz: 132, mezera: [8, 14], shluky: [20, 46], sloupce: 26 },
+	{ vyska: 28, nejuz: 104, mezera: [6, 11], shluky: [16, 38], sloupce: 20 },
+	{ vyska: 32, nejuz: 70, mezera: [6, 10], shluky: [8, 34], sloupce: 14 }
+];
+const NEJSIR = 210;
+/// Popisek shluku.
+const HLAVA = 23;
+const OKRAJ = 12;
 /// Nahoře vpravo jsou tlačítka přiblížení.
 const SHORA = 48;
-/// Půl šířky středového sloupce.
-const STRED = 62;
+/// Půl šířky středového sloupce i s místem na čáry.
+const STRED = 72;
 
-const naRadek = (sirka) => Math.max(1, Math.floor((sirka - 2 * OKRAJ) / DLAZDICE));
-const vyskaShluku = (n, uroven, sirka) =>
-	HLAVA + OKRAJ + RADEK[uroven] * (uroven === 2 ? Math.ceil(n / naRadek(sirka)) : n);
+const naRadek = (uroven, sirka, mezera) =>
+	uroven < 2 ? 1 : Math.max(1, Math.floor((sirka + mezera) / (KARTY[2].vyska + mezera)));
+const vyskaShluku = (radku, uroven, mezera) => HLAVA + radku * (KARTY[uroven].vyska + mezera) - mezera;
 
 /// Rozdělí shluky do sloupců tak, aby byly podobně vysoké.
 function doSloupcu(shluky, sloupcu, uroven, sirka) {
-	const s = Array.from({ length: sloupcu }, () => ({ vyska: 0, shluky: [] }));
-	const v = shluky.map((x) => ({ ...x, w: sirka, h: vyskaShluku(x.clenove.length, uroven, sirka) }));
+	const { mezera, shluky: mezi } = KARTY[uroven];
+	const s = Array.from({ length: sloupcu }, () => ({ vyska: -mezi[0], shluky: [] }));
+	const v = shluky.map((x) => {
+		const radku = Math.ceil(x.clenove.length / naRadek(uroven, sirka, mezera[0]));
+		return { ...x, radku, h: vyskaShluku(radku, uroven, mezera[0]) };
+	});
 	for (const x of v.toSorted((a, b) => b.h - a.h || a.poradi - b.poradi)) {
 		const kam = s.reduce((a, b) => (b.vyska < a.vyska ? b : a));
 		kam.shluky.push(x);
-		kam.vyska += x.h + MEZERA;
+		kam.vyska += x.h + mezi[0];
 	}
 	for (const x of s) x.shluky.sort((a, b) => a.poradi - b.poradi);
 	return s;
@@ -140,23 +148,26 @@ function doSloupcu(shluky, sloupcu, uroven, sirka) {
 /// Co se nevejde ani jako ikony, zůstane jen v seznamu: největší shluky
 /// přijdou o poslední řádky, tedy o zařízení, která zrovna nejsou v síti.
 function zkrat(sloupec, vyska, sirka) {
-	const n = naRadek(sirka);
-	while (sloupec.shluky.length && sloupec.vyska - MEZERA > vyska) {
-		const s = sloupec.shluky.reduce((a, b) => (b.h > a.h ? b : a));
-		if (s.clenove.length <= n) return;
-		const zbyde = (Math.ceil(s.clenove.length / n) - 1) * n;
-		s.navic = (s.navic ?? 0) + s.clenove.length - zbyde;
-		s.clenove = s.clenove.slice(0, zbyde);
-		s.h -= RADEK[2];
-		sloupec.vyska -= RADEK[2];
+	const [m] = KARTY[2].mezera;
+	const n = naRadek(2, sirka, m);
+	while (sloupec.shluky.length && sloupec.vyska > vyska) {
+		const s = sloupec.shluky.reduce((a, b) => (b.radku > a.radku ? b : a));
+		if (s.radku <= 1) return;
+		s.radku--;
+		s.navic = (s.navic ?? 0) + s.clenove.length - s.radku * n;
+		s.clenove = s.clenove.slice(0, s.radku * n);
+		s.h -= KARTY[2].vyska + m;
+		sloupec.vyska -= KARTY[2].vyska + m;
 	}
 }
 
 /// Místa v grafu. `mistaShluku` jsou uložené polohy středů z tažení
-/// (0–1). Vrací podrobnost popisků, středy uzlů a obdélníky shluků.
+/// (0–1). Vrací podrobnost karet, středy uzlů a shluky; kde leží karty,
+/// řekne `karty`.
 export function rozmisti(uzly, w, celaVyska, mistaShluku = {}) {
 	// Dole zůstává místo na legendu.
 	const h = celaVyska - 34;
+	const misto = h - SHORA - 8;
 	const podle = new Map();
 	for (const u of uzly) {
 		if (u.druh === 'internet' || u.brana || u.ja) continue;
@@ -170,41 +181,67 @@ export function rozmisti(uzly, w, celaVyska, mistaShluku = {}) {
 		clenove: clenove.toSorted((a, b) => b.online - a.online || cisloIp(a.ip) - cisloIp(b.ip))
 	}));
 	// V úzkém okně by po stranách nezbylo místo; střed jde ke kraji.
-	const uzke = w < 2 * (STRED + 2 * MEZERA + NEJUZ[0]);
-	const cx = uzke ? STRED + 6 : w / 2;
-	const volno = (uzke ? w - cx : w / 2) - STRED - 2 * MEZERA;
-	const sirka = (k) => Math.min(NEJSIR, (volno - (k - 1) * MEZERA) / k);
+	const uzke = w < 2 * (STRED + OKRAJ + KARTY[0].nejuz);
+	const cx = uzke ? 64 : w / 2;
+	const volno = (uzke ? w - cx : w / 2) - STRED - OKRAJ;
+	const sirka = (u, k) => Math.min(NEJSIR, (volno - (k - 1) * KARTY[u].sloupce) / k);
 	const stran = uzke ? 1 : 2;
-	let [uroven, k, sloupce] = [2, 1, null];
+	let [uroven, k, sloupce] = [2, 1, []];
 	hledani: for (const u of [0, 1, 2]) {
-		for (let n = 1; n <= 4 && (n === 1 || sirka(n) >= NEJUZ[u]); n++) {
-			if (sirka(n) < NEJUZ[u] && u < 2) break;
-			const s = doSloupcu(vsechny, n * stran, u, sirka(n));
+		for (let n = 1; n <= 4 && (n === 1 || sirka(u, n) >= KARTY[u].nejuz); n++) {
+			if (sirka(u, n) < KARTY[u].nejuz && u < 2) break;
+			const s = doSloupcu(vsechny, n * stran, u, sirka(u, n));
 			// Kdyby se nevešlo nic, platí poslední pokus.
 			[uroven, k, sloupce] = [u, n, s];
-			if (s.every((x) => x.vyska - MEZERA <= h - SHORA)) break hledani;
+			if (s.every((x) => x.vyska <= misto)) break hledani;
 		}
 	}
-	const sw = sirka(k);
-	if (uroven === 2) for (const s of sloupce ?? []) zkrat(s, h - SHORA, sw);
+	const sw = sirka(uroven, k);
+	if (uroven === 2) for (const s of sloupce) zkrat(s, misto, sw);
+
+	// Co zbylo na výšku, dostanou mezery, všude stejně.
+	const { mezera, shluky: mezi, sloupce: vedle } = KARTY[uroven];
+	const volne = sloupce.map((s) => {
+		const navic =
+			s.shluky.reduce((a, x) => a + x.radku - 1, 0) * (mezera[1] - mezera[0]) +
+			Math.max(0, s.shluky.length - 1) * (mezi[1] - mezi[0]);
+		return navic ? (misto - s.vyska) / navic : 1;
+	});
+	const t = Math.max(0, Math.min(1, ...volne));
+	const m = mezera[0] + t * (mezera[1] - mezera[0]);
+	const mm = mezi[0] + t * (mezi[1] - mezi[0]);
+	const n = naRadek(uroven, sw, mezera[0]);
+	// A co na šířku, to čáry od směrovače.
+	const zbyva = Math.max(0, volno - k * sw - (k - 1) * vedle);
+	const odStredu = STRED + Math.min(170, zbyva * 0.5);
+
 	const shluky = [];
-	(sloupce ?? []).forEach((s, i) => {
+	sloupce.forEach((s, i) => {
 		// Nejdřív sloupce u středu, střídavě vpravo a vlevo.
 		const strana = uzke || i % 2 === 0 ? 1 : -1;
 		const kolikaty = uzke ? i : i >> 1;
-		const x = cx + strana * (STRED + MEZERA + kolikaty * (sw + MEZERA) + sw / 2);
-		let y = Math.max(SHORA, (h - s.vyska + MEZERA) / 2);
-		for (const o of s.shluky) {
-			let stred = [x, y + o.h / 2];
-			const m = mistaShluku[o.druh];
-			if (m) stred = [m[0] * w, m[1] * celaVyska];
-			stred = [
-				Math.max(o.w / 2 + 4, Math.min(w - o.w / 2 - 4, stred[0])),
-				Math.max(o.h / 2 + 4, Math.min(h - o.h / 2, stred[1]))
-			];
-			shluky.push({ druh: o.druh, clenove: o.clenove, navic: o.navic ?? 0, x: stred[0], y: stred[1], w: o.w, h: o.h });
-			y += o.h + MEZERA;
-		}
+		const x = cx + strana * (odStredu + kolikaty * (sw + vedle) + sw / 2);
+		const vysky = s.shluky.map((o) => vyskaShluku(o.radku, uroven, m));
+		const celkem = vysky.reduce((a, v) => a + v + mm, -mm);
+		let y = Math.max(SHORA, (h - celkem) / 2);
+		s.shluky.forEach((o, j) => {
+			const v = vysky[j];
+			const u = mistaShluku[o.druh];
+			const [sx, sy] = u ? [u[0] * w, u[1] * celaVyska] : [x, y + v / 2];
+			shluky.push({
+				druh: o.druh,
+				clenove: o.clenove,
+				navic: o.navic ?? 0,
+				x: Math.max(sw / 2 + 4, Math.min(w - sw / 2 - 4, sx)),
+				y: Math.max(v / 2 + 4, Math.min(h - v / 2, sy)),
+				w: sw,
+				h: v,
+				uroven,
+				mezera: m,
+				naRadek: n
+			});
+			y += v + mm;
+		});
 	});
 	const mista = new Map();
 	for (const u of uzly) {
@@ -216,12 +253,26 @@ export function rozmisti(uzly, w, celaVyska, mistaShluku = {}) {
 	return { uroven, mista, shluky };
 }
 
-/// Kam do shluku vede čára z bodu `od`: doprostřed přivrácené hrany.
-/// Bok má přednost, čára pak nevede přes sousední shluky.
-export function krajShluku(s, od) {
-	const [dx, dy] = [od[0] - s.x, od[1] - s.y];
-	if (Math.abs(dx) > s.w / 2) return [s.x + (Math.sign(dx) * s.w) / 2, s.y];
-	return [s.x, s.y + (Math.sign(dy) * s.h) / 2];
+/// Karty členů shluku: `x`, `y` je střed.
+export function karty(s) {
+	const { vyska } = KARTY[s.uroven];
+	const w = s.uroven === 2 ? vyska : s.w;
+	return s.clenove.map((z, i) => ({
+		id: z.id,
+		z,
+		x: s.x - s.w / 2 + w / 2 + (i % s.naRadek) * (w + s.mezera),
+		y: s.y - s.h / 2 + HLAVA + vyska / 2 + Math.floor(i / s.naRadek) * (vyska + s.mezera),
+		w,
+		h: vyska
+	}));
+}
+
+/// Kde na kartě končí čára z bodu `od`: v půlce přivrácené hrany. Bok má
+/// přednost, čára pak nevede přes ostatní karty shluku.
+export function krajKarty(k, od) {
+	const [dx, dy] = [od[0] - k.x, od[1] - k.y];
+	if (Math.abs(dx) > k.w / 2) return [k.x + (Math.sign(dx) * k.w) / 2, k.y];
+	return [k.x, k.y + (Math.sign(dy) * k.h) / 2];
 }
 
 /// Kde čára opouští uzel ve směru `v`: na kraji ikony, dolů až za popiskem.

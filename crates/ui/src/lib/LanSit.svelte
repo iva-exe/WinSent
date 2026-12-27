@@ -22,7 +22,7 @@
 	import { obnovuj } from '$lib/obnova.js';
 	import { fmtObjem } from '$lib/barvy.js';
 	import { naInternetu, tecek } from '$lib/mapa.js';
-	import { DRUHY, SHLUKY, jmenoZarizeni, kPoznani, krajShluku, okraj, pred, rozdilCitace, rozmisti, spoj } from '$lib/lan.js';
+	import { DRUHY, SHLUKY, jmenoZarizeni, karty, kPoznani, krajKarty, okraj, pred, rozdilCitace, rozmisti, spoj } from '$lib/lan.js';
 
 	let { filter = '', ikony, bezIkony, nacti, onaplikace, onmapa } = $props();
 
@@ -209,8 +209,8 @@
 	$effect(() => {
 		vybrane;
 		untrack(() => {
-			const s = shluky.find((s) => s.clenove.some((z) => z.id === vybrane));
-			const p = mista.get(vybrane) ?? (s && [s.x, s.y]);
+			const k = clenove.find((k) => k.id === vybrane);
+			const p = mista.get(vybrane) ?? (k && [k.x, k.y]);
 			if (!p || priblizeni === 1) return;
 			const [x, y] = [p[0] + vyrez[0], p[1] + vyrez[1]];
 			if (x < 50 || y < 40 || x > sirka - 50 || y > vyska - 80) posun = [sirka / 2 - p[0], vyska / 2 - p[1]];
@@ -271,12 +271,15 @@
 			clenove: s.clenove.map((z) => podleId.get(z.id) ?? z)
 		}))
 	);
+	const clenove = $derived(shluky.flatMap(karty));
+	// Zařízení pod myší: zvýrazní se i jeho čára.
+	let nad = $state(null);
 	// Shluk pod taženým zařízením. Do „Neznámých" se dá jen vrátit to, co
 	// si uživatel označil sám.
 	const cil = $derived.by(() => {
 		if (tazeny?.typ !== 'clen') return null;
 		const [x, y] = tazeny.p;
-		const s = shluky.find((s) => Math.abs(x - s.x) < s.w / 2 && Math.abs(y - s.y) < s.h / 2);
+		const s = shluky.find((s) => Math.abs(x - s.x) < s.w / 2 + 8 && Math.abs(y - s.y) < s.h / 2 + 8);
 		const z = podleId.get(tazeny.id);
 		return !s || !z || s.druh === z.druh || (s.druh === 'nezname' && !z.druhVlastni) ? null : s.druh;
 	});
@@ -301,34 +304,20 @@
 		if (!stred) return [];
 		const a = mista.get(stred.id);
 		if (!a) return [];
-		const jednotlive = uzly.filter((u) => u.id !== stred.id && mista.has(u.id));
-		const celky = shluky.map((s) => ({
-			id: 'shluk:' + s.druh,
-			shluk: s,
-			online: s.clenove.some((z) => z.online),
-			clenove: s.clenove.map((z) => z.id)
-		}));
-		return [...jednotlive, ...celky]
-			.map((u) => {
-				const b = u.shluk ? krajShluku(u.shluk, a) : mista.get(u.id);
+		const uzlu = uzly.filter((u) => u.id !== stred.id && mista.has(u.id)).map((u) => ({ u }));
+		return [...uzlu, ...clenove.map((k) => ({ u: k.z, k }))]
+			.map(({ u, k }) => {
+				const b = k ? krajKarty(k, a) : mista.get(u.id);
 				const d = Math.hypot(b[0] - a[0], b[1] - a[1]) || 1;
 				const v = [(b[0] - a[0]) / d, (b[1] - a[1]) / d];
-				const p = u.shluk
-					? u.clenove.reduce(
-							(a, id) => ({ rx: a.rx + (provoz.get(id)?.rx ?? 0), tx: a.tx + (provoz.get(id)?.tx ?? 0) }),
-							NIC
-						)
-					: u.id === 'internet' && doma
-						? doma
-						: (provoz.get(u.id) ?? NIC);
+				const p = u.id === 'internet' && doma ? doma : (provoz.get(u.id) ?? NIC);
 				// Ke směrovači zařízení posílá to, co počítač stahuje; u počítače
 				// a internetu je to naopak vůči středu.
 				const pod = (x) => (x.ip ? 58 : 44);
 				const od = okraj(a, v, pod(stred));
-				const po = u.shluk ? b : okraj(b, [-v[0], -v[1]], pod(u));
+				const po = k ? b : okraj(b, [-v[0], -v[1]], pod(u));
 				return {
 					id: u.id,
-					clenove: u.clenove ?? [u.id],
 					a: od,
 					b: po,
 					v,
@@ -358,7 +347,7 @@
 				const n = tecek(bps);
 				if (!n) continue;
 				ctx.fillStyle = barvy[c.barvy[i]];
-				ctx.globalAlpha = c.clenove.every(ztlumene) ? 0.2 : 1;
+				ctx.globalAlpha = ztlumene(c.id) ? 0.2 : 1;
 				const s = i ? 2.6 : -2.6;
 				for (let j = 0; j < n; j++) {
 					const t0 = (draha / Math.max(40, c.d) + j / n) % 1;
@@ -415,7 +404,7 @@
 	// Tažení prázdného místa posouvá výřez.
 	let chyceno = $state.raw(null);
 	function chytPlochu(e) {
-		if (e.button !== 0 || priblizeni === 1 || e.target.closest('button, .shluk')) return;
+		if (e.button !== 0 || priblizeni === 1 || e.target.closest('button, .hlava')) return;
 		chyceno = { x: e.clientX, y: e.clientY, od: vyrez };
 	}
 	let graf = $state();
@@ -577,15 +566,15 @@
 					<line
 						class:pryc={!c.online}
 						class:wifi={c.wifi}
-						class:vybrana={c.clenove.includes(vybrane)}
-						class:ztlum={c.clenove.every(ztlumene)}
+						class:vybrana={vybrane === c.id || nad === c.id}
+						class:ztlum={ztlumene(c.id)}
 						x1={c.a[0]}
 						y1={c.a[1]}
 						x2={c.b[0]}
 						y2={c.b[1]}
 					/>
 					{#each [c.a, c.b] as p, i (i)}
-						<circle class="konec" class:pryc={!c.online} class:ztlum={c.clenove.every(ztlumene)} cx={p[0]} cy={p[1]} r="3" />
+						<circle class="konec" class:pryc={!c.online} class:ztlum={ztlumene(c.id)} cx={p[0]} cy={p[1]} r="3" />
 					{/each}
 				{/each}
 				</g>
@@ -617,49 +606,48 @@
 			{/each}
 			{#each shluky as s (s.druh)}
 				<div
-					class="shluk u{uroven}"
+					class="shluk"
+					class:mozny={tazeny?.typ === 'clen'}
 					class:cil={cil === s.druh}
-					class:tazen={tazeny?.typ === 'shluk' && tazeny.id === s.druh}
-					style:left="{s.x - s.w / 2}px"
-					style:top="{s.y - s.h / 2}px"
-					style:width="{s.w}px"
-					style:height="{s.h}px"
+					style:left="{s.x - s.w / 2 - 8}px"
+					style:top="{s.y - s.h / 2 - 8}px"
+					style:width="{s.w + 16}px"
+					style:height="{s.h + 16}px"
 				>
 					<!-- svelte-ignore a11y_no_static_element_interactions -->
 					<div class="hlava label-tech" title={SHLUKY[s.druh]} onpointerdown={(e) => chyt(e, 'shluk', s.druh, [s.x, s.y])}>
 						<span>{SHLUKY[s.druh]}</span><span>{s.clenove.length + s.navic}</span>
 					</div>
-					<div class="clenove">
-						{#each s.clenove as z (z.id)}
-							{@const p = provoz.get(z.id) ?? NIC}
-							<button
-								class="clen"
-								class:pryc={!z.online}
-								class:vybrany={vybrane === z.id}
-								class:ztlum={ztlumene(z.id)}
-								class:odhad={kPoznani(z)}
-								class:tazen={tazeny?.typ === 'clen' && tazeny.id === z.id}
-								title={`${jmenoZarizeni(z)}\n${z.ip}`}
-								onpointerdown={(e) => chyt(e, 'clen', z.id)}
-								onclick={() => klik(z.id)}
-								oncontextmenu={(e) => menu(e, z)}
-							>
-								<span class="ik"><LanIkona druh={z.druh} size={uroven === 1 ? 13 : 16} /></span>
-								{#if uroven < 2}
-									<span class="popis">
-										<span class="jm">{jmenoZarizeni(z)}</span>
-										{#if !uroven}<span class="ip value-mono">{z.ip}</span>{/if}
-									</span>
-									{#if z.nove}<span class="nove">nové</span>{/if}
-									<span class="tok">
-										{#if p.rx >= 1000}<i class="rx"></i>{/if}
-										{#if p.tx >= 1000}<i class="tx"></i>{/if}
-									</span>
-								{/if}
-							</button>
-						{/each}
-					</div>
 				</div>
+			{/each}
+			{#each clenove as { id, z, x, y, w, h } (id)}
+				<button
+					class="clen u{uroven}"
+					class:pryc={!z.online}
+					class:vybrany={vybrane === id}
+					class:ztlum={ztlumene(id)}
+					class:odhad={kPoznani(z)}
+					class:tazen={tazeny?.typ === 'clen' && tazeny.id === id}
+					style:left="{x - w / 2}px"
+					style:top="{y - h / 2}px"
+					style:width="{w}px"
+					style:height="{h}px"
+					title={`${jmenoZarizeni(z)}\n${z.ip}`}
+					onpointerenter={() => (nad = id)}
+					onpointerleave={() => (nad = null)}
+					onpointerdown={(e) => chyt(e, 'clen', id)}
+					onclick={() => klik(id)}
+					oncontextmenu={(e) => menu(e, z)}
+				>
+					<LanIkona druh={z.druh} size={uroven === 1 ? 14 : 17} />
+					{#if uroven < 2}
+						<span class="popis">
+							<span class="jm">{jmenoZarizeni(z)}</span>
+							{#if !uroven}<span class="ip value-mono">{z.ip}</span>{/if}
+						</span>
+						{#if z.nove}<span class="nove">nové</span>{/if}
+					{/if}
+				</button>
 			{/each}
 			{#if tazeny?.typ === 'clen'}
 				{@const z = podleId.get(tazeny.id)}
@@ -1012,84 +1000,91 @@
 		line-height: 1.4;
 	}
 	/* ── shluky ── */
+	/* Jen popisek a místo kolem; obrys se ukáže, až když je kam táhnout. */
 	.shluk {
 		position: absolute;
-		overflow: hidden;
-		border: 1px solid var(--border-strong);
+		padding: 8px;
+		border: 1px dashed transparent;
 		border-radius: var(--radius);
-		/* Neprůhledné: vedou pod ním čáry k dalším shlukům. */
-		background: var(--panel-solid);
-		transition: border-color 140ms ease;
+		pointer-events: none;
+		transition:
+			border-color 140ms ease,
+			background 140ms ease;
+	}
+	.shluk.mozny {
+		border-color: var(--border-strong);
 	}
 	.shluk.cil {
-		border-color: #fff;
-		box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.14);
-	}
-	.shluk.tazen {
-		z-index: 2;
+		border-color: rgba(255, 255, 255, 0.7);
+		background: var(--surface-hover);
 	}
 	.hlava {
 		display: flex;
-		align-items: center;
-		justify-content: space-between;
-		gap: 6px;
-		height: 23px;
-		padding: 0 9px;
+		gap: 8px;
+		width: fit-content;
+		max-width: 100%;
+		height: 16px;
+		margin: -1px;
+		text-shadow:
+			0 0 3px #0f1014,
+			0 0 3px #0f1014;
 		font-size: var(--fs-3xs);
+		line-height: 1.3;
 		letter-spacing: 0.05em;
 		color: var(--text-dim);
 		cursor: grab;
 		touch-action: none;
+		pointer-events: auto;
 	}
 	.hlava span:first-child {
 		overflow: hidden;
 		text-overflow: ellipsis;
 		white-space: nowrap;
 	}
-	.clenove {
-		display: flex;
-		flex-direction: column;
-		padding: 0 5px;
-	}
-	.u2 .clenove {
-		flex-flow: row wrap;
+	.hlava span:last-child {
+		color: var(--text-faint);
 	}
 	.clen {
-		position: relative;
+		position: absolute;
 		display: flex;
 		align-items: center;
-		gap: 8px;
-		flex: none;
-		height: 38px;
-		min-width: 0;
-		padding: 0 4px;
-		border: 0;
-		border-radius: var(--radius-sm);
-		background: none;
+		gap: 10px;
+		padding: 0 11px;
+		border: 1px solid var(--border-strong);
+		border-radius: var(--radius);
+		/* Neprůhledné: vedou pod ním čáry k dalším zařízením. */
+		background: var(--raised);
 		color: var(--text);
 		font: inherit;
 		text-align: left;
 		cursor: pointer;
 		touch-action: none;
 		outline: none;
-		transition: opacity 160ms ease;
+		transition:
+			opacity 160ms ease,
+			border-color 140ms ease;
 	}
-	.u1 .clen {
-		height: 27px;
+	.clen.u1 {
+		gap: 8px;
+		padding: 0 9px;
+		border-radius: var(--radius-sm);
 	}
-	.u2 .clen {
+	.clen.u2 {
 		justify-content: center;
-		width: 36px;
-		height: 36px;
 		padding: 0;
+	}
+	/* Čárkovaně to, co je jen odhad nebo se neví. */
+	.clen.odhad {
+		border-style: dashed;
+		border-color: rgba(255, 255, 255, 0.34);
 	}
 	.clen:hover,
 	.clen:focus-visible {
-		background: var(--surface-hover);
+		border-color: rgba(255, 255, 255, 0.5);
 	}
 	.clen.vybrany {
-		background: var(--surface-hover);
-		box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.6);
+		border-color: #fff;
+		box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.14);
 	}
 	.clen.pryc {
 		color: var(--text-faint);
@@ -1109,16 +1104,6 @@
 		border: 1px solid transparent;
 		border-radius: var(--radius-sm);
 	}
-	.clen .ik {
-		border-color: var(--border-strong);
-		background: var(--raised);
-	}
-	.u1 .clen .ik {
-		width: 21px;
-		height: 21px;
-	}
-	/* Čárkovaně to, co je jen odhad nebo se neví. */
-	.clen.odhad .ik,
 	.ik.odhad {
 		border: 1px dashed rgba(255, 255, 255, 0.4);
 	}
@@ -1145,27 +1130,8 @@
 	}
 	.clen .nove {
 		position: absolute;
-		top: 4px;
-		right: 3px;
-	}
-	.clen:has(.nove) .jm {
-		padding-right: 32px;
-	}
-	.tok {
-		display: flex;
-		flex-direction: column;
-		gap: 3px;
-	}
-	.tok i {
-		width: 5px;
-		height: 5px;
-		border-radius: 50%;
-	}
-	.tok .rx {
-		background: var(--net-down);
-	}
-	.tok .tx {
-		background: var(--net-up);
+		top: -10px;
+		right: 7px;
 	}
 	.duch {
 		position: absolute;

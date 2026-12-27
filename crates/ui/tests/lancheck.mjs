@@ -1,6 +1,6 @@
 // Lokální síť, shluky a jména: node crates/ui/tests/lancheck.mjs
 import assert from 'node:assert/strict';
-import { coToMuzeByt, jmenoZarizeni, kPoznani, krajShluku, rozmisti, stejnaKarta } from '../src/lib/lan.js';
+import { coToMuzeByt, jmenoZarizeni, kPoznani, karty, krajKarty, rozmisti, stejnaKarta } from '../src/lib/lan.js';
 
 const DRUHY = ['telefon', 'tv', 'domacnost', 'nezname', 'ap', 'repro', 'kamera', 'tiskarna', 'nas'];
 const sit = (n) => [
@@ -32,6 +32,17 @@ for (const [w, h] of [
 		assert.equal(new Set(shluky.map((s) => s.druh)).size, shluky.length, popis);
 		for (const s of shluky) assert.ok(s.clenove.every((z) => z.druh === s.druh), popis);
 		assert.equal(mista.size, 3, popis);
+		// Každé má svou kartu uvnitř shluku a karty se nepřekrývají.
+		for (const s of shluky) {
+			const k = karty(s);
+			assert.equal(k.length, s.clenove.length, popis);
+			for (const [i, a] of k.entries()) {
+				assert.ok(a.x - a.w / 2 >= s.x - s.w / 2 - 0.5 && a.x + a.w / 2 <= s.x + s.w / 2 + 0.5, `${popis}: karta šířka`);
+				assert.ok(a.y - a.h / 2 >= s.y - s.h / 2 + 15 && a.y + a.h / 2 <= s.y + s.h / 2 + 0.5, `${popis}: karta výška`);
+				for (const b of k.slice(i + 1))
+					assert.ok(Math.abs(a.x - b.x) >= a.w + 5 || Math.abs(a.y - b.y) >= a.h + 5, `${popis}: karty přes sebe`);
+			}
+		}
 		// Nic nepřečuhuje a nic se nepřekrývá.
 		const hrany = (s) => [s.x - s.w / 2, s.y - s.h / 2, s.x + s.w / 2, s.y + s.h / 2];
 		for (const s of shluky) {
@@ -54,8 +65,8 @@ for (const n of [0, 1, 14, 60]) rozmisti(sit(n), 0, 0);
 // Ručně přesunutý shluk zůstane, kam ho uživatel dal.
 const s = rozmisti(sit(6), 900, 700, { telefon: [0.8, 0.5] }).shluky.find((x) => x.druh === 'telefon');
 assert.deepEqual([s.x, s.y], [720, 350]);
-assert.deepEqual(krajShluku({ x: 100, y: 50, w: 40, h: 20 }, [0, 500]), [80, 50]);
-assert.deepEqual(krajShluku({ x: 100, y: 50, w: 40, h: 20 }, [100, 0]), [100, 40]);
+assert.deepEqual(krajKarty({ x: 100, y: 50, w: 40, h: 20 }, [0, 500]), [80, 50]);
+assert.deepEqual(krajKarty({ x: 100, y: 50, w: 40, h: 20 }, [100, 0]), [100, 40]);
 
 // Odhad a jména.
 assert.ok(kPoznani({ druh: 'nezname' }) && kPoznani({ druh: 'telefon', poznano: 'soukroma' }));
